@@ -20,6 +20,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
 
 from .planner import CONTACT_LINKS
+from .robot_profile import G1, AcpRobotProfile
 
 CACHE = os.path.join(os.path.dirname(__file__), "body_spheres.npz")  # the authors' collision meshes
 CACHE_SIMPLIFIED = os.path.join(os.path.dirname(__file__), "body_spheres_simplified.npz")  # ``simplified_collision=True`` (analytic capsules / spheres, the legs' meshes)
@@ -166,12 +167,10 @@ def fit_report(model: mujoco.MjModel, link: str, centers: np.ndarray, radii: np.
     return {"n": len(radii), "in_max": float(inward.max()), "in_p99": float(np.quantile(inward, 0.99)), "in_mean": float(inward.mean()), "out_max": float(outward.max()), "out_p99": float(np.quantile(outward, 0.99))}
 
 
-def fit_all(simplified: bool = False, seed: int = 0) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], dict[str, dict]]:
-    from instinct_mj.assets.acp_g1 import get_acp_g1_spec
-
-    model = get_acp_g1_spec(simplified_collision=simplified).compile()
+def fit_all(simplified: bool = False, seed: int = 0, profile: AcpRobotProfile = G1) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], dict[str, dict]]:
+    model = profile.get_spec(simplified_collision=simplified).compile()
     fits, reports = {}, {}
-    for link in CONTACT_LINKS:
+    for link in profile.contact_links:
         rng = np.random.default_rng(seed)
         c, r = fit_body(body_geoms(model, link, rng), SPHERE_BUDGET.get(link, DEFAULT_BUDGET), rng)
         fits[link] = (c, r)
@@ -179,13 +178,13 @@ def fit_all(simplified: bool = False, seed: int = 0) -> tuple[dict[str, tuple[np
     return fits, reports
 
 
-def segments(simplified: bool = True, seed: int = 0, links: tuple[str, ...] = CONTACT_LINKS) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+def segments(
+    simplified: bool = True, seed: int = 0, links: tuple[str, ...] = CONTACT_LINKS, profile: AcpRobotProfile = G1
+) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Exact collision primitives of the nine contact links in the link frame, as capsule segments ``(A, B, r)`` (centre-line end points (S, 3) x2, radius (S,)): a capsule geom is its own
     segment, a sphere geom a degenerate one (A = B). ``sdf_contact`` computes the terrain distance of a segment exactly, so the robot side has no approximation error. Mesh geoms (only in the
-    ``simplified_collision=False`` model) have no exact form: they are covered by the fitted spheres (degenerate segments) as before."""
-    from instinct_mj.assets.acp_g1 import get_acp_g1_spec
-
-    model = get_acp_g1_spec(simplified_collision=simplified).compile()
+    ``simplified_collision=False`` model of the G1) have no exact form: they are covered by the fitted spheres (degenerate segments) as before."""
+    model = profile.get_spec(simplified_collision=simplified).compile()
     out = {}
     for link in links:
         rng = np.random.default_rng(seed)
@@ -206,14 +205,16 @@ def segments(simplified: bool = True, seed: int = 0, links: tuple[str, ...] = CO
     return out
 
 
-def cache_path(simplified: bool) -> str:
-    return CACHE_SIMPLIFIED if simplified else CACHE
+def cache_path(simplified: bool, profile: AcpRobotProfile = G1) -> str:
+    if profile is G1:
+        return CACHE_SIMPLIFIED if simplified else CACHE
+    return os.path.join(os.path.dirname(__file__), f"body_spheres_{profile.name}{'_simplified' if simplified else ''}.npz")
 
 
-def signature(model: mujoco.MjModel) -> str:
+def signature(model: mujoco.MjModel, links: tuple[str, ...] = CONTACT_LINKS) -> str:
     """Hash of the collision geoms (type, size, pose, mesh vertices) of the nine contact links of a compiled model: the cached spheres are valid for exactly this geometry."""
     h = hashlib.sha1()
-    for link in CONTACT_LINKS:
+    for link in links:
         b = model.body(link).id
         for g in np.nonzero((model.geom_bodyid == b) & (model.geom_contype > 0))[0]:
             h.update(np.array([model.geom_type[g]], dtype=np.int64).tobytes())
@@ -225,25 +226,23 @@ def signature(model: mujoco.MjModel) -> str:
     return h.hexdigest()
 
 
-def save(fits: dict, simplified: bool = False, sig: str = "") -> None:
-    np.savez(cache_path(simplified), **{f"{k}/c": v[0] for k, v in fits.items()}, **{f"{k}/r": v[1] for k, v in fits.items()}, signature=np.array(sig))
+def save(fits: dict, simplified: bool = False, sig: str = "", profile: AcpRobotProfile = G1) -> None:
+    np.savez(cache_path(simplified, profile), **{f"{k}/c": v[0] for k, v in fits.items()}, **{f"{k}/r": v[1] for k, v in fits.items()}, signature=np.array(sig))
 
 
-def load(simplified: bool = False) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+def load(simplified: bool = False, profile: AcpRobotProfile = G1) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """The cached spheres of the model with / without ``simplified_collision``; refitted (and the cache rewritten) when the collision geoms of the compiled model changed since they were fitted
     (the geometry is read from the compiled model, nothing is hard-coded)."""
-    from instinct_mj.assets.acp_g1 import get_acp_g1_spec
-
-    path = cache_path(simplified)
-    sig = signature(get_acp_g1_spec(simplified_collision=simplified).compile())
+    path = cache_path(simplified, profile)
+    sig = signature(profile.get_spec(simplified_collision=simplified).compile(), profile.contact_links)
     if os.path.isfile(path):
         z = np.load(path)
         if "signature" in z and str(z["signature"]) == sig:
-            return {k: (z[f"{k}/c"], z[f"{k}/r"]) for k in CONTACT_LINKS}
+            return {k: (z[f"{k}/c"], z[f"{k}/r"]) for k in profile.contact_links}
     print(f"[body_spheres] collision geometry changed (or no cache): refitting the spheres of the {'simplified' if simplified else 'mesh'} model", flush=True)
-    fits, _ = fit_all(simplified)
+    fits, _ = fit_all(simplified, profile=profile)
     try:
-        save(fits, simplified, sig)
+        save(fits, simplified, sig, profile)
     except OSError:
         pass
     return fits

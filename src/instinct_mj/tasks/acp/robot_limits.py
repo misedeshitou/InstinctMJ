@@ -17,3 +17,19 @@ ACP_G1_JOINT_VELOCITY_LIMITS: dict[str, float] = {
     ".*_shoulder_.*_joint": 37.0,
     ".*_elbow_joint": 37.0,
 }
+
+# Joint velocity limits [rad/s] of the RP1 24 DoF: the ``<limit velocity>`` of rp1_description's ``urdf/rp1_24dof.urdf`` (8c12d13; the MJCF has none),
+# per motor: 130 rpm for the 140 N m joints (hip pitch / roll, knee, waist), 155 rpm for the 55 N m ones (hip yaw, shoulder pitch), 150 rpm for the
+# 64 N m ankles and the 32 N m arm joints. Well below the G1's.
+ACP_RP1_JOINT_VELOCITY_LIMITS: dict[str, float] = {
+    ".*_hip_pitch_joint": 13.61356817,
+    ".*_hip_roll_joint": 13.61356817,
+    ".*_knee_joint": 13.61356817,
+    "waist_.*_joint": 13.61356817,
+    ".*_hip_yaw_joint": 16.23156204,
+    ".*_shoulder_pitch_joint": 16.23156204,
+    ".*_ankle_.*_joint": 15.70796327,
+    ".*_shoulder_(roll|yaw)_joint": 15.70796327,
+    ".*_elbow_joint": 15.70796327,
+    ".*_wrist_joint": 15.70796327,
+}

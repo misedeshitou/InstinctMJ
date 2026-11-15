@@ -25,7 +25,7 @@ import torch
 import warp as wp
 
 from . import body_spheres
-from .planner import CONTACT_LINKS
+from .robot_profile import G1, AcpRobotProfile, env_profile
 
 wp.init()  # idempotent
 
@@ -37,8 +37,9 @@ PLANE, SPHERE, CAPSULE, CYLINDER, BOX = 0, 1, 2, 4, 6
 # Per-body "on" distance [m] (``CONTACT_LINKS`` order), see PLAN.md ("SDF contact"): chosen from the distance distribution of the simulated contacts (|F_z| > 1 N) and the reference labels.
 D_ON = (0.002,) * 9
 # Bodies that must never touch the terrain (``contact_violation``): the torso with the head (the G1 has no head link). The imagination ends an episode where their distance
-# is below VIOLATION_D (the d_on of the contact links, ~ the env's 1 N), with the hazard sigmoid((VIOLATION_D - d) / VIOLATION_TAU).
-VIOLATION_LINKS = ("torso_link",)
+# is below VIOLATION_D (the d_on of the contact links, ~ the env's 1 N), with the hazard sigmoid((VIOLATION_D - d) / VIOLATION_TAU). The G1's; an env reads its robot's
+# from ``robot_profile.env_profile(env).violation_links``.
+VIOLATION_LINKS = G1.violation_links
 VIOLATION_D = 0.002  # m
 VIOLATION_TAU = 0.002  # m
 # Only a contact the reference does not have is a violation: the reference torso must be further than this from the terrain (get-up / crawl frames lie on it).
@@ -348,8 +349,9 @@ class SdfContact:
     """Exact capsule-SDF contact of the nine contact bodies against the terrain of a compiled model (see the module docstring)."""
 
     def __init__(self, terrain_model: mujoco.MjModel, device: str, d_on=D_ON, tau: float = TAU, segments: dict | None = None, simplified: bool = True, d_floor: float = D_FLOOR,
-                 links: tuple[str, ...] = CONTACT_LINKS):
-        segments = segments if segments is not None else body_spheres.segments(simplified, links=links)
+                 links: tuple[str, ...] | None = None, profile: AcpRobotProfile = G1):
+        links = profile.contact_links if links is None else links
+        segments = segments if segments is not None else body_spheres.segments(simplified, links=links, profile=profile)
         t = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.float32, device=device)  # noqa: E731
         self.seg_a = torch.cat([t(segments[k][0]) for k in links])  # (S, 3), link frame
         self.seg_b = torch.cat([t(segments[k][1]) for k in links])
@@ -411,7 +413,7 @@ def get_sdf_contact(env, tau: float | None = None) -> SdfContact:
     """The SDF contact of a live env (built once, cached on the unwrapped env): the terrain geoms of its compiled model, the fitted body spheres."""
     env = env.unwrapped
     if getattr(env, "_acp_sdf_contact", None) is None:
-        env._acp_sdf_contact = SdfContact(env.sim.mj_model, str(env.device), simplified=bool(getattr(env.cfg, "simplified_collision", False)))
+        env._acp_sdf_contact = SdfContact(env.sim.mj_model, str(env.device), simplified=bool(getattr(env.cfg, "simplified_collision", False)), profile=env_profile(env))
     if tau is not None:
         env._acp_sdf_contact.tau = tau
     return env._acp_sdf_contact
@@ -422,8 +424,9 @@ def get_violation_sdf(env) -> SdfContact:
     the imagination's mirror of the ``contact_violation`` termination."""
     env = env.unwrapped
     if getattr(env, "_acp_violation_sdf", None) is None:
-        env._acp_violation_sdf = SdfContact(env.sim.mj_model, str(env.device), d_on=(VIOLATION_D,) * len(VIOLATION_LINKS), simplified=bool(getattr(env.cfg, "simplified_collision", False)),
-                                            links=VIOLATION_LINKS)
+        profile = env_profile(env)
+        env._acp_violation_sdf = SdfContact(env.sim.mj_model, str(env.device), d_on=(VIOLATION_D,) * len(profile.violation_links),
+                                            simplified=bool(getattr(env.cfg, "simplified_collision", False)), links=profile.violation_links, profile=profile)
     return env._acp_violation_sdf
 
 

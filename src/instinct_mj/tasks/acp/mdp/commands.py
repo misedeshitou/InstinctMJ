@@ -14,7 +14,7 @@ import yaml
 from mjlab.managers import CommandTerm, CommandTermCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse, wrap_to_pi, yaw_quat
 
-from instinct_mj.rl.acp.planner import CONTACT_BODIES, CONTACT_LINKS, TRACKED_LINKS
+from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES, PELVIS, env_profile
 
 if TYPE_CHECKING:
     from mjlab.entity import Entity
@@ -87,10 +87,11 @@ class AcpCommandBase(CommandTerm):
         self.motion_reference: MotionReferenceManager = env.scene[cfg.motion_reference]
         self.motion_buffer: TerrainMotion = next(iter(self.motion_reference.motion_buffers.values()))
         # The base is the pelvis (IMU, scan, goal and contact frames), as in the authors' deploy stack (g1_rsl_cpp); the
-        # asset root is the pelvis too (mjlab's G1). The reference pelvis is a link of the motion reference.
+        # asset root is the pelvis too (mjlab's G1; RP1's base_link). The reference pelvis is a link of the motion reference.
+        self.profile = env_profile(env)
         self.odometry_sensor = env.scene[cfg.odometry_sensor]
-        self.pelvis_id = self.robot.find_bodies("pelvis")[0][0]
-        self.ref_pelvis_id = CONTACT_LINKS.index("pelvis")
+        self.pelvis_id = self.robot.find_bodies(self.profile.base_link)[0][0]
+        self.ref_pelvis_id = PELVIS
 
     @property
     def base_pos_w(self) -> torch.Tensor:
@@ -172,10 +173,10 @@ class AcpReferenceContacts(AcpCommandBase):
 
     def __init__(self, cfg: AcpReferenceContactsCfg, env: ManagerBasedRlEnv):
         super().__init__(cfg, env)
-        self.contact_body_ids = self.robot.find_bodies(CONTACT_LINKS, preserve_order=True)[0]
+        self.contact_body_ids = self.robot.find_bodies(self.profile.contact_links, preserve_order=True)[0]
         self.contact_sensor = env.scene[cfg.contact_sensor]
-        # the sensor lists its primaries in model body order: index of every contact link (CONTACT_LINKS order)
-        self.contact_sensor_ids = [self.contact_sensor.primary_names.index(name) for name in CONTACT_LINKS]
+        # the sensor lists its primaries in model body order: index of every contact link (CONTACT_BODIES order)
+        self.contact_sensor_ids = [self.contact_sensor.primary_names.index(name) for name in self.profile.contact_links]
         self._build_tables()
         self.metrics["target_valid_frac"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["ref_contact_frac"] = torch.zeros(self.num_envs, device=self.device)
@@ -292,10 +293,11 @@ class AcpReferenceContacts(AcpCommandBase):
 
     @property
     def track_body_ids(self) -> list[int]:
-        """Robot body ids of the SuperMimic tracked bodies (``TRACKED_LINKS``; the motion reference must carry them, SM-CH5TB)."""
+        """Robot body ids of the SuperMimic tracked bodies (the profile's ``tracked_links``; the motion reference must carry them, SM-CH5TB)."""
         if not hasattr(self, "_track_body_ids"):
-            assert self.motion_reference.cfg.link_of_interests is not None and list(self.motion_reference.cfg.link_of_interests) == list(TRACKED_LINKS), "the motion reference does not carry the tracked bodies"
-            self._track_body_ids = self.robot.find_bodies(TRACKED_LINKS, preserve_order=True)[0]
+            tracked_links = self.profile.tracked_links
+            assert self.motion_reference.cfg.link_of_interests is not None and list(self.motion_reference.cfg.link_of_interests) == list(tracked_links), "the motion reference does not carry the tracked bodies"
+            self._track_body_ids = self.robot.find_bodies(tracked_links, preserve_order=True)[0]
         return self._track_body_ids
 
     def ref_track(self, name: str) -> torch.Tensor:

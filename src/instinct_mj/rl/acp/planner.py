@@ -10,22 +10,20 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .robot_profile import CONTACT_BODIES, G1
+
 # Height-scan grid: L=17 points along x by W=11 along y, spacing 0.1 m (1.6 x 1.0 m). Points are flattened y-major
 # (y outer, x inner), i.e. index = iy * SCAN_L + ix. The planner input uses the authors' deploy encoding
 # (x, y, z_enc) with z_enc = pelvis_z - hit_z - 0.5; ``points_physical`` gives z = hit_z - pelvis_z.
 SCAN_L, SCAN_W = 17, 11
 NUM_POINTS = SCAN_L * SCAN_W
-# Semantic body order (the env maps the names to links).
-# order of the authors' exported planner (inferred by probing policy.onnx of the ACP playground)
-CONTACT_BODIES = ("left_knee", "right_knee", "pelvis", "left_foot", "right_foot", "left_elbow", "right_elbow", "left_hand", "right_hand")
-CONTACT_LINKS = (
-    "left_knee_link", "right_knee_link", "pelvis", "left_ankle_roll_link", "right_ankle_roll_link",
-    "left_elbow_link", "right_elbow_link", "left_wrist_yaw_link", "right_wrist_yaw_link",
-)  # fmt: skip
+# Semantic body order (``CONTACT_BODIES``, the env maps the names to links). The link names below are the G1's (``robot_profile.G1``); the env
+# terms read the links of their own robot from ``robot_profile.env_profile``.
+CONTACT_LINKS = G1.contact_links
 # SuperMimic's tracked bodies of the G1 (BeyondMimic set, 14 bodies) = the 9 contact links + these 5, appended after the contact links (indices 9 ..) so that the contact-link order is unchanged. Only the
 # SM-CH5TB task's motion reference carries them (``link_of_interests``): the reward terms ``track_body_*`` average over all of them.
-TRACK_EXTRA_LINKS = ("torso_link", "left_hip_roll_link", "right_hip_roll_link", "left_shoulder_roll_link", "right_shoulder_roll_link")
-TRACKED_LINKS = CONTACT_LINKS + TRACK_EXTRA_LINKS
+TRACK_EXTRA_LINKS = G1.track_extra_links
+TRACKED_LINKS = G1.tracked_links
 NUM_BODIES = len(CONTACT_BODIES)
 PROPRIO_DIM = 5 * (3 + 3 + 23 + 23 + 23)  # five-step history
 GOAL_DIM = 3

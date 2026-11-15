@@ -494,6 +494,9 @@ class AcpTrackEnvCfg(InstinctRlEnvCfg):
     events: dict = field(default_factory=make_events)
     curriculum: dict = field(default_factory=make_curriculum)
     terminations: dict = field(default_factory=make_terminations)
+    robot_profile: str = "g1"
+    """Link names of the robot (``rl/acp/robot_profile.py``: "g1", "rp1"), read by the command / reward / termination terms. The robot cfg sets it
+    together with the robot entity."""
     contact_detect: str = "force_head"
     """How c^meas of the nine contact bodies is decided (``track_contact_label``, the slippage / foot terms of Stage 3, the planner's hindsight labels): "force_head" (default) =
     the contact sensor's |F_z| > 1 N (the imagination then uses the world model's contact head, as the ACP authors' SuperMimic), "sdf" = the signed distance of the body collision

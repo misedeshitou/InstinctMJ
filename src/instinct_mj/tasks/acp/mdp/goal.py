@@ -21,7 +21,7 @@ from mjlab.utils.lab_api.math import quat_apply_inverse, quat_from_euler_xyz, wr
 
 from instinct_mj.envs.mdp.events.motion_reference import reset_robot_state_by_reference
 from instinct_mj.envs.mdp.terminations.general import dataset_exhausted
-from instinct_mj.rl.acp.planner import CONTACT_LINKS
+from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES, FEET
 from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, NUM_LEVELS, GoalArena, GoalArenaTables
 
 from . import rewards as acp_rewards
@@ -33,8 +33,7 @@ if TYPE_CHECKING:
     from mjlab.managers import CurriculumTermCfg, RewardTermCfg
 
 GOAL_COMMAND = "acp_goal"
-FEET = tuple(CONTACT_LINKS.index(name) for name in ("left_ankle_roll_link", "right_ankle_roll_link"))
-"""Indices of the feet in the contact links (feet without contact count in ``standatgoal``)."""
+# ``FEET``: indices of the feet in the contact bodies (feet without contact count in ``standatgoal``).
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------
@@ -381,7 +380,7 @@ class slippage(ManagerTermBase):
         super().__init__(env)
         self.command_name = cfg.params.get("command_name", GOAL_COMMAND)
         self.contacts_command_name = cfg.params.get("contacts_command_name", "acp_reference_contacts")
-        self.contact_time = torch.zeros(env.num_envs, len(CONTACT_LINKS), device=env.device)
+        self.contact_time = torch.zeros(env.num_envs, len(CONTACT_BODIES), device=env.device)
 
     def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
         self.contact_time[slice(None) if env_ids is None else env_ids] = 0.0

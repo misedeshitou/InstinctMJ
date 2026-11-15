@@ -10,12 +10,10 @@ from mjlab.utils.lab_api.math import quat_apply_inverse
 
 from mjlab.utils.lab_api.math import matrix_from_quat
 
-from instinct_mj.rl.acp.planner import CONTACT_LINKS, TRACKED_LINKS
-from instinct_mj.rl.acp.sdf_contact import VIOLATION_LINKS, VIOLATION_REF_CLEARANCE, get_violation_sdf
+from instinct_mj.rl.acp.robot_profile import FEET, env_profile
+from instinct_mj.rl.acp.sdf_contact import VIOLATION_REF_CLEARANCE, get_violation_sdf
 
 from .commands import AcpReferenceContacts
-
-FEET = (CONTACT_LINKS.index("left_ankle_roll_link"), CONTACT_LINKS.index("right_ankle_roll_link"))
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
@@ -54,7 +52,8 @@ def body_contact_violation(env: ManagerBasedRlEnv, command_name: str, sensor_nam
     (exact SDF of its collision primitives at the reference pose): the contacts of get-up / crawl references are no violation."""
     force = env.scene.sensors[sensor_name].data.force_history.norm(dim=-1).max(-1).values[:, asset_cfg.body_ids]
     ref = env.command_manager.get_term(command_name).motion_reference.reference_frame
-    ids = [TRACKED_LINKS.index(n) for n in VIOLATION_LINKS]
+    profile = env_profile(env)
+    ids = [profile.tracked_links.index(n) for n in profile.violation_links]
     d_ref = get_violation_sdf(env).distance(ref.link_pos_w[:, 0, ids], matrix_from_quat(ref.link_quat_w[:, 0, ids])).min(-1).values
     return (force > threshold).any(-1) & (d_ref > VIOLATION_REF_CLEARANCE)
 

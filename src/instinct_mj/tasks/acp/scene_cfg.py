@@ -16,7 +16,7 @@ from mjlab.utils.spec_config import MaterialCfg, TextureCfg
 
 import instinct_mj.tasks.acp.mdp as acp_mdp
 from instinct_mj.motion_reference.motion_reference_cfg import MotionReferenceManagerCfg
-from instinct_mj.rl.acp.planner import CONTACT_LINKS
+from instinct_mj.rl.acp.robot_profile import G1, AcpRobotProfile
 from instinct_mj.tasks.acp.terrain_layout import TILE_BORDER_WIDTH, TILE_SIZE, CompactFiledTerrainGenerator
 from instinct_mj.terrains.terrain_generator_cfg import FiledTerrainGeneratorCfg
 from instinct_mj.terrains.terrain_importer_cfg import TerrainImporterCfg
@@ -161,8 +161,9 @@ class AcpSceneCfg(SceneCfg):
             self.entities.pop("robot_reference", None)
 
 
-def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg) -> tuple[SensorCfg, ...]:
-    """Contact sensor over the 9 contact links, the 17 x 11 height scanner and the motion reference."""
+def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg, profile: AcpRobotProfile = G1) -> tuple[SensorCfg, ...]:
+    """Contact sensor over the 9 contact links, the 17 x 11 height scanner and the motion reference (link names of the robot ``profile``)."""
+    contact_links = profile.contact_links
     return (
         # all robot bodies vs the terrain: the ``illegal_reset_contact`` termination (a reset into the terrain)
         ContactSensorCfg(
@@ -175,7 +176,7 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg) -> tu
         ),
         ContactSensorCfg(
             name="acp_contact_forces",
-            primary=ContactMatch(mode="body", pattern=CONTACT_LINKS, entity="robot"),
+            primary=ContactMatch(mode="body", pattern=contact_links, entity="robot"),
             secondary=ContactMatch(mode="body", pattern="terrain"),  # terrain contacts only (as the reference labels): no self-contact of the links
             fields=("force",),
             reduce="netforce",
@@ -185,7 +186,7 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg) -> tu
         # contact point of the strongest contact of each contact link (the position of the hindsight labels of the planner)
         ContactSensorCfg(
             name="acp_contact_points",
-            primary=ContactMatch(mode="body", pattern=CONTACT_LINKS, entity="robot"),
+            primary=ContactMatch(mode="body", pattern=contact_links, entity="robot"),
             secondary=ContactMatch(mode="body", pattern="terrain"),
             fields=("found", "force", "pos"),
             reduce="maxforce",
@@ -195,7 +196,7 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg) -> tu
         # deploy stack (g1_rsl_cpp): rays start 5 m above the pelvis, straight down, yaw of the pelvis
         acp_mdp.PelvisRayCastSensorCfg(
             name="height_scanner",
-            frame=ObjRef(type="body", name="pelvis", entity="robot"),
+            frame=ObjRef(type="body", name=profile.base_link, entity="robot"),
             pattern=GridPatternCfg(resolution=0.1, size=(1.6, 1.0)),
             ray_alignment="yaw",
             max_distance=10.0,
@@ -210,7 +211,7 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg) -> tu
         # critic scan: the same grid from the true pelvis pose (no delay, no drift)
         acp_mdp.PelvisRayCastSensorCfg(
             name="critic_height_scanner",
-            frame=ObjRef(type="body", name="pelvis", entity="robot"),
+            frame=ObjRef(type="body", name=profile.base_link, entity="robot"),
             pattern=GridPatternCfg(resolution=0.1, size=(1.6, 1.0)),
             ray_alignment="yaw",
             max_distance=10.0,
