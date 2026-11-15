@@ -23,6 +23,8 @@ import trimesh
 import yaml
 from scipy import ndimage
 
+FLOOR_HALF_Z = 0.5  # m, half thickness of the floor slab
+
 
 def height_map(stl: Path, res: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Top-surface heights (nx, ny) (NaN where no ray hits) and the cell centres x (nx,), y (ny,) in the STL frame."""
@@ -71,7 +73,8 @@ def fit_boxes(heights: np.ndarray, xs: np.ndarray, ys: np.ndarray, res: float, m
     counts, edges = np.histogram(heights[valid], bins=np.arange(np.nanmin(heights), np.nanmax(heights) + 0.02, 0.01))
     peak = int(np.argmax(counts))
     floor = float(np.median(heights[valid & (heights >= edges[peak] - 0.01) & (heights < edges[peak + 1] + 0.01)]))
-    geoms = [{"type": "box", "pos": [0.0, 0.0, round(floor - 0.05, 4)], "size": [float(floor_half[0]), float(floor_half[1]), 0.05]}]
+    # a thick slab: a body sunk deeper than the half thickness of a thin slab is pushed out through its bottom (SDF / contact normal)
+    geoms = [{"type": "box", "pos": [0.0, 0.0, round(floor - FLOOR_HALF_Z, 4)], "size": [float(floor_half[0]), float(floor_half[1]), FLOOR_HALF_Z]}]
     fitted = np.where(valid, floor, np.nan)
     raised = valid & (heights > floor + min_height)
     levels = np.round((heights - floor) / level_tol)
