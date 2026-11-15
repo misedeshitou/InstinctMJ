@@ -1,6 +1,6 @@
-"""Label per-frame body-environment contacts of the retargeted G1 reference motions for ACP.
+"""Label per-frame body-environment contacts of the retargeted G1 (or RP1, ``--robot rp1``) reference motions for ACP.
 
-    python -m instinct_mj.scripts.acp.label_contacts --dataset ~/Datasets/20251116_50cm_kneeClimbStep1 [--overwrite] \
+    python -m instinct_mj.scripts.acp.label_contacts --dataset ~/Datasets/20251116_50cm_kneeClimbStep1 [--robot g1] [--overwrite] \
         [--viz 50cm_kneeClimbStep/jumpsit2-ziwen-retargeted.npz]
 
 ACP (arXiv 2610.31608) conditions the policy on the active contact sequence and contact locations (world frame) of nine bodies
@@ -79,8 +79,8 @@ import warp as wp
 import yaml
 from scipy.spatial import ConvexHull, QhullError
 
-from instinct_mj.rl.acp.planner import CONTACT_BODIES, CONTACT_LINKS
-from instinct_mj.assets.acp_g1 import get_acp_g1_spec
+from instinct_mj.rl.acp.planner import CONTACT_BODIES
+from instinct_mj.rl.acp.robot_profile import get_profile
 
 # disable warp module initialization messages (warp initializes lazily, in the worker processes: a CUDA context does not survive fork)
 wp.config.quiet = True
@@ -379,15 +379,17 @@ def _sample_geom(model: mujoco.MjModel, g: int) -> np.ndarray:
 
 
 class ContactLabeler:
-    def __init__(self, simplified_collision: bool = False):
+    def __init__(self, simplified_collision: bool = False, robot: str = "g1"):
         # the collision geometry the labels are measured on must be the one the task simulates (``G1AcpTrackV1EnvCfg.simplified_collision``,
         # default off): the authors' collision meshes, matching v3_final / v3_train6
-        self.model = get_acp_g1_spec(simplified_collision=simplified_collision).compile()
+        profile = get_profile(robot)
+        self.links = profile.contact_links  # the link of each of CONTACT_BODIES
+        self.model = profile.get_spec(simplified_collision=simplified_collision).compile()
         self.data = mujoco.MjData(self.model)
         self.geom_ids: list[np.ndarray] = []
         self.local_pts: list[np.ndarray] = []  # per body, (n, 3) in geom frames
         self.pt_geom: list[np.ndarray] = []  # per body, geom index (into geom_ids[b]) of each point
-        for link in CONTACT_LINKS:
+        for link in self.links:
             bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, link)
             geoms = np.nonzero(self.model.geom_bodyid == bid)[0]
             col = geoms[(self.model.geom_contype[geoms] != 0) | (self.model.geom_conaffinity[geoms] != 0)]
@@ -470,12 +472,12 @@ class ContactLabeler:
         body) of the bodies near the terrain in the quasi-static frames (``static_limits``: CoM speed / acceleration, default those of
         ``params``; ``finish`` may use tighter ones)."""
         framerate = float(motion["framerate"])
-        num_frames, num_bodies = motion["joint_pos"].shape[0], len(CONTACT_LINKS)
+        num_frames, num_bodies = motion["joint_pos"].shape[0], len(self.links)
         if (reference_positions is None) != (reference_flags is None):
             raise ValueError("Reference contact positions and flags must be supplied together")
         if reference_positions is not None:
             if reference_positions.shape != (num_frames, num_bodies, 3) or reference_flags.shape != (num_frames, num_bodies):
-                raise ValueError("Reference contacts must match motion length and CONTACT_LINKS order")
+                raise ValueError("Reference contacts must match motion length and the contact-link order")
             if not np.isfinite(reference_positions).all():
                 raise ValueError("Non-finite reference contact position")
         foot = np.array([b in FOOT_BODIES for b in CONTACT_BODIES])
@@ -574,7 +576,7 @@ class ContactLabeler:
         return dict(
             framerate=np.asarray(framerate),
             body_names=np.array(CONTACT_BODIES),
-            link_names=np.array(CONTACT_LINKS),
+            link_names=np.array(self.links),
             contact_flag=flag,
             contact_pos_w=contact_pos.astype(np.float32),
             onset_pos_w=onset.astype(np.float32),
@@ -593,7 +595,7 @@ def default_params(**overrides) -> dict:
     params = dict(
         d_on=D_ON, d_off=D_OFF, d_touch=D_TOUCH, d_on_body=D_ON_BODY, d_off_body=D_OFF_BODY, v_max=V_MAX, move_frames=MOVE_FRAMES,
         skid_frames=SKID_FRAMES, min_duration=MIN_DURATION, min_duration_foot=MIN_DURATION_FOOT, min_duration_hand=MIN_DURATION_HAND,
-        min_normal_z=MIN_NORMAL_Z, simplified_collision=False,
+        min_normal_z=MIN_NORMAL_Z, simplified_collision=False, robot="g1",
         speed_quantile=SPEED_QUANTILE, support=True, support_d=SUPPORT_D, support_margin=SUPPORT_MARGIN, quasi_static_v=QUASI_STATIC_V, quasi_static_a=QUASI_STATIC_A,
     )  # fmt: skip
     params.update(overrides)
@@ -658,7 +660,7 @@ def _label_one(job: tuple) -> tuple[str, dict | None]:
     if os.path.exists(out_path) and not overwrite:
         return rel, None
     if _LABELER is None:
-        _LABELER = ContactLabeler(simplified_collision=bool(params.get("simplified_collision", False)))
+        _LABELER = ContactLabeler(simplified_collision=bool(params.get("simplified_collision", False)), robot=params.get("robot", "g1"))
     _, terrain = _get_terrain(terrain_path)
     motion = dict(np.load(os.path.join(root, rel), allow_pickle=True))
     labels = _LABELER.label(motion, terrain, params)
@@ -670,6 +672,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dataset", required=True, help="folder with metadata.yaml")
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--robot", default="g1", help="ACP robot profile of the motions (g1, rp1)")
     parser.add_argument("--viz", default=None, help="motion path relative to the dataset folder to plot")
     parser.add_argument("--workers", type=int, default=1, help="processes over clips")
     parser.add_argument("--d-on", type=float, default=D_ON, help="feet")
@@ -708,7 +711,7 @@ def main():
         d_on=args.d_on, d_off=args.d_off, d_touch=args.d_touch, d_on_body=args.d_on_body, d_off_body=args.d_off_body, v_max=args.v_max,
         move_frames=args.move_frames, skid_frames=args.skid_frames, min_duration=args.min_duration, min_duration_foot=args.min_duration_foot,
         min_duration_hand=args.min_duration_hand, min_normal_z=args.min_normal_z, support=not args.no_support,
-        simplified_collision=args.simplified_collision,
+        simplified_collision=args.simplified_collision, robot=args.robot,
         support_d=args.support_d, support_margin=args.support_margin, quasi_static_v=args.quasi_static_v, quasi_static_a=args.quasi_static_a,
     )  # fmt: skip
     jobs = [(root, entry["motion_file"], os.path.join(root, terrain_files[entry["terrain_id"]]), entry["terrain_id"], params, args.overwrite) for entry in meta["motion_files"]]
@@ -717,7 +720,7 @@ def main():
         results = pool.imap(_label_one, jobs)
     else:
         results = map(_label_one, jobs)
-    short = [b.replace("_link", "").replace("_rubber", "")[:9] for b in CONTACT_LINKS]
+    short = [b.replace("_link", "").replace("_rubber", "")[:9] for b in get_profile(args.robot).contact_links]
     print(f"{'motion':60s} {'T':>5s} " + " ".join(f"{s:>9s}" for s in short) + "   (% frames / #segments)")
     tot_frames, tot_flag, tot_segs = 0, np.zeros(len(CONTACT_BODIES)), np.zeros(len(CONTACT_BODIES), dtype=int)
     tot_added, tot_status = np.zeros(len(CONTACT_BODIES), dtype=int), np.zeros(SUPPORT_STEEP + 1, dtype=int)

@@ -1,16 +1,17 @@
-"""Leg IK repair of deep terrain penetrations of G1 ACP reference motions (feet / knees sunk 5-25 cm).
+"""Leg (and arm) IK repair of deep terrain penetrations of G1 / RP1 ACP reference motions (feet / knees sunk 5-25 cm).
 
-    python -m instinct_mj.scripts.acp.leg_ik_fix --dataset DATA --out OUT --report report.json [--clips-file clips.txt] [--device cuda:0]
+    python -m instinct_mj.scripts.acp.leg_ik_fix --dataset DATA --out OUT --report report.json [--robot g1] [--limbs legs arms] [--clips-file clips.txt] [--device cuda:0]
 
 The retargeted sources pin hips / knees at the retargeter's joint limits in deep kneels (e.g. hip pitch at exactly -90 deg while the G1 reaches
 -145 deg), leaving the leg pointed into the floor. ``fix_penetration`` keeps its corrections small (10 deg / 8 cm) and cannot lift a leg 25 cm;
-here only the 12 leg joints are re-solved, with the full G1 joint ranges:
-  * the pelvis pose, the waist / arm joints and every frame outside the padded penetration windows stay bit-identical;
-  * leg corrections are cubic B-splines with C2 envelopes inside the windows (``fix_penetration.window_basis``);
+here only the joints of the limbs (``--limbs``: the subtrees of the hip pitch / shoulder pitch links, default the legs) are re-solved, with
+the full joint ranges of the robot (the R2R retarget to the RP1 sinks its feet and hands the same way):
+  * the pelvis pose, the other joints and every frame outside the padded penetration windows stay bit-identical;
+  * limb corrections are cubic B-splines with C2 envelopes inside the windows (``fix_penetration.window_basis``);
   * constraints: no terrain penetration (exact capsule SDF of ``fix_penetration``), bodies labeled in contact (``<clip>.contacts.npz``) stay
-    on the surface (gap at most max(source gap, 0) + ``--contact-slack``), joint ranges, no new / deeper self-overlap of leg capsules, joint
-    speeds not above max(source speed, ``--max-speed``); objective: small leg joint and body-position changes.
-Rows that are left penetrating by non-leg geoms (pelvis, torso, arms) cannot be repaired here and are reported. Repaired clips lose their
+    on the surface (gap at most max(source gap, 0) + ``--contact-slack``), joint ranges, no new / deeper self-overlap of limb capsules, joint
+    speeds not above max(source speed, the robot's velocity limit of ``tasks.acp.robot_limits``); objective: small limb joint and body-position changes.
+Rows that are left penetrating by geoms outside the limbs (pelvis, torso) cannot be repaired here and are reported. Repaired clips lose their
 contact sidecar (relabel with ``label_contacts``); every other file is copied unchanged.
 """
 
@@ -24,7 +25,9 @@ from pathlib import Path
 import numpy as np
 import torch
 import yaml
+from mjlab.utils.lab_api.string import resolve_matching_names_values
 
+from instinct_mj.rl.acp.robot_profile import get_profile
 from instinct_mj.scripts.acp.fix_penetration import (
     Robot,
     Terrain,
@@ -35,25 +38,29 @@ from instinct_mj.scripts.acp.fix_penetration import (
     windows,
     write_json,
 )
+from instinct_mj.tasks.acp.robot_limits import ACP_G1_JOINT_VELOCITY_LIMITS, ACP_RP1_JOINT_VELOCITY_LIMITS
 
-LEGS = ("left", "right")
-LEG_JOINTS = ("hip_pitch", "hip_roll", "hip_yaw", "knee", "ankle_pitch", "ankle_roll")
+SIDES = ("left", "right")
+LIMB_ROOTS = {"legs": "{side}_hip_pitch_link", "arms": "{side}_shoulder_pitch_link"}
+VELOCITY_LIMITS = {"g1": ACP_G1_JOINT_VELOCITY_LIMITS, "rp1": ACP_RP1_JOINT_VELOCITY_LIMITS}
 
 
-def leg_bodies(robot: Robot) -> dict[str, set[int]]:
-    """Body ids of each leg (the subtree of its hip pitch link)."""
+def limb_bodies(robot: Robot, limbs: list[str]) -> dict[str, set[int]]:
+    """Body ids of each selected limb ("left_legs", ...): the subtree of its root link."""
     out = {}
-    for side in LEGS:
-        root = robot.body_names.index(f"{side}_hip_pitch_link")
-        ids = {root}
-        for b in range(root + 1, robot.model.nbody):
-            if robot.parent[b] in ids:
-                ids.add(b)
-        out[side] = ids
+    for limb in limbs:
+        for side in SIDES:
+            root = robot.body_names.index(LIMB_ROOTS[limb].format(side=side))
+            ids = {root}
+            for b in range(root + 1, robot.model.nbody):
+                if robot.parent[b] in ids:
+                    ids.add(b)
+            out[f"{side}_{limb}"] = ids
     return out
 
 
 def repair_clip(robot: Robot, motion: dict, terrain: Terrain, labels: dict | None, args) -> tuple[dict, dict]:
+    """(the candidate motion, its report row); the candidate is accepted when the row's status is "repaired"."""
     device, fps = robot.device, float(motion["framerate"])
     p0, R0, q0, cols = robot.pose(motion)
     T, G = len(p0), len(robot.ids)
@@ -63,17 +70,20 @@ def repair_clip(robot: Robot, motion: dict, terrain: Terrain, labels: dict | Non
     if not spans:
         return motion, dict(info, status="clean")
 
-    leg_cols = torch.tensor([robot.names.index(f"{s}_{j}_joint") for s in LEGS for j in LEG_JOINTS], device=device)
-    legs = leg_bodies(robot)
+    limbs = limb_bodies(robot, args.limbs)
+    moving = set().union(*limbs.values())
+    limb_cols = torch.tensor(sorted(j for b, (j, _) in robot.joints.items() if b in moving), device=device)
     owner = robot.owner.cpu().numpy()
-    side_of = np.array([next((s for s in LEGS if o in legs[s]), "") for o in owner])
-    pelvis = robot.body_names.index("pelvis")
+    limb_of = np.array([next((k for k, ids in limbs.items() if o in ids), "") for o in owner])
+    attached = {
+        robot.parent[min(ids)] for ids in limbs.values()
+    }  # the pelvis / torso: overlap the limb roots by construction
     pairs = [
         (i, k)
         for i in range(G)
-        if side_of[i]
+        if limb_of[i]
         for k in range(G)
-        if side_of[k] != side_of[i] and owner[k] != pelvis and (not side_of[k] or i < k)
+        if limb_of[k] != limb_of[i] and owner[k] not in attached and (not limb_of[k] or i < k)
     ]
     ix, iy = (torch.tensor(v, device=device) for v in zip(*pairs))
     radii = robot.radius
@@ -81,7 +91,7 @@ def repair_clip(robot: Robot, motion: dict, terrain: Terrain, labels: dict | Non
     frames = np.concatenate([np.arange(s, e) for s, e in spans])
     n = len(frames)
     basis = torch.block_diag(*[robot.t(window_basis(s, e, T, fps, args.padding, args.knot_seconds)) for s, e in spans])
-    theta = torch.zeros(basis.shape[1], len(leg_cols), device=device, requires_grad=True)
+    theta = torch.zeros(basis.shape[1], len(limb_cols), device=device, requires_grad=True)
     fi = torch.tensor(frames, device=device)
     p, R, qs = p0[fi], R0[fi], q0[fi]
     with torch.no_grad():
@@ -97,7 +107,10 @@ def repair_clip(robot: Robot, motion: dict, terrain: Terrain, labels: dict | Non
     keep_bound = src_body.clamp(min=0) + args.contact_slack
     # speeds: the window frames are contiguous per span; the one-sided differences at span starts use the unchanged previous frame
     v0 = torch.diff(q0, dim=0).abs() * fps
-    vmax = v0.clamp(min=args.max_speed)
+    idx, _, lim = resolve_matching_names_values(VELOCITY_LIMITS[args.robot], robot.names)
+    limit = torch.full((len(robot.names),), float("inf"), device=device)
+    limit[idx] = torch.tensor(lim, device=device)
+    vmax = torch.maximum(v0, limit)
 
     opt = torch.optim.Adam([theta], lr=args.learning_rate)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.iterations, eta_min=0.05 * args.learning_rate)
@@ -105,7 +118,7 @@ def repair_clip(robot: Robot, motion: dict, terrain: Terrain, labels: dict | Non
     start = time.time()
     for it in range(args.iterations):
         delta = basis @ theta
-        q = qs.index_add(1, leg_cols, delta)
+        q = qs.index_add(1, limb_cols, delta)
         a, b, bp = robot.segments(p, R, q)
         aa, bb = a.reshape(-1, 3), b.reshape(-1, 3)
         if it % args.refresh == 0:
@@ -153,7 +166,7 @@ def repair_clip(robot: Robot, motion: dict, terrain: Terrain, labels: dict | Non
 
     theta = best if best is not None else theta.detach()
     with torch.no_grad():
-        q = qs.index_add(1, leg_cols, basis @ theta).clamp(robot.ranges[:, 0], robot.ranges[:, 1])
+        q = qs.index_add(1, limb_cols, basis @ theta).clamp(robot.ranges[:, 0], robot.ranges[:, 1])
     out = dict(motion)
     joint_pos = motion["joint_pos"].copy()
     joint_pos[np.ix_(frames, cols)] = q.cpu().numpy().astype(joint_pos.dtype)
@@ -164,7 +177,7 @@ def repair_clip(robot: Robot, motion: dict, terrain: Terrain, labels: dict | Non
     metrics = candidate_metrics(robot, motion, out, before, after, changed)
     vel = np.abs(np.diff(joint_pos[:, cols], axis=0)) * fps
     vel0 = np.abs(np.diff(motion["joint_pos"][:, cols], axis=0)) * fps
-    metrics["leg_speed_max"] = dict(before=float(vel0.max()), after=float(vel.max()))
+    metrics["joint_speed_max"] = dict(before=float(vel0.max()), after=float(vel.max()))
     metrics["frames_changed"] = int(changed.sum())
     remaining = np.nonzero(after.min(0) < 0)[0]
     metrics["penetrating_geoms_after"] = sorted({robot.geom_names[g] for g in remaining})
@@ -203,13 +216,17 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", required=True)
     ap.add_argument("--clips-file", help="motion paths (relative to the dataset) to repair; default: all")
+    ap.add_argument("--robot", default="g1", help="ACP robot profile of the motions (g1, rp1)")
+    ap.add_argument(
+        "--limbs", nargs="+", choices=sorted(LIMB_ROOTS), default=["legs"], help="limbs whose joints are re-solved"
+    )
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--iterations", type=int, default=4000)
     ap.add_argument("--learning-rate", type=float, default=0.02)
     ap.add_argument("--refresh", type=int, default=10)
     ap.add_argument("--padding", type=float, default=0.3, help="s around the penetrating frames, incl. the C2 ramps")
     ap.add_argument("--knot-seconds", type=float, default=0.08)
-    ap.add_argument("--safety", type=float, default=0.002, help="m of clearance the optimization aims for")
+    ap.add_argument("--safety", type=float, default=0.004, help="m of clearance the optimization aims for")
     ap.add_argument(
         "--contact-slack",
         type=float,
@@ -218,9 +235,6 @@ def main():
     )
     ap.add_argument(
         "--contact-near", type=float, default=0.02, help="m, contact geoms farther than this in the source are not kept"
-    )
-    ap.add_argument(
-        "--max-speed", type=float, default=15.0, help="rad/s a corrected joint may reach where the source is slower"
     )
     ap.add_argument("--pen-weight", type=float, default=20000.0)
     ap.add_argument("--keep-weight", type=float, default=3000.0)
@@ -242,7 +256,7 @@ def main():
     if args.clips_file:
         wanted = set(Path(args.clips_file).read_text().split())
         clips = [c for c in clips if c in wanted]
-    robot = Robot(args.device)
+    robot = Robot(args.device, profile=get_profile(args.robot))
     report = dict(args=vars(args), clips={})
     for m in meta["motion_files"]:
         rel = m["motion_file"]

@@ -43,8 +43,7 @@ import yaml
 from scipy.interpolate import BSpline
 from scipy.spatial.transform import Rotation
 
-from instinct_mj.assets.acp_g1 import get_acp_g1_spec
-from instinct_mj.rl.acp.planner import CONTACT_LINKS
+from instinct_mj.rl.acp.robot_profile import G1
 from instinct_mj.rl.supermimic.rotations import axis_angle_to_mat, quat_to_mat, so3_exp
 
 KINDS = dict(plane=0, sphere=1, capsule=2, cylinder=4, box=6)
@@ -181,8 +180,8 @@ class Terrain:
 class Robot:
     """Task MJCF geometry and FK, without importing the old motion repairer."""
 
-    def __init__(self, device="cpu", dtype=torch.float32):
-        self.model = m = get_acp_g1_spec(simplified_collision=True).compile()
+    def __init__(self, device="cpu", dtype=torch.float32, profile=G1):
+        self.model = m = profile.get_spec(simplified_collision=True).compile()
         self.device, self.dtype = device, dtype
         t = lambda x: torch.as_tensor(np.asarray(x), device=device, dtype=dtype)
         self.t = t
@@ -208,7 +207,7 @@ class Robot:
         self.seg_b = t(m.geom_pos[ids]) + rot[:, :, 2] * half[:, None]
         self.radius = t(m.geom_size[ids, 0])
         self.contact_geoms = [
-            torch.tensor(np.nonzero(m.geom_bodyid[ids] == m.body(n).id)[0], device=device) for n in CONTACT_LINKS
+            torch.tensor(np.nonzero(m.geom_bodyid[ids] == m.body(n).id)[0], device=device) for n in profile.contact_links
         ]
         h = hashlib.sha256()
         for name in (
