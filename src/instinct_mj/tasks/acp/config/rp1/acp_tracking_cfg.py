@@ -1,0 +1,184 @@
+"""ACP tracking task on RoboParty RP1 (24 DoF): the G1 task (``config/g1/acp_tracking_cfg.py``) with the RP1 robot, its link names
+(``rl/acp/robot_profile.RP1``) and its limits. The MDP (``acp_env_cfg.make_*``) is unchanged; ``apply_rp1_terms`` only renames the robot-specific
+bodies / joints of its terms."""
+
+import os
+from copy import deepcopy
+from dataclasses import dataclass, field
+
+from mjlab.actuator import ActuatorCfg
+from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
+from mjlab.managers import SceneEntityCfg
+from mjlab.viewer.viewer_config import ViewerConfig
+
+import instinct_mj.tasks.acp.acp_env_cfg as acp_cfg
+import instinct_mj.tasks.acp.scene_cfg as scene_cfg
+from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec, write_acp_rp1_mjcf
+from instinct_mj.motion_reference.motion_reference_cfg import MotionReferenceManagerCfg
+from instinct_mj.rl.acp.robot_profile import RP1
+from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as _G1TerrainMotionCfg
+from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _pd, _set_motion_terrain
+from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
+
+# NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
+# the RP1 joint names and their ``<stem>.contacts.npz`` sidecars labelled on the RP1 collision geometry, the terrains).
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_50hz"
+
+# All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
+ACTION_JOINT_NAMES = (".*",)
+
+# PD gains / effort limits of RoboParty's RP1_24DOF_CFG (robolab, as PartyMimic's ``rp1_constants.ACTUATORS``); armatures, joint damping and
+# friction loss stay those of the MJCF (they equal PartyMimic's).
+acp_rp1_actuator_cfgs: tuple[ActuatorCfg, ...] = (
+    _pd(("waist_(roll|yaw)_joint", ".*_hip_(pitch|roll)_joint", ".*_knee_joint"), 120.0, 7.5, 140.0),
+    _pd((".*_hip_yaw_joint", ".*_shoulder_pitch_joint"), 35.0, 2.5, 55.0),
+    _pd((".*_ankle_(pitch|roll)_joint",), 25.0, 1.5, 64.0),
+    _pd((".*_shoulder_(roll|yaw)_joint", ".*_elbow_joint", ".*_wrist_joint"), 12.5, 0.75, 32.0),
+)
+
+# Default pose of RP1_24DOF_CFG (PartyMimic); the root is the base_link. RP1's left / right pitch-type axes are mirror images, hence the opposite signs.
+RP1_CFG = EntityCfg(
+    init_state=EntityCfg.InitialStateCfg(
+        pos=(0.0, 0.0, 0.78),
+        joint_pos={
+            "left_hip_pitch_joint": -0.1,
+            "right_hip_pitch_joint": 0.1,
+            "left_knee_joint": -0.3,
+            "right_knee_joint": 0.3,
+            ".*_ankle_pitch_joint": -0.2,
+            "left_shoulder_pitch_joint": 0.2,
+            "right_shoulder_pitch_joint": -0.2,
+            "left_shoulder_roll_joint": 0.2,
+            "right_shoulder_roll_joint": -0.2,
+            "left_elbow_joint": -1.2,
+            "right_elbow_joint": 1.2,
+        },
+        joint_vel={".*": 0.0},
+    ),
+    spec_fn=get_acp_rp1_spec,
+    articulation=EntityArticulationInfoCfg(
+        actuators=tuple(deepcopy(act) for act in acp_rp1_actuator_cfgs),
+        # ACP-unspecified, as the G1: 0.9 of the joint range
+        soft_joint_pos_limit_factor=0.9,
+    ),
+)
+
+# Kinematics of the motion reference (forward kinematics of the tracked links from the base_link pose).
+ACP_RP1_MJCF_PATH = write_acp_rp1_mjcf()
+
+
+@dataclass(kw_only=True)
+class TerrainMotionCfg(_G1TerrainMotionCfg):
+    path: object = field(default_factory=lambda: os.path.expanduser(MOTION_FOLDER))
+
+    metadata_yaml: object = field(default_factory=lambda: os.path.expanduser(f"{MOTION_FOLDER}/metadata.yaml"))
+
+
+motion_reference_cfg = MotionReferenceManagerCfg(
+    name="motion_reference",
+    entity_name="robot",
+    robot_model_path=ACP_RP1_MJCF_PATH,
+    # the nine contact links (CONTACT_BODIES order) first, then the other SuperMimic tracked bodies
+    link_of_interests=list(RP1.tracked_links),
+    symmetric_augmentation_link_mapping=None,
+    symmetric_augmentation_joint_mapping=None,
+    symmetric_augmentation_joint_reverse_buf=None,
+    frame_interval_s=0.02,
+    update_period=0.02,
+    num_frames=1,
+    data_start_from="current_time",
+    visualizing_robot_offset=(2.0, 0.0, 0.0),
+    visualizing_robot_from="reference_frame",
+    visualizing_marker_types=["links"],
+    motion_buffers={
+        "TerrainMotion": TerrainMotionCfg(),
+    },
+    mp_split_method="None",
+)
+
+
+def make_scene_cfg(scene_class: type, *, num_envs: int, env_spacing: float = 4.0, num_tiles: int = scene_cfg.NUM_TILES_PER_DATASET_TERRAIN):
+    """The RP1 scene: the robot, the ACP sensors on the RP1 links with the RP1 motion reference, the terrain of ``scene_cfg.make_acp_terrain``."""
+    return scene_class(
+        num_envs=num_envs,
+        env_spacing=env_spacing,
+        entities={"robot": deepcopy(RP1_CFG)},
+        sensors=scene_cfg.make_acp_scene_sensors(motion_reference=deepcopy(motion_reference_cfg), profile=RP1),
+        terrain=scene_cfg.make_acp_terrain(num_tiles),
+    )
+
+
+def apply_rp1_terms(cfg: acp_cfg.AcpTrackEnvCfg) -> None:
+    """Rename the robot-specific bodies / joints of the ``acp_env_cfg.make_*`` terms to RP1's: all 24 joints controlled and observed, the RP1
+    velocity limits, the torso (``waist_yaw_link``) for the added mass, the CoM and the contact violation, the RP1 feet / hands for the reset guard."""
+    cfg.robot_profile = RP1.name
+    cfg.actions["joint_pos"].actuator_names = ACTION_JOINT_NAMES
+    groups = [group.terms for group in cfg.observations.values()] + list(cfg.rewards.values())
+    for terms in groups:
+        for term in terms.values():
+            asset_cfg = term.params.get("asset_cfg") if term is not None else None
+            # the terms of one group share the SceneEntityCfg of the action joints
+            if isinstance(asset_cfg, SceneEntityCfg) and asset_cfg.joint_names == acp_cfg.ACTION_JOINT_NAMES:
+                asset_cfg.joint_names = ACTION_JOINT_NAMES
+    for rewards in cfg.rewards.values():
+        rewards["dof_vel_limits"].params["velocity_limits"] = ACP_RP1_JOINT_VELOCITY_LIMITS
+    for name in ("torso_added_mass", "base_com"):
+        cfg.events[name].params["asset_cfg"].body_names = RP1.torso_link
+    cfg.terminations["contact_violation"].params["asset_cfg"].body_names = list(RP1.violation_links)
+    feet_and_hands = [RP1.contact_links[i] for i in (3, 4, 7, 8)]
+    cfg.terminations["illegal_reset_contact"].params["asset_cfg"].body_names = ["^" + "".join(f"(?!{n}$)" for n in feet_and_hands) + ".+$"]
+
+
+@dataclass(kw_only=True)
+class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
+    """Stage 1 on RP1 (``Instinct-ACP-Track-RP1-v1``): ``G1AcpTrackV1EnvCfg`` with the RP1 robot. The RP1 collision geometry is capsules only, so
+    there is no simplified-collision switch."""
+
+    scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=4096))
+    robot_profile: str = RP1.name
+    episode_length_s: float = 10.0
+    commands: dict = field(default_factory=lambda: acp_cfg.make_commands(require_full_clip=False))
+    run_name: str = "rp1AcpTrackV1"
+
+    def __post_init__(self):
+        apply_rp1_terms(self)
+        _set_motion_terrain(self)
+
+
+@dataclass(kw_only=True)
+class RP1AcpStage2V1EnvCfg(RP1AcpTrackV1EnvCfg):
+    """Stage 2 (``Instinct-ACP-Stage2-RP1-v1``): Stage 1 with the episode cap of 20 s of ``G1AcpStage2V1EnvCfg``."""
+
+    scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
+    episode_length_s: float = 20.0
+    run_name: str = "rp1AcpStage2V1"
+
+
+@dataclass(kw_only=True)
+class RP1AcpTrackV1EnvCfg_PLAY(RP1AcpTrackV1EnvCfg):
+    """Evaluation, as ``G1AcpTrackV1EnvCfg_PLAY``."""
+
+    scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=1, env_spacing=2.5))
+
+    viewer: ViewerConfig = field(
+        default_factory=lambda: ViewerConfig(
+            lookat=(0.0, 0.0, 0.0),
+            distance=2.1213,
+            elevation=45.0,
+            azimuth=0.0,
+            origin_type=ViewerConfig.OriginType.WORLD,
+            entity_name="robot",
+            body_name=RP1.torso_link,
+        )
+    )
+
+    episode_length_s: float = 120.0
+    run_name: str = "rp1AcpTrackV1_play"
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.disable_randomization()
+        self.curriculum["episode_start"].params["mode"] = "start"
+        for actuator in self.scene.entities["robot"].articulation.actuators:
+            actuator.delay_max_lag = 0
+        self.events["reset_robot"].params["randomize_velocity_range"] = {}

@@ -1,0 +1,65 @@
+"""Register Instinct Mj ACP RP1 tasks (Stages 1 and 2; the SuperMimic runner is not adapted to the 24 RP1 joints yet)."""
+
+from instinct_mj.tasks.acp.config.g1 import ACP_RUNNER_ENTRY_POINT
+from instinct_mj.tasks.acp.env import ACP_ENV_ENTRY_POINT
+from instinct_mj.tasks.registry import register_instinct_task
+
+
+def rp1_acp_track_instinct_rl_cfg():
+    from .rl_cfg import rp1_acp_track_instinct_rl_cfg as _cfg
+
+    return _cfg()
+
+
+def rp1_acp_stage2_instinct_rl_cfg():
+    from .rl_cfg import rp1_acp_stage2_instinct_rl_cfg as _cfg
+
+    return _cfg()
+
+
+def _acp_track_env_cfg():
+    from .acp_tracking_cfg import RP1AcpTrackV1EnvCfg
+
+    return RP1AcpTrackV1EnvCfg()
+
+
+def _acp_track_play_env_cfg():
+    from .acp_tracking_cfg import RP1AcpTrackV1EnvCfg_PLAY
+
+    return RP1AcpTrackV1EnvCfg_PLAY()
+
+
+def _acp_stage2_env_cfg():
+    from .acp_tracking_cfg import RP1AcpStage2V1EnvCfg
+
+    return RP1AcpStage2V1EnvCfg()
+
+
+# Stage 1: the tracker follows the reference contact targets.
+register_instinct_task(
+    task_id="Instinct-ACP-Track-RP1-v1",
+    env_cfg_factory=_acp_track_env_cfg,
+    play_env_cfg_factory=_acp_track_play_env_cfg,
+    instinct_rl_cfg_factory=rp1_acp_track_instinct_rl_cfg,
+    env_entry_point=ACP_ENV_ENTRY_POINT,
+    runner_entry_point=ACP_RUNNER_ENTRY_POINT,
+)
+
+register_instinct_task(
+    task_id="Instinct-ACP-Track-RP1-Play-v1",
+    env_cfg_factory=_acp_track_play_env_cfg,
+    play_env_cfg_factory=_acp_track_play_env_cfg,
+    instinct_rl_cfg_factory=rp1_acp_track_instinct_rl_cfg,
+    env_entry_point=ACP_ENV_ENTRY_POINT,
+    runner_entry_point=ACP_RUNNER_ENTRY_POINT,
+)
+
+# Stage 2: the tracker follows the planner's contact commands, the planner trains on hindsight labels.
+register_instinct_task(
+    task_id="Instinct-ACP-Stage2-RP1-v1",
+    env_cfg_factory=_acp_stage2_env_cfg,
+    play_env_cfg_factory=_acp_track_play_env_cfg,
+    instinct_rl_cfg_factory=rp1_acp_stage2_instinct_rl_cfg,
+    env_entry_point=ACP_ENV_ENTRY_POINT,
+    runner_entry_point=ACP_RUNNER_ENTRY_POINT,
+)
