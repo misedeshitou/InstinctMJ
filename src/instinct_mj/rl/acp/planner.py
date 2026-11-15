@@ -25,7 +25,7 @@ CONTACT_LINKS = G1.contact_links
 TRACK_EXTRA_LINKS = G1.track_extra_links
 TRACKED_LINKS = G1.tracked_links
 NUM_BODIES = len(CONTACT_BODIES)
-PROPRIO_DIM = 5 * (3 + 3 + 23 + 23 + 23)  # five-step history
+PROPRIO_DIM = 5 * (3 + 3 + 23 + 23 + 23)  # five-step history of the G1 (``AcpDims.planner_proprio`` of another robot)
 GOAL_DIM = 3
 
 
@@ -45,13 +45,13 @@ def _mlp(dims: list[int], last_act: bool = False) -> nn.Sequential:
 
 
 class AttentionContactPlanner(nn.Module):
-    def __init__(self, d: int = 96, num_heads: int = 32):
+    def __init__(self, d: int = 96, num_heads: int = 32, proprio_dim: int = PROPRIO_DIM):
         super().__init__()
         self.point_embed = nn.Linear(3, 16)
         self.height_conv = nn.Sequential(nn.Conv2d(1, 16, 5, padding=2), nn.ELU(), nn.Conv2d(16, 48, 5, padding=2), nn.ELU())
         self.map_proj = nn.Linear(64, d)
         self.context_mlp = _mlp([d, 64, 64])
-        self.shared_mlp = _mlp([PROPRIO_DIM + GOAL_DIM + 64, 128, 128, d])
+        self.shared_mlp = _mlp([proprio_dim + GOAL_DIM + 64, 128, 128, d])
         self.body_embed = nn.Parameter(torch.randn(NUM_BODIES, d) * 0.1)
         self.film = _mlp([d, 64, 2 * d])
         self.attn = nn.MultiheadAttention(embed_dim=d, num_heads=num_heads, dropout=0.0, batch_first=True)

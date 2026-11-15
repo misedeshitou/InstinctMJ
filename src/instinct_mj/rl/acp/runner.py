@@ -50,11 +50,12 @@ from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
 from .buffer import ACPReplayBuffer
 from .geo_contact import GeometricContact
 from .sdf_contact import get_sdf_contact
-from .mdp import ACT_DIM, NUM_J, ODO_HIST, POLICY_OBS_DIM, PROPRIO_DIM, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, make_xi, planned_contact_error, split_xi_dyn, targets_to_world
+from .mdp import ODO_HIST, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, AcpDims, planned_contact_error, targets_to_world
 from .motion import NUM_CONTACT, PELVIS
 from .rays import ScanFloorRunningNorm
+from .robot_profile import G1, env_profile
 from .term_head import TerminationHead
-from .planner import CONTACT_LINKS, AttentionContactPlanner, points_physical
+from .planner import AttentionContactPlanner, points_physical
 from .hindsight import HindsightReplay
 from .stage2 import EpisodeRecorder, PartitionedReplay, PlannerTrainer, add_episodes, eta as eta_schedule, label_episode_samples, mix_contacts
 from .sim import ACPSimReader, build_mdp, dr_range_xi_stats
@@ -64,9 +65,13 @@ from .wm_contact_inputs import ContactInputWorldModel, ContactInputs
 from .optim import CapturedUpdate, MuonAdam, graph_state, set_lr, step_if_finite
 
 SCAN_DIM = SCAN_NX * SCAN_NY
-PLANNER_PROPRIO = 5 * PROPRIO_DIM  # the first 375 entries of the policy observation
-TARGETS_SLICE = slice(PLANNER_PROPRIO + 63, PLANNER_PROPRIO + 63 + 27)  # contact targets of the policy observation (after the tracker scan)
-GOAL_SLICE = slice(PLANNER_PROPRIO + 63 + 27, PLANNER_PROPRIO + 63 + 30)
+
+
+def policy_obs_slices(dims: AcpDims) -> tuple[slice, slice]:
+    """Contact targets and goal command of the policy observation (after the proprio histories and the 63 tracker scan values)."""
+    start = dims.planner_proprio + 63
+    return slice(start, start + 27), slice(start + 27, start + 30)
+
 
 # SuperMimic action scale alpha_j = 0.25 * effort_j / (armature_j * (2 pi 10 Hz)^2) of zita-ch/supermimic_vibed (robot.py:22-36, 60-90; BeyondMimic gains), per motor:
 # (effort limit [Nm], armature [kg m^2]). The collection noise is ``action_noise`` x alpha_j on the joint target, as there (train.py:278: sigma on the raw action, then x alpha).
@@ -81,6 +86,10 @@ SM_MOTORS = {
 
 def sm_action_scale(joint_name: str) -> float:
     effort, armature = SM_MOTORS[joint_name.replace("left_", "").replace("right_", "").replace("_joint", "")]
+    return motor_action_scale(effort, armature)
+
+
+def motor_action_scale(effort: float, armature: float) -> float:
     return 0.25 * effort / (armature * (2.0 * math.pi * 10.0) ** 2)
 
 
@@ -172,6 +181,10 @@ class ACPRunner:
         self.cfg, self.env, self.log_dir, self.device = copy.deepcopy(train_cfg), env, log_dir, device
         c = self.cfg
         self.unwrapped = env.unwrapped
+        # the joint-count dependent sizes (G1 23, RP1 24) and the slices of the policy observation
+        self.dims = AcpDims(len(self.unwrapped.scene["robot"].joint_names))
+        self.planner_proprio = self.dims.planner_proprio
+        self.targets_slice, self.goal_slice = policy_obs_slices(self.dims)
         policy_cfg = c["policy"]
         obs_format = env.get_obs_format()
         self.ac = modules.build_actor_critic(
@@ -191,10 +204,10 @@ class ACPRunner:
         self.pol_norm = self.normalizers["policy"]
         self.planner = None  # the contact planner of Stage 2 (inference, collection, imagination and the trainer share this module)
         if c["contact_source"] != "reference" or c["train_planner"]:
-            self.planner = AttentionContactPlanner().to(device).eval()
+            self.planner = AttentionContactPlanner(proprio_dim=self.planner_proprio).to(device).eval()
             if c["planner_checkpoint"]:
                 self.planner.load_state_dict(torch.load(c["planner_checkpoint"], map_location=device, weights_only=True))
-        assert get_subobs_size(obs_format["policy"]) == POLICY_OBS_DIM and env.num_actions == ACT_DIM
+        assert get_subobs_size(obs_format["policy"]) == self.dims.policy_obs_dim and env.num_actions == self.dims.act_dim
         self.N = env.num_envs
         self.it = 0
         self.num_skipped_iterations = 0  # iterations of ``learn`` without a complete world-model window: no WM / policy update, ``it`` not advanced (see ``learn``)
@@ -256,10 +269,16 @@ class ACPRunner:
         self.pol_norm.eval()  # statistics are updated explicitly from collected real observations
         self.motion, self.kin, self.scanner, self.mdp = self.build_analytic_mdp()
         action_term = self.unwrapped.action_manager.get_term("joint_pos")
-        alpha = torch.tensor([sm_action_scale(n) for n in action_term.target_names], device=device)
+        profile = env_profile(self.unwrapped)
+        if profile is G1:  # the BeyondMimic G1 motors of supermimic_vibed
+            alpha = torch.tensor([sm_action_scale(n) for n in action_term.target_names], device=device)
+        else:  # another robot: the same formula with the effort limits and armatures of its model
+            dofs = self.unwrapped.scene["robot"].indexing.joint_v_adr.cpu().numpy()  # robot joint order, as ``mdp.effort_limit``
+            armature = torch.as_tensor(self.unwrapped.sim.mj_model.dof_armature[dofs], dtype=torch.float32, device=device)
+            alpha = torch.tensor([motor_action_scale(float(e), float(a)) for e, a in zip(self.mdp.effort_limit, armature)], device=device)[self.mdp.act_ids]
         self.action_noise_std = c["action_noise"] * alpha / self.mdp.act_scale_j[self.mdp.act_ids]  # in our action units (target = default + act_scale * a)
         if c["geo_contact"]:
-            self.mdp.geo = GeometricContact(self.scanner, self.unwrapped.scene["motion_reference"].cfg.robot_model_path, list(CONTACT_LINKS), device,
+            self.mdp.geo = GeometricContact(self.scanner, self.unwrapped.scene["motion_reference"].cfg.robot_model_path, list(profile.contact_links), device,
                                             d0=c["geo_contact_d0"], tau=c["geo_contact_tau"])
         if c["contact_detect"] not in ("sdf", "force_head"):
             raise ValueError(f"contact_detect must be 'sdf' or 'force_head', got {c['contact_detect']!r}")
@@ -286,7 +305,7 @@ class ACPRunner:
         self.clip_family = torch.tensor([self.family_names.index(clip_family(g)) for g in yaml_groups], device=device)  # family of every clip (monitors by clip group)
         self.static = self.reader.static_context(self.mdp)  # (N, XI_STATIC_DIM) startup DR context of every env
         self.mdp.xi_mean, self.mdp.xi_scale = dr_range_xi_stats(self.reader)  # official supermimic SimContext: midpoint / half-width of the env's DR ranges
-        xi_n0 = self.mdp.normalize_xi(make_xi(self.static, self.reader.dynamic_context()))
+        xi_n0 = self.mdp.normalize_xi(self.dims.make_xi(self.static, self.reader.dynamic_context()))
         print(f"[xi] DR-range normalization: |xi_n| max {float(xi_n0.abs().max()):.3f} (<= 1 inside the ranges), constant channels {int((self.mdp.xi_scale == 1).sum())}", flush=True)
         self.hist, self.horizon = c["hist"], c["horizon"]
         assert self.hist == 5, "the policy observation has 5-step proprio histories"
@@ -296,14 +315,15 @@ class ACPRunner:
         self.wm_ref_contacts = c.get("wm_ref_contacts", False)
         self.wm_contact_feedback = c.get("wm_contact_feedback", False)
         self.wm_contact_spec = ",".join(x for x, enabled in (("targets", self.wm_ref_contacts), ("ar", self.wm_contact_feedback)) if enabled)
-        wm_extra = wm_features.dim(self.wm_physics_inputs)
+        act_dim, num_j = self.dims.act_dim, self.dims.num_j
+        wm_extra = wm_features.dim(self.wm_physics_inputs, act_dim)
         if wm_extra:
             print(f"[world model] extra physics inputs {self.wm_physics_inputs} ({wm_extra} dims)", flush=True)
-        wm_in = 1 + self.mdp.critic_scan_dim + ACT_DIM + wm_extra  # context: pelvis height + scan + previous action (+ physics inputs)
+        wm_in = 1 + self.mdp.critic_scan_dim + act_dim + wm_extra  # context: pelvis height + scan + previous action (+ physics inputs)
         if self.wm_contact_spec:
-            self.wm = ContactInputWorldModel(wm_in, NUM_CONTACT, self.mdp.xi_dim, spec=self.wm_contact_spec, num_joints=NUM_J, act=nn.GELU).to(device)
+            self.wm = ContactInputWorldModel(wm_in, NUM_CONTACT, self.mdp.xi_dim, spec=self.wm_contact_spec, num_joints=num_j, act=nn.GELU).to(device)
         else:
-            self.wm = WorldModel(wm_in, NUM_CONTACT, self.mdp.xi_dim, 0, num_joints=NUM_J, act=nn.GELU).to(device)  # official build_mlp: Linear -> LayerNorm -> GELU
+            self.wm = WorldModel(wm_in, NUM_CONTACT, self.mdp.xi_dim, 0, num_joints=num_j, act=nn.GELU).to(device)  # official build_mlp: Linear -> LayerNorm -> GELU
         self.wm.denormalize_output = False  # official Dynamics: the network predicts the physical increments directly
         self.wm.set_integrator("semi_implicit", dt=self.mdp.dt, decimation=int(self.unwrapped.cfg.decimation))  # official GenCoordRepresentation.apply_prediction
         print(f"[world model] semi-implicit integration: dt {self.mdp.dt}, substep coefficient {self.wm.substep_c:.4f}", flush=True)
@@ -315,11 +335,11 @@ class ACPRunner:
         self.opt_v = MuonAdam([self.critic], c["lr"])
         self.v_max = None  # the analytic value bound of the current objective (set by every policy update)
         # the inputs contain exact height scans: floor the scan std of the input normalizers (see ScanFloorRunningNorm; no clipping)
-        wm_scan = slice(self.wm.in_dim - self.mdp.critic_scan_dim - ACT_DIM - wm_extra, self.wm.in_dim - ACT_DIM - wm_extra)
+        wm_scan = slice(self.wm.in_dim - self.mdp.critic_scan_dim - act_dim - wm_extra, self.wm.in_dim - act_dim - wm_extra)
         critic_scan = slice(self.mdp.critic_dim() - self.mdp.xi_dim - self.mdp.critic_scan_dim, self.mdp.critic_dim() - self.mdp.xi_dim)
         if not self.wm_contact_spec:
             self.wm.in_norm = ScanFloorRunningNorm(self.wm.in_dim, wm_scan).to(device)
-        xi0 = 12 + 3 * NUM_J  # WM inputs: invariant state (12 + 2 NUM_J), action (NUM_J), xi_n, context
+        xi0 = 12 + 3 * num_j  # WM inputs: invariant state (12 + 2 num_j), action (num_j), xi_n, context
         self.wm.in_norm.set_passthrough(slice(xi0, xi0 + self.mdp.xi_dim))  # the DR context enters the WM as encoded by its ranges (no second, running normalization)
         # learned termination head d_ω(ŝ, g) (SuperMimic Sec. 3.2) of the "learned" / "union" imagination: built (and trained) only then, so the default runs consume the same random numbers as before
         self.term_head = self.opt_term = None
@@ -333,16 +353,17 @@ class ACPRunner:
                 device, lr=c["planner_lr"], planner=self.planner, updates_per_iter=c["planner_updates_per_iter"],
                 batch_size=c["planner_batch"], sub_batches=c["planner_sub_batches"], min_entries=c["planner_min_entries"],
             )  # fmt: skip
-            self.recorder = EpisodeRecorder(self.N, device)
+            self.recorder = EpisodeRecorder(self.N, device, proprio_dim=self.planner_proprio)
             points_sensor = self.unwrapped.scene["acp_contact_points"]
-            self.contact_point_ids = [points_sensor.primary_names.index(name) for name in CONTACT_LINKS]
+            self.contact_point_ids = [points_sensor.primary_names.index(name) for name in profile.contact_links]
             self.last_contact_pos = torch.zeros(self.N, NUM_CONTACT, 3, device=device)
             groups = [e.get("group", "") for e in next(iter(self.unwrapped.scene["motion_reference"].motion_buffers.values())).yaml_data["motion_files"]]
             self.clip_group = torch.tensor([sorted(set(groups)).index(g) for g in groups], device=device)  # terrain type of a clip (no groups: one type)
             self.replay = self.make_replay()
             assert self.replay.ref_tile_capacity == c["planner_ref_tile_capacity"], "make_replay must pass planner_ref_tile_capacity"
             ref_tiles_max = len(self.clip_group)  # one reference tile per clip
-            sample_bytes = sum(math.prod(shape) * (1 if k == "target_flag" else 4) for k, shape in HindsightReplay.shapes.items())
+            shapes = {**HindsightReplay.shapes, "proprio": (self.planner_proprio,)}
+            sample_bytes = sum(math.prod(shape) * (1 if k == "target_flag" else 4) for k, shape in shapes.items())
             print(f"[planner replay] reference partition: <= {ref_tiles_max} (type, tile) rings x {self.replay.ref_tile_capacity} samples x {sample_bytes} B = "
                   f"{ref_tiles_max * self.replay.ref_tile_capacity * sample_bytes / 2**30:.2f} GiB (plain ring: {self.replay.ref_capacity} samples, allocated on first use)", flush=True)
         elif self.planner is not None:
@@ -425,11 +446,11 @@ class ACPRunner:
 
     def make_buffer(self) -> ACPReplayBuffer:
         c = self.cfg
-        return ACPReplayBuffer(c["buffer_steps"], self.N, self.device)
+        return ACPReplayBuffer(c["buffer_steps"], self.N, self.device, self.dims)
 
     def make_replay(self) -> PartitionedReplay:
         c = self.cfg
-        return PartitionedReplay(c["planner_replay_capacity"], c["planner_replay_capacity"], self.device, c["planner_ref_tile_capacity"])
+        return PartitionedReplay(c["planner_replay_capacity"], c["planner_replay_capacity"], self.device, c["planner_ref_tile_capacity"], self.planner_proprio)
 
     def step_context(self) -> dict:
         """Per-env data of the state s_t that ``collect`` needs after the step (before the envs are reset)."""
@@ -470,10 +491,10 @@ class ACPRunner:
         planner (occupancy > 0.5, k = 1), computed from the planner inputs of the same observation (the first 375 entries, the goal, the
         env's planner points). Returns the observation and the (N,) mask of the envs that got the planner command."""
         points = planner_obs.view(-1, SCAN_DIM, 3)
-        tgt, valid = AttentionContactPlanner.decode(self.planner(obs[:, :PLANNER_PROPRIO], obs[:, GOAL_SLICE], points), points)
-        mixed, use = mix_contacts(obs[:, TARGETS_SLICE], tgt.flatten(1), eta_obs)
+        tgt, valid = AttentionContactPlanner.decode(self.planner(obs[:, :self.planner_proprio], obs[:, self.goal_slice], points), points)
+        mixed, use = mix_contacts(obs[:, self.targets_slice], tgt.flatten(1), eta_obs)
         obs = obs.clone()
-        obs[:, TARGETS_SLICE] = mixed
+        obs[:, self.targets_slice] = mixed
         return obs, use
 
     def record_episodes(self, done_ids: torch.Tensor, stats: dict) -> None:
@@ -503,7 +524,7 @@ class ACPRunner:
     def _build_fns(self):
         mdp, wm, kin = self.mdp, self.wm, self.kin
         k = self.cfg["wm_window"]
-        extra = wm_features.dim(self.wm_physics_inputs)  # 0 unless ``wm_physics_inputs`` is set
+        extra = wm_features.dim(self.wm_physics_inputs, self.dims.act_dim)  # 0 unless ``wm_physics_inputs`` is set
 
         def _ctx(S, a, a_prev, xi_n, cmd=None, contact0=None, fk=None):
             """World-model context: the pelvis height (the root height of supermimic_vibed's invariant features), the true pelvis scan, the previous action and the optional
@@ -626,7 +647,7 @@ class ACPRunner:
         return self.unwrapped.curriculum_manager.get_term_cfg("episode_start").func
 
     def xi_of(self, env_idx: torch.Tensor, dyn: torch.Tensor) -> torch.Tensor:
-        return make_xi(self.static[env_idx], dyn)
+        return self.dims.make_xi(self.static[env_idx], dyn)
 
     # ------------------------------------------------------------------------------------------------
     @torch.no_grad()
@@ -663,7 +684,7 @@ class ACPRunner:
                 sensor = self.unwrapped.scene["height_scanner"]  # the estimated pelvis pose of the observation (frame of the contact targets)
                 est_pos, est_yaw = sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w)
                 force_z, contact_pos = self.contact_measurement(lp0, ep_step == 0, fk[1])
-            wm_cmd = obs_in[:, TARGETS_SLICE].clone() if self.wm_ref_contacts else None  # the contact command that was actually delivered to the tracker
+            wm_cmd = obs_in[:, self.targets_slice].clone() if self.wm_ref_contacts else None  # the contact command that was actually delivered to the tracker
             if not defer_norm:
                 self.pol_norm.update(obs_in)
             a = self.ac.act_inference(self.pol_norm(obs_in))
@@ -790,7 +811,7 @@ class ACPRunner:
                 print(f"[sync_env_reward] term {n}: env weight 0 but weight {w_new} at eta_rew={eta}: cannot be recovered from the env reward (missing in r_sim)", flush=True)
         if eta > 0:
             points = planner_obs1.view(-1, SCAN_DIM, 3)
-            tgt, valid = AttentionContactPlanner.decode(self.planner(obs1[:, :PLANNER_PROPRIO], obs1[:, GOAL_SLICE], points), points)
+            tgt, valid = AttentionContactPlanner.decode(self.planner(obs1[:, :self.planner_proprio], obs1[:, self.goal_slice], points), points)
             sensor = self.unwrapped.scene["height_scanner"]
             tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt)
             bp, bR = self.kin.forward(*S1)[:2]
@@ -849,7 +870,7 @@ class ACPRunner:
         progress = ((f - motion.clip_start[clip]).float() + phase) / (motion.clip_len[clip] - 1).float()
         ctx = {**(ctx or {}), "ref_type": self.clip_group[clip], "ref_tile": clip}
         self.recorder.step(
-            proprio=obs_pre[:, :PLANNER_PROPRIO], goal=obs_pre[:, GOAL_SLICE], points=planner_obs_pre.view(-1, SCAN_DIM, 3),
+            proprio=obs_pre[:, :self.planner_proprio], goal=obs_pre[:, self.goal_slice], points=planner_obs_pre.view(-1, SCAN_DIM, 3),
             contact_force_z=force_z, body_pos_w=contact_pos, pelvis_pos_w=est_pos, pelvis_yaw=est_yaw, **self.recorder_fields(progress, ctx),
         )  # fmt: skip
 
@@ -958,11 +979,11 @@ class ACPRunner:
         return self.buffer.starts_at(pick[:, 0], pick[:, 1], ODO_HIST)
 
     def _plan(self, o_hist, scan, goal_noisy, eta_obs, *, observation_only=False):
-        """Frozen planner on the imagined planner inputs (375 proprio + 3 goal + encoded 17 x 11 points): physical targets (B, 9, 3),
+        """Frozen planner on the imagined planner inputs (planner_proprio proprio + 3 goal + encoded 17 x 11 points): physical targets (B, 9, 3),
         validity (B, 9) and the per-env choice of the observation (planner with probability ``eta_obs``)."""
         with torch.no_grad():
             pts = self.mdp.planner_points(scan)
-            proprio = torch.cat([o_hist[..., a:b].flatten(1) for a, b in ((0, 3), (3, 6), (6, 29), (29, 52), (52, 75))], -1)  # = obs[:, :375]
+            proprio = torch.cat([o_hist[..., a:b].flatten(1) for a, b in self.dims.proprio_blocks], -1)  # = obs[:, :planner_proprio]
             use = torch.rand(scan.shape[0], device=self.device) < eta_obs
             # The planner has no random operations. Keep full-batch point noise before this
             # draw, then omit unused rows only if the reward does not need their targets.
@@ -1033,7 +1054,7 @@ class ACPRunner:
                 a = a + c["imagine_action_noise"] * torch.randn_like(a)
             step_args = (S, fk, a, a_prev, xi_n)
             if self.wm_contact_spec:
-                step_args += (obs[:, TARGETS_SLICE].detach() if self.wm_ref_contacts else None, wm_contact0)
+                step_args += (obs[:, self.targets_slice].detach() if self.wm_ref_contacts else None, wm_contact0)
             if c["checkpoint_imagination"] and torch.is_grad_enabled():
                 a, S, fk, logits, hard = torch.utils.checkpoint.checkpoint(self.step_wm, *step_args, use_reentrant=False)
             else:
@@ -1595,9 +1616,11 @@ class ACPRunner:
         return policy
 
     def deploy_permutations(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Index tensors between the env joint order and ``DEPLOY_POLICY_JOINT_ORDER`` of the 23 controlled joints:
-        ``obs_env = obs_deploy[:, idx_in]`` (every 23-block of the joint_pos / joint_vel / last_action histories) and
+        """Index tensors between the env joint order and ``DEPLOY_POLICY_JOINT_ORDER`` of the controlled joints (the G1's; no other robot has a deploy
+        order yet): ``obs_env = obs_deploy[:, idx_in]`` (every act_dim-block of the joint_pos / joint_vel / last_action histories) and
         ``action_deploy = action_env[:, idx_out]``."""
+        if env_profile(self.unwrapped) is not G1:
+            raise NotImplementedError(f"onnx_deploy_joint_order: no deploy joint order for the robot '{env_profile(self.unwrapped).name}'")
         from instinct_mj.tasks.acp.config.g1 import DEPLOY_POLICY_JOINT_ORDER
 
         robot_joints = list(self.unwrapped.scene["robot"].joint_names)
@@ -1605,12 +1628,13 @@ class ACPRunner:
         assert sorted(env_names) == sorted(DEPLOY_POLICY_JOINT_ORDER)
         env_of_deploy = [env_names.index(n) for n in DEPLOY_POLICY_JOINT_ORDER]  # action_deploy[k] = action_env[env_of_deploy[k]]
         deploy_of_env = [DEPLOY_POLICY_JOINT_ORDER.index(n) for n in env_names]  # obs_env[j] = obs_deploy[deploy_of_env[j]]
-        idx_in = torch.arange(POLICY_OBS_DIM)
-        for term in (2, 3, 4):  # joint_pos, joint_vel, last_action: 5 steps x 23, after base_ang_vel and projected_gravity (5 x 3 each)
-            start = 5 * 3 * 2 + (term - 2) * 5 * ACT_DIM
+        n = self.dims.act_dim
+        idx_in = torch.arange(self.dims.policy_obs_dim)
+        for term in (2, 3, 4):  # joint_pos, joint_vel, last_action: 5 steps x act_dim, after base_ang_vel and projected_gravity (5 x 3 each)
+            start = 5 * 3 * 2 + (term - 2) * 5 * n
             for step in range(5):
-                b = start + step * ACT_DIM
-                idx_in[b : b + ACT_DIM] = b + torch.tensor(deploy_of_env)
+                b = start + step * n
+                idx_in[b : b + n] = b + torch.tensor(deploy_of_env)
         return idx_in, torch.tensor(env_of_deploy)
 
     def export_as_onnx(self, obs, export_model_dir: str) -> None:
@@ -1653,10 +1677,11 @@ class ACPRunner:
 
     def policy_graph(self, deploy_order: bool) -> nn.Module:
         """Module ``planner_obs`` (N, 939) -> (actions, contacts, occupancy) with the planner in the loop (see :meth:`export_as_onnx`)."""
-        idx_in, idx_out = self.deploy_permutations() if deploy_order else (torch.arange(POLICY_OBS_DIM), torch.arange(ACT_DIM))
+        idx_in, idx_out = self.deploy_permutations() if deploy_order else (torch.arange(self.dims.policy_obs_dim), torch.arange(self.dims.act_dim))
         planner, normalizer, actor = self.planner, self.normalizers["policy"], self.ac.actor
         device = next(planner.parameters()).device
-        idx_proprio, idx_out = idx_in[:PLANNER_PROPRIO].to(device), idx_out.to(device)  # the joint blocks all lie in the first 375 entries
+        n_proprio = self.planner_proprio
+        idx_proprio, idx_out = idx_in[:n_proprio].to(device), idx_out.to(device)  # the joint blocks all lie in the first n_proprio entries
 
         class PolicyGraph(nn.Module):
             def __init__(self):
@@ -1664,9 +1689,9 @@ class ACPRunner:
                 self.planner, self.normalizer, self.actor = planner, normalizer, actor
 
             def forward(self, planner_obs):
-                proprio = planner_obs[:, :PLANNER_PROPRIO][:, idx_proprio]
-                points = planner_obs[:, PLANNER_PROPRIO : PLANNER_PROPRIO + 3 * SCAN_DIM].reshape(-1, SCAN_DIM, 3)
-                goal = planner_obs[:, PLANNER_PROPRIO + 3 * SCAN_DIM :]
+                proprio = planner_obs[:, :n_proprio][:, idx_proprio]
+                points = planner_obs[:, n_proprio : n_proprio + 3 * SCAN_DIM].reshape(-1, SCAN_DIM, 3)
+                goal = planner_obs[:, n_proprio + 3 * SCAN_DIM :]
                 out = self.planner.forward_eager(proprio, goal, points)  # (never the torch.compile'd callable that setup_training installs for the training)
                 top = out["alpha"].argmax(-1)  # k = 1 decode: the point of the largest affordance weight
                 physical = points_physical(points)
@@ -1685,12 +1710,12 @@ class ACPRunner:
         deploy_order = self.cfg["onnx_deploy_joint_order"]
         graph = self.policy_graph(deploy_order).eval()
         planner_obs = self.env.get_observations()[1]["observations"]["planner"][:1]
-        example = torch.cat((obs[:1, :PLANNER_PROPRIO], planner_obs, obs[:1, GOAL_SLICE]), -1)
+        example = torch.cat((obs[:1, :self.planner_proprio], planner_obs, obs[:1, self.goal_slice]), -1)
         if deploy_order:
-            example = torch.cat((example[:, :PLANNER_PROPRIO][:, torch.argsort(self.deploy_permutations()[0][:PLANNER_PROPRIO])], example[:, PLANNER_PROPRIO:]), -1)
+            example = torch.cat((example[:, :self.planner_proprio][:, torch.argsort(self.deploy_permutations()[0][:self.planner_proprio])], example[:, self.planner_proprio:]), -1)
         with torch.no_grad():
             torch.onnx.export(
                 graph, example, os.path.join(export_model_dir, "policy.onnx"),
                 input_names=["planner_obs"], output_names=["actions", "contacts", "occupancy"], opset_version=18,
             )  # fmt: skip
-        print(f"Exported the ACP policy with the planner (939 -> 23 + contacts + occupancy) to {os.path.join(export_model_dir, 'policy.onnx')}")
+        print(f"Exported the ACP policy with the planner ({example.shape[1]} -> {self.dims.act_dim} + contacts + occupancy) to {os.path.join(export_model_dir, 'policy.onnx')}")

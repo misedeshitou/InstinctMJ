@@ -7,11 +7,16 @@ come from the forward kinematics of the 9 contact links (``CONTACT_LINKS``, the 
 (``tasks/acp/mdp/rewards.py``) and the terminations (``tasks/acp/mdp/terminations.py``); the weights, kernel scales, thresholds
 and noise ranges are read from the live env.
 
-The domain-randomization context ``xi`` of an env (what the world model conditions on) is laid out in ``XI_*``: the encoder bias
+The domain-randomization context ``xi`` of an env (what the world model conditions on) is laid out in ``AcpDims.xi_*``: the encoder bias
 and the action delay change every episode, the rest is constant after startup.
+
+The sizes that depend on the number of joints of the robot are ``AcpDims`` (``ACPMDP.dims``, from the env's robot); the module constants below
+are those of the G1 (23 joints), kept for the scripts and the Stage 3 runner.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import torch
 
@@ -21,49 +26,126 @@ from instinct_mj.rl.supermimic.terrain import HeightScanner
 
 from .kinematics import ACPKinematics
 from .motion import NUM_CONTACT, PELVIS, ACPMotion
-from .planner import CONTACT_LINKS, TRACKED_LINKS
-from .sdf_contact import VIOLATION_D, VIOLATION_LINKS, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
-
-FEET = [CONTACT_LINKS.index("left_ankle_roll_link"), CONTACT_LINKS.index("right_ankle_roll_link")]  # the foot_pos_too_far links
-VIOLATION_IDS = [TRACKED_LINKS.index(n) for n in VIOLATION_LINKS]  # ``kin.forward_all`` rows of the contact_violation bodies
+from .robot_profile import FEET, env_profile
+from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, wide_scan_offsets
 
-ACT_DIM = 23
-PROPRIO_DIM = 3 + 3 + ACT_DIM * 3  # base ang vel, projected gravity, joint pos, joint vel, last action (one step)
 SCAN_NY, SCAN_NX = 11, 17  # planner scan, y-major (y outer, x inner), as the env
 TRACKER_Y, TRACKER_X = slice(2, 9), slice(4, 13)  # tracker scan = central 7 (y) x 9 (x) block
 SCAN_OFFSET = 0.5  # scan value = pelvis_z - ground_z - 0.5
-POLICY_OBS_DIM = 5 * PROPRIO_DIM + 63 + 3 * NUM_CONTACT + 3
 ODO_HIST = 6  # pelvis pose history length of the odometry model (``PelvisRayCastSensorCfg.history_length``)
 OBS_TERMS = ("base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "last_action")
-
-NUM_J = 23  # joints of the robot (the wrists of the playground G1 are welded); all of them are action joints
-STATE_DIM = 3 + 4 + 3 + 3 + NUM_J + NUM_J
-INV_DIM = 6 + 3 + 3 + NUM_J + NUM_J
-
-# xi: encoder bias (NUM_J), then startup context [torso com offset (3), kp scale, kd scale (NUM_J each), masses / nominal (13: torso, 12 leg
-# links), armature scale (NUM_J), friction (1)], then the action delay in physics steps (1: one lag per env, shared by all actuator groups)
-XI_BIAS = slice(0, NUM_J)
-XI_COM = slice(NUM_J, NUM_J + 3)
-XI_KP = slice(NUM_J + 3, 2 * NUM_J + 3)
-XI_KD = slice(2 * NUM_J + 3, 3 * NUM_J + 3)
-XI_MASS = slice(3 * NUM_J + 3, 3 * NUM_J + 16)
-XI_ARM = slice(3 * NUM_J + 16, 4 * NUM_J + 16)
-XI_FRIC = slice(4 * NUM_J + 16, 4 * NUM_J + 17)
-XI_STATIC = slice(NUM_J, 4 * NUM_J + 17)
-XI_STATIC_DIM = 3 * NUM_J + 17
-XI_LAG = slice(4 * NUM_J + 17, 4 * NUM_J + 18)
-XI_DIM = 4 * NUM_J + 18
-XI_DYN_DIM = NUM_J + 1  # encoder bias + lag
+NUM_MASS = 13  # bodies of the mass context: the torso and the 12 leg links (hip pitch / roll / yaw, knee, ankle pitch / roll)
 
 
-def make_xi(static: torch.Tensor, dyn: torch.Tensor) -> torch.Tensor:
-    """Full context (..., XI_DIM) from the startup part (..., XI_STATIC_DIM) and the per-episode part (..., XI_DYN_DIM) = [bias, lag]."""
-    return torch.cat((dyn[..., :NUM_J], static, dyn[..., NUM_J:]), -1)
+@dataclass(frozen=True)
+class AcpDims:
+    """Sizes of the task for a robot of ``num_j`` joints (G1: 23, the wrists of the playground G1 are welded; RP1: 24); all joints are action joints."""
+
+    num_j: int
+
+    @property
+    def act_dim(self) -> int:
+        return self.num_j
+
+    @property
+    def proprio_dim(self) -> int:
+        """One step: base ang vel, projected gravity, joint pos, joint vel, last action."""
+        return 3 + 3 + 3 * self.num_j
+
+    @property
+    def proprio_blocks(self) -> tuple[tuple[int, int], ...]:
+        """(start, end) of the five terms of a one-step proprioception (``OBS_TERMS``)."""
+        n = self.num_j
+        return ((0, 3), (3, 6), (6, 6 + n), (6 + n, 6 + 2 * n), (6 + 2 * n, 6 + 3 * n))
+
+    @property
+    def planner_proprio(self) -> int:
+        """The five-step proprioception histories: the first entries of the policy observation and the planner's proprio input."""
+        return 5 * self.proprio_dim
+
+    @property
+    def policy_obs_dim(self) -> int:
+        return self.planner_proprio + 63 + 3 * NUM_CONTACT + 3
+
+    @property
+    def state_dim(self) -> int:
+        return 3 + 4 + 3 + 3 + 2 * self.num_j
+
+    @property
+    def inv_dim(self) -> int:
+        return 6 + 3 + 3 + 2 * self.num_j
+
+    # xi: encoder bias (num_j), then startup context [torso com offset (3), kp scale, kd scale (num_j each), masses / nominal (NUM_MASS),
+    # armature scale (num_j), friction (1)], then the action delay in physics steps (1: one lag per env, shared by all actuator groups)
+    @property
+    def xi_bias(self) -> slice:
+        return slice(0, self.num_j)
+
+    @property
+    def xi_com(self) -> slice:
+        return slice(self.num_j, self.num_j + 3)
+
+    @property
+    def xi_kp(self) -> slice:
+        return slice(self.num_j + 3, 2 * self.num_j + 3)
+
+    @property
+    def xi_kd(self) -> slice:
+        return slice(2 * self.num_j + 3, 3 * self.num_j + 3)
+
+    @property
+    def xi_mass(self) -> slice:
+        return slice(3 * self.num_j + 3, 3 * self.num_j + 3 + NUM_MASS)
+
+    @property
+    def xi_arm(self) -> slice:
+        return slice(3 * self.num_j + 3 + NUM_MASS, 4 * self.num_j + 3 + NUM_MASS)
+
+    @property
+    def xi_fric(self) -> slice:
+        return slice(4 * self.num_j + 3 + NUM_MASS, 4 * self.num_j + 4 + NUM_MASS)
+
+    @property
+    def xi_static(self) -> slice:
+        return slice(self.num_j, 4 * self.num_j + 4 + NUM_MASS)
+
+    @property
+    def xi_static_dim(self) -> int:
+        return 3 * self.num_j + 4 + NUM_MASS
+
+    @property
+    def xi_lag(self) -> slice:
+        return slice(4 * self.num_j + 4 + NUM_MASS, 4 * self.num_j + 5 + NUM_MASS)
+
+    @property
+    def xi_dim(self) -> int:
+        return 4 * self.num_j + 5 + NUM_MASS
+
+    @property
+    def xi_dyn_dim(self) -> int:
+        """Encoder bias + lag."""
+        return self.num_j + 1
+
+    def make_xi(self, static: torch.Tensor, dyn: torch.Tensor) -> torch.Tensor:
+        """Full context (..., xi_dim) from the startup part (..., xi_static_dim) and the per-episode part (..., xi_dyn_dim) = [bias, lag]."""
+        return torch.cat((dyn[..., : self.num_j], static, dyn[..., self.num_j :]), -1)
+
+    def split_xi_dyn(self, xi: torch.Tensor) -> torch.Tensor:
+        return torch.cat((xi[..., self.xi_bias], xi[..., self.xi_lag]), -1)
 
 
-def split_xi_dyn(xi: torch.Tensor) -> torch.Tensor:
-    return torch.cat((xi[..., XI_BIAS], xi[..., XI_LAG]), -1)
+G1_DIMS = AcpDims(23)
+ACT_DIM = G1_DIMS.act_dim
+PROPRIO_DIM = G1_DIMS.proprio_dim
+POLICY_OBS_DIM = G1_DIMS.policy_obs_dim
+NUM_J = G1_DIMS.num_j
+STATE_DIM = G1_DIMS.state_dim
+INV_DIM = G1_DIMS.inv_dim
+XI_BIAS, XI_COM, XI_KP, XI_KD, XI_MASS = G1_DIMS.xi_bias, G1_DIMS.xi_com, G1_DIMS.xi_kp, G1_DIMS.xi_kd, G1_DIMS.xi_mass
+XI_ARM, XI_FRIC, XI_STATIC, XI_LAG = G1_DIMS.xi_arm, G1_DIMS.xi_fric, G1_DIMS.xi_static, G1_DIMS.xi_lag
+XI_STATIC_DIM, XI_DIM, XI_DYN_DIM = G1_DIMS.xi_static_dim, G1_DIMS.xi_dim, G1_DIMS.xi_dyn_dim
+make_xi, split_xi_dyn = G1_DIMS.make_xi, G1_DIMS.split_xi_dyn
 
 
 def wrap_to_pi(x: torch.Tensor) -> torch.Tensor:
@@ -105,6 +187,8 @@ class ACPMDP:
         self.wide_offsets = wide_scan_offsets(device)
         self.geo = None  # GeometricContact (set by the runner with ``geo_contact``)
         self.violation_sdf = get_violation_sdf(env)  # exact torso-terrain distance of the contact_violation termination
+        profile = env_profile(env)
+        self.violation_ids = [profile.tracked_links.index(n) for n in profile.violation_links]  # ``kin.forward_all`` rows of the contact_violation bodies
         self.contact_acc_vel = self.p["contact_acc"].get("mode", "pos2") == "vel1"  # contact_acc from the link velocities: ``lp_hist`` carries the velocities of the states -1 and 0
         self.stopgrad: tuple[str, ...] = ()  # reward terms whose gradient is cut in ``reward`` (the runner sets it from ``bptt_stopgrad_terms``)
         self.soft_softness = 0.05  # softness of the imagined termination sigmoid (the runner sets it from soft_term_softness; official supermimic 0.05)
@@ -116,16 +200,17 @@ class ACPMDP:
         self.soft_lo, self.soft_hi = limits[:, 0].to(device), limits[:, 1].to(device)
         action_term = env.action_manager.get_term("joint_pos")
         self.act_ids = action_term.target_ids.to(device)
-        assert len(self.act_ids) == ACT_DIM
-        self.sel = torch.zeros(NUM_J, ACT_DIM, device=device)  # action index -> joint index
-        self.sel[self.act_ids, torch.arange(ACT_DIM, device=device)] = 1.0
+        self.dims = d = AcpDims(len(robot.joint_names))
+        assert len(self.act_ids) == d.act_dim, "every joint of the robot is an action joint"
+        self.sel = torch.zeros(d.num_j, d.act_dim, device=device)  # action index -> joint index
+        self.sel[self.act_ids, torch.arange(d.act_dim, device=device)] = 1.0
         self.act_mask = self.sel.sum(1)
         self.act_scale_j = mv(self.sel, action_term.scale[0].to(device))
         # PD (nominal kp / kd, per-env scales are in xi); effort limits
         model = env.sim.mj_model
-        self.kp_nom = torch.zeros(NUM_J, device=device)
-        self.kd_nom = torch.zeros(NUM_J, device=device)
-        self.effort_limit = torch.zeros(NUM_J, device=device)
+        self.kp_nom = torch.zeros(d.num_j, device=device)
+        self.kd_nom = torch.zeros(d.num_j, device=device)
+        self.effort_limit = torch.zeros(d.num_j, device=device)
         for act in robot.actuators:
             n = len(act.target_ids)
             ctrl = [int(c) for c in act.global_ctrl_ids]
@@ -137,7 +222,7 @@ class ACPMDP:
         # observation noise (uniform half-widths) of the policy group
         terms = env.cfg.observations["policy"].terms
         half = lambda name: float(terms[name].noise.n_max) if terms[name].noise is not None else 0.0  # noqa: E731
-        self.proprio_noise = torch.cat([torch.full((n,), half(name)) for n, name in zip((3, 3, ACT_DIM, ACT_DIM, ACT_DIM), OBS_TERMS)]).to(device)
+        self.proprio_noise = torch.cat([torch.full((b - a,), half(name)) for (a, b), name in zip(d.proprio_blocks, OBS_TERMS)]).to(device)
         self.scan_noise = half("tracker_height_scan")
         self.target_noise = float(terms["contact_targets"].params["noise"])
         self.planner_z_noise = float(env.cfg.observations["planner"].terms["planner_height_scan"].params["z_noise_std"])
@@ -158,16 +243,16 @@ class ACPMDP:
         assert sensor_cfg.use_estimated_pose and sensor_cfg.history_length == ODO_HIST
         self.odo_dt = sensor_cfg.history_dt
         self.decimation, self.physics_dt = env.cfg.decimation, env.physics_dt
-        self.xi_dim = XI_DIM
-        self.xi_mean = torch.zeros(XI_DIM, device=device)  # the DR-range encoding of the context (``sim.dr_range_xi_stats``; set by the runner)
-        self.xi_scale = torch.ones(XI_DIM, device=device)
+        self.xi_dim = d.xi_dim
+        self.xi_mean = torch.zeros(d.xi_dim, device=device)  # the DR-range encoding of the context (``sim.dr_range_xi_stats``; set by the runner)
+        self.xi_scale = torch.ones(d.xi_dim, device=device)
 
     # ---------------- sim context ----------------
     def normalize_xi(self, xi: torch.Tensor) -> torch.Tensor:
         return (xi - self.xi_mean) / self.xi_scale
 
     def pad(self, a: torch.Tensor) -> torch.Tensor:
-        """Action (..., ACT_DIM) -> joint order (..., NUM_J)."""
+        """Action (..., act_dim) -> joint order (..., num_j)."""
         return mv(self.sel, a)
 
     # ---------------- observations (policy group of the task) ----------------
@@ -205,11 +290,11 @@ class ACPMDP:
         return scan.view(-1, SCAN_NY, SCAN_NX)[:, TRACKER_Y, TRACKER_X].flatten(1)
 
     def proprio(self, base_R, base_w, q, qd, a_prev, xi) -> torch.Tensor:
-        """Noise-free one-step proprioception (..., 75): pelvis ang vel (pelvis frame), projected gravity, biased joint pos relative to
-        the default, joint vel, last action; the 23 action joints."""
+        """Noise-free one-step proprioception (..., proprio_dim; 75 for the G1): pelvis ang vel (pelvis frame), projected gravity, biased joint pos
+        relative to the default, joint vel, last action; the action joints."""
         g = -base_R[..., 2, :]  # R^T (0, 0, -1)
         w_b = mv(base_R.transpose(-1, -2), base_w)
-        q_rel = q[..., self.act_ids] + xi[..., XI_BIAS][..., self.act_ids] - self.default_q[self.act_ids]
+        q_rel = q[..., self.act_ids] + xi[..., self.dims.xi_bias][..., self.act_ids] - self.default_q[self.act_ids]
         return torch.cat((w_b, g, q_rel, qd[..., self.act_ids], a_prev), -1)
 
     def add_noise(self, o: torch.Tensor) -> torch.Tensor:
@@ -257,10 +342,10 @@ class ACPMDP:
         return scan63 + self.scan_noise * (2 * torch.rand_like(scan63) - 1)
 
     def policy_obs(self, o_hist: torch.Tensor, scan63: torch.Tensor, targets27: torch.Tensor, goal3: torch.Tensor) -> torch.Tensor:
-        """Flat ``policy`` observation group (468) in the env's term order and flattening: the 5-step histories (oldest first, time
-        major) of base_ang_vel, projected_gravity, joint_pos, joint_vel, last_action (from ``o_hist`` (B, 5, 75)), then the tracker
-        height scan, the contact targets and the goal command."""
-        hist = [o_hist[..., a:b].flatten(1) for a, b in ((0, 3), (3, 6), (6, 29), (29, 52), (52, 75))]
+        """Flat ``policy`` observation group (policy_obs_dim; 468 for the G1) in the env's term order and flattening: the 5-step histories (oldest
+        first, time major) of base_ang_vel, projected_gravity, joint_pos, joint_vel, last_action (from ``o_hist`` (B, 5, proprio_dim)), then the
+        tracker height scan, the contact targets and the goal command."""
+        hist = [o_hist[..., a:b].flatten(1) for a, b in self.dims.proprio_blocks]
         return torch.cat((*hist, scan63, targets27, goal3), -1)
 
     # ---------------- odometry (actor-side pelvis pose) ----------------
@@ -327,10 +412,11 @@ class ACPMDP:
         at the end state; ``joint_torque`` is the clipped torque applied during the LAST physics substep (the env reads ``qfrc_actuator``, which is
         computed before the substep integrates, i.e. at the start of the substep), reconstructed from the end state (semi-implicit Euler:
         q_pre = q1 - dt qd1; velocity: the mean acceleration of the control step from ``qd0``, the velocity at its start)."""
-        use_prev = xi[..., XI_LAG] >= self.decimation  # (..., 1): the lag is shared by all joints
+        d = self.dims
+        use_prev = xi[..., d.xi_lag] >= self.decimation  # (..., 1): the lag is shared by all joints
         a_eff = torch.where(use_prev, self.pad(a_prev), self.pad(a))
-        target = self.default_q + self.act_scale_j * a_eff - xi[..., XI_BIAS] * self.act_mask
-        kp, kd = self.kp_nom * xi[..., XI_KP], self.kd_nom * xi[..., XI_KD]
+        target = self.default_q + self.act_scale_j * a_eff - xi[..., d.xi_bias] * self.act_mask
+        kp, kd = self.kp_nom * xi[..., d.xi_kp], self.kd_nom * xi[..., d.xi_kd]
         clip = lambda tau: torch.maximum(torch.minimum(tau, self.effort_limit), -self.effort_limit)  # noqa: E731
         computed = kp * (target - q1) - kd * qd1
         limit_excess = (computed - clip(computed)).abs()[..., self.act_ids].sum(-1)
@@ -398,7 +484,7 @@ class ACPMDP:
         t["track_planned_contact"] = torch.exp(-err / (sq(P["track_planned_contact"]["sigma"]) * mask.sum(-1).float().clamp(min=1.0)))
         t["action_rate"] = ((a - a_prev) ** 2).sum(-1)
         t["action_rate_2nd"] = ((a - 2 * a_prev + a_prev2) ** 2).sum(-1)
-        t["joint_torque"], t["torque_limits"] = self.torque_terms(q, qd, qd0, a, a_prev, xi)  # the 23 controlled joints
+        t["joint_torque"], t["torque_limits"] = self.torque_terms(q, qd, qd0, a, a_prev, xi)  # the controlled joints
         excess = torch.relu(self.soft_lo - q) + torch.relu(q - self.soft_hi)
         t["dof_pos_limits"] = excess[..., ids].sum(-1).clamp(max=P["dof_pos_limits"]["max_value"])
         c = P["dof_vel_limits"]
@@ -454,12 +540,12 @@ class ACPMDP:
     def violation_distance(self, S, fk=None) -> torch.Tensor:
         """Smallest terrain distance (B,) of the ``contact_violation`` bodies (the torso) from the exact SDF of their collision primitives (``fk``: ``kin.forward_all``)."""
         full = self.kin.forward_all(*S) if fk is None else fk
-        return self.violation_sdf.distance(full[0][:, VIOLATION_IDS], full[1][:, VIOLATION_IDS]).min(-1).values
+        return self.violation_sdf.distance(full[0][:, self.violation_ids], full[1][:, self.violation_ids]).min(-1).values
 
     def violation_active(self, f, origin) -> torch.Tensor:
         """``contact_violation`` applies where the reference violation bodies are further than ``VIOLATION_REF_CLEARANCE`` from the terrain (B,) (as the env term)."""
         m = self.motion
-        d = self.violation_sdf.distance(m.track_p[f][:, VIOLATION_IDS] + origin.unsqueeze(1), m.track_R[f][:, VIOLATION_IDS]).min(-1).values
+        d = self.violation_sdf.distance(m.track_p[f][:, self.violation_ids] + origin.unsqueeze(1), m.track_R[f][:, self.violation_ids]).min(-1).values
         return d > VIOLATION_REF_CLEARANCE
 
     def tracking_errors(self, bp, f, origin) -> tuple[torch.Tensor, torch.Tensor]:
@@ -533,4 +619,6 @@ class ACPMDP:
                           self.critic_scan(pel_p, pel_R), xi_n), -1)  # fmt: skip
 
     def critic_dim(self) -> int:
-        return INV_DIM + 6 + NUM_J + 27 + 27 + 3 * self.num_track + 3 + 6 + 52 + NUM_CONTACT + 27 + NUM_CONTACT + 3 + self.critic_scan_dim + self.xi_dim
+        d = self.dims
+        ref_kin = 6 + 2 * d.act_dim
+        return d.inv_dim + 6 + d.num_j + 27 + 27 + 3 * self.num_track + 3 + 6 + ref_kin + NUM_CONTACT + 27 + NUM_CONTACT + 3 + self.critic_scan_dim + self.xi_dim

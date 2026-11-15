@@ -60,9 +60,11 @@ class HindsightReplay:
 
     # TODO: terrain-tile partitioning and quality-based eviction.
     shapes = dict(proprio=(375,), goal=(3,), points=(187, 3), target_pos=(9, 3), target_flag=(9,))
+    """Sample shapes of the G1; an instance has those of its ``proprio_dim``."""
 
-    def __init__(self, capacity: int, device: str = "cpu"):
+    def __init__(self, capacity: int, device: str = "cpu", proprio_dim: int = 375):
         self.capacity, self.device = capacity, device
+        self.shapes = {**HindsightReplay.shapes, "proprio": (proprio_dim,)}
         self.data = {k: torch.zeros(capacity, *s, dtype=torch.bool if k == "target_flag" else torch.float32, device=device) for k, s in self.shapes.items()}
         self.ptr, self.size = 0, 0
 

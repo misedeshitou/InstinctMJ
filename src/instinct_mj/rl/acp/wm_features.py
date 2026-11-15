@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import torch
 
-from .mdp import ACT_DIM, NUM_CONTACT, XI_BIAS, XI_KD, XI_KP, XI_LAG
+from .mdp import ACT_DIM, NUM_CONTACT
 
 PARTS = ("torque", "clearance", "clearance_vel")
 PART_DIM = {"torque": ACT_DIM, "clearance": NUM_CONTACT, "clearance_vel": NUM_CONTACT}
+"""Sizes of the G1; ``dim(spec, act_dim)`` takes the robot's action dimension for the torque part."""
 
 
 def parse(spec: str | tuple[str, ...]) -> tuple[str, ...]:
@@ -35,19 +36,20 @@ def parse(spec: str | tuple[str, ...]) -> tuple[str, ...]:
     return parts
 
 
-def dim(spec: str | tuple[str, ...]) -> int:
-    """Number of extra inputs of ``spec``."""
-    return sum(PART_DIM[p] for p in parse(spec))
+def dim(spec: str | tuple[str, ...], act_dim: int = ACT_DIM) -> int:
+    """Number of extra inputs of ``spec`` for a robot of ``act_dim`` action joints."""
+    return sum(act_dim if p == "torque" else PART_DIM[p] for p in parse(spec))
 
 
 def pd_torque(mdp, q: torch.Tensor, qd: torch.Tensor, a: torch.Tensor, a_prev: torch.Tensor, xi: torch.Tensor) -> torch.Tensor:
-    """(..., 23) PD torque at the start of a control step, as the env's actuators deliver it: position target
+    """(..., act_dim) PD torque at the start of a control step, as the env's actuators deliver it: position target
     ``default + scale * a_eff - bias``, the command ``lag`` physics steps earlier (``acp_training`` / ``DelayBuffer``), clipped to the
     effort limits. Same formula as ``ACPMDP.torque_terms`` evaluated at ``(q, qd)`` instead of at the end of the substep."""
-    use_prev = xi[..., XI_LAG] >= mdp.decimation  # the lag is shared by all joints
+    d = mdp.dims
+    use_prev = xi[..., d.xi_lag] >= mdp.decimation  # the lag is shared by all joints
     a_eff = torch.where(use_prev, mdp.pad(a_prev), mdp.pad(a))
-    target = mdp.default_q + mdp.act_scale_j * a_eff - xi[..., XI_BIAS] * mdp.act_mask
-    kp, kd = mdp.kp_nom * xi[..., XI_KP], mdp.kd_nom * xi[..., XI_KD]
+    target = mdp.default_q + mdp.act_scale_j * a_eff - xi[..., d.xi_bias] * mdp.act_mask
+    kp, kd = mdp.kp_nom * xi[..., d.xi_kp], mdp.kd_nom * xi[..., d.xi_kd]
     tau = torch.clamp(kp * (target - q) - kd * qd, -mdp.effort_limit, mdp.effort_limit)
     return tau[..., mdp.act_ids]
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 
 from instinct_mj.rl.supermimic.buffer import ReplayBuffer
-from .mdp import ACT_DIM, ODO_HIST, STATE_DIM, XI_DYN_DIM
+from .mdp import G1_DIMS, ODO_HIST, AcpDims
 from .motion import NUM_CONTACT
 
 
@@ -16,13 +16,13 @@ class ACPReplayBuffer(ReplayBuffer):
     """Steps of real history an imagination start needs: the pelvis pose history of the odometry model (the proprio histories need 4)."""
     hist_keys = ("s", "a_prev")
 
-    def __init__(self, T: int, N: int, device: str):
+    def __init__(self, T: int, N: int, device: str, dims: AcpDims = G1_DIMS):
         fields = {
-            "s": (STATE_DIM, torch.float32),
-            "s1": (STATE_DIM, torch.float32),
-            "a": (ACT_DIM, torch.float32),
-            "a_prev": (ACT_DIM, torch.float32),
-            "a_prev2": (ACT_DIM, torch.float32),
+            "s": (dims.state_dim, torch.float32),
+            "s1": (dims.state_dim, torch.float32),
+            "a": (dims.act_dim, torch.float32),
+            "a_prev": (dims.act_dim, torch.float32),
+            "a_prev2": (dims.act_dim, torch.float32),
             "contact": (NUM_CONTACT, torch.float32),  # c_meas of the 9 contact links at s1
             "origin": (3, torch.float32),
             "r": ((), torch.float32),
@@ -34,7 +34,7 @@ class ACPReplayBuffer(ReplayBuffer):
             "terminated": ((), torch.bool),  # REAL termination (not a timeout / dataset end)
             "ep_step": ((), torch.int32),
             "done": ((), torch.bool),
-            "xi_dyn": (XI_DYN_DIM, torch.float32),  # per-episode context at s: encoder bias, action delay
+            "xi_dyn": (dims.xi_dyn_dim, torch.float32),  # per-episode context at s: encoder bias, action delay
             "goal": (5, torch.float32),  # goal target at s: position (3), heading, goal time in clip-local frames
             "goal1": (5, torch.float32),  # ... at s1 (pre-reset)
             "odo_drift": (3, torch.float32),  # odometry drift of the episode at s

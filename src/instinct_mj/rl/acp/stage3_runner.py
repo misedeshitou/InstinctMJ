@@ -41,7 +41,7 @@ from .mdp import ACT_DIM, INV_DIM, ODO_HIST, SCAN_NX, SCAN_NY, XI_DIM, targets_t
 from .motion import NUM_CONTACT, PELVIS
 from .optim import MuonAdam, graph_state, step_if_finite
 from .rays import ScanFloorRunningNorm
-from .runner import TARGETS_SLICE, ACPRunner, lambda_return_targets
+from .runner import ACPRunner, lambda_return_targets
 from .stage2 import PartitionedReplay
 from .stage3_mdp import GOAL_TERMS, build_stage3_mdp
 
@@ -165,7 +165,7 @@ class ACPStage3Runner(ACPRunner):
 
     def make_replay(self) -> PartitionedReplay:
         c = self.cfg
-        return PartitionedReplay(c["planner_replay_capacity"], c["planner_tile_capacity"], self.device, c["planner_ref_tile_capacity"])
+        return PartitionedReplay(c["planner_replay_capacity"], c["planner_tile_capacity"], self.device, c["planner_ref_tile_capacity"], self.planner_proprio)
 
     def step_context(self) -> dict:
         """The arena tile, the goal distance / vertical offset (state s_t) and the contact of the previous step (slippage) of every env."""
@@ -320,7 +320,7 @@ class ACPStage3Runner(ACPRunner):
             a = self.ac.actor(self.pol_norm(obs))
             step_args = (S, fk, a, a_prev, xi_n)
             if self.wm_contact_spec:
-                step_args += (obs[:, TARGETS_SLICE].detach() if self.wm_ref_contacts else None, wm_contact0)
+                step_args += (obs[:, self.targets_slice].detach() if self.wm_ref_contacts else None, wm_contact0)
             if c["checkpoint_imagination"] and torch.is_grad_enabled():
                 a, S, fk, logits, hard = torch.utils.checkpoint.checkpoint(self.step_wm, *step_args, use_reentrant=False)
             else:
