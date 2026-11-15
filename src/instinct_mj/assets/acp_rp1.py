@@ -1,0 +1,85 @@
+"""RoboParty RP1, 24-DoF configuration (``rp1_description`` ``mjcf/robot_24dof.xml``): base_link-rooted free joint, 24 actuated joints (legs 12,
+waist roll / yaw, arms 5 x 2 whose single wrist joint is the wrist roll of the 28-DoF model). Every collision geom of the file is a capsule (7 per
+foot on ``*_ankle_roll_link``), so the robot needs none of the G1's simplified-collision pass (``acp_g1``).
+
+The file is not part of the repository (``resources/acp_rp1``, see its README; ``python -m instinct_mj.scripts.acp.fetch_rp1_description``).
+What the task does not use is stripped when the spec is loaded: the sensors and the motor actuators (mjlab adds its own position actuators).
+The root ``base_link`` has no collision geom in the file; ``PELVIS_CAPSULE`` adds one, so the ``pelvis`` contact body exists (sitting, crawling).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import mujoco
+
+ACP_RP1_DIR = Path(__file__).resolve().parent / "resources" / "acp_rp1"
+ACP_RP1_XML = ACP_RP1_DIR / "robot_24dof.xml"
+
+# Collision capsule of the pelvis (``base_link``), a y-axis capsule in the base_link frame: (radius, half length), pos, quat. # ACP-unspecified
+# (the file has none). Fitted inside the base_link mesh (x [-0.101, 0.025], y [-0.074, 0.074], bottom z -0.113 m in the base_link frame,
+# hip flanges included): centred on the shell in x, 8 mm inside its front / back faces, flush with its bottom and its sides. The hip pitch
+# capsules cover the sides of the pelvis above it; density 0 keeps the mass properties of the file.
+PELVIS_CAPSULE = ((0.055, 0.019), (-0.038, 0.0, -0.058), (0.707105, 0.707108, 0.0, 0.0))
+# contact parameters of the capsule: those of a collision capsule of the file
+_PELVIS_CAPSULE_TEMPLATE = "left_hip_pitch_collision"
+
+
+def get_acp_rp1_spec(simplified_collision: bool = False) -> mujoco.MjSpec:
+    """The RP1 24-DoF model without sensors and motors, plus the pelvis capsule; the base_link at a standing pose with identity orientation.
+
+    ``simplified_collision`` is accepted for the interface of the robot profiles (``rl.acp.robot_profile``) and has no effect: the collision
+    geometry of the file is all capsules already."""
+    del simplified_collision
+    if not ACP_RP1_XML.is_file():
+        raise FileNotFoundError(f"{ACP_RP1_XML} is missing: run `python -m instinct_mj.scripts.acp.fetch_rp1_description`.")
+    spec = mujoco.MjSpec.from_file(str(ACP_RP1_XML))
+    spec.meshdir = str(ACP_RP1_DIR)  # the file's meshdir is relative to rp1_description/mjcf
+    for sensor in list(spec.sensors):
+        spec.delete(sensor)
+    for actuator in list(spec.actuators):
+        spec.delete(actuator)
+    for geom in spec.geoms:
+        if geom.group == 0:
+            geom.group = 3  # group 0 is the terrain's: the height scanner casts against it only
+    base = spec.body("base_link")
+    base.pos = [0.0, 0.0, 0.78]
+    base.quat = [1.0, 0.0, 0.0, 0.0]
+    template = spec.geom(_PELVIS_CAPSULE_TEMPLATE)
+    (radius, half_length), pos, quat = PELVIS_CAPSULE
+    geom = base.add_geom()
+    geom.name = "pelvis_collision"
+    geom.type = mujoco.mjtGeom.mjGEOM_CAPSULE
+    geom.size[:] = (radius, half_length, 0.0)
+    geom.pos[:] = pos
+    geom.quat[:] = quat
+    geom.group = template.group
+    geom.density = 0.0  # every body has an explicit <inertial>
+    geom.friction[:] = template.friction
+    geom.condim = template.condim
+    geom.solref[:] = template.solref
+    geom.solimp[:] = template.solimp
+    geom.margin = template.margin
+    geom.gap = template.gap
+    geom.rgba[:] = template.rgba
+    # No self-collision (as the ACP G1, ``acp_g1.get_acp_g1_spec``): contype 2 / conaffinity 1 never matches between two robot geoms, while
+    # the terrain (contype 1) still collides with every robot collision geom.
+    for g in spec.geoms:
+        if g.contype or g.conaffinity:
+            g.contype, g.conaffinity = 2, 1
+    return spec
+
+
+def write_acp_rp1_mjcf(simplified_collision: bool = False) -> str:
+    """The stripped model as a flat MJCF file (``~/.cache/instinct_mj``, content-addressed) for the kinematics of the motion reference
+    (``robot_model_path``: absolute mesh directory)."""
+    xml = get_acp_rp1_spec(simplified_collision=simplified_collision).to_xml()
+    cache = os.path.expanduser("~/.cache/instinct_mj")
+    os.makedirs(cache, exist_ok=True)
+    path = os.path.join(cache, f"acp_rp1_{hashlib.sha1(xml.encode()).hexdigest()[:12]}.xml")
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(xml)
+    return path
