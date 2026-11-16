@@ -160,13 +160,14 @@ class RP1AcpTrackV1EnvCfg_PLAY(RP1AcpTrackV1EnvCfg):
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=1, env_spacing=2.5))
 
+    # the camera follows the torso (the G1 play cfg looks at the world origin, away from the robot on the motion tile); side view
     viewer: ViewerConfig = field(
         default_factory=lambda: ViewerConfig(
             lookat=(0.0, 0.0, 0.0),
-            distance=2.1213,
-            elevation=45.0,
-            azimuth=0.0,
-            origin_type=ViewerConfig.OriginType.WORLD,
+            distance=3.0,
+            elevation=-15.0,
+            azimuth=90.0,
+            origin_type=ViewerConfig.OriginType.ASSET_BODY,
             entity_name="robot",
             body_name=RP1.torso_link,
         )
