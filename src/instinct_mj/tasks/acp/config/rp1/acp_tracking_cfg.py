@@ -22,7 +22,9 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
 # the RP1 joint names and their ``<stem>.contacts.npz`` sidecars labelled on the RP1 collision geometry, the terrains).
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_50hz"
+# parkour_v1: the box vaults low / mid (PKO001 / PKO002, 24 clips) of hhtools_parkour_mocap, retargeted human -> RP1 with hhtools meshmimic
+# (interaction mesh) and leg / arm IK repaired; the earlier G1 -> RP1 set ``acp_motions_rp1_50hz`` is kept but not trained on.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_v1"
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
 ACTION_JOINT_NAMES = (".*",)
