@@ -292,6 +292,15 @@ class ACPRunner:
         self.wm_contact_loss = (c["contact_detect"] == "force_head") if c.get("wm_contact_loss") is None else bool(c["wm_contact_loss"])
         self.mdp.soft_softness = c["soft_term_softness"]
         self.scanner.slope_gradient = c["scan_slope_gradient"]
+        if c["scan_soft_gradient"] < 0 or c["scan_soft_max_slope"] < 0:
+            raise ValueError("scan_soft_gradient and scan_soft_max_slope must be >= 0")
+        if c["scan_soft_gradient"] > 0:
+            if c["scan_slope_gradient"]:
+                raise ValueError("scan_soft_gradient replaces scan_slope_gradient: set only one of them")
+            if not hasattr(self.scanner, "soft_slope"):
+                raise ValueError("scan_soft_gradient needs exact_scan (the exact ray-cast scanner)")
+            self.scanner.soft_width, self.scanner.soft_max_slope = c["scan_soft_gradient"], c["scan_soft_max_slope"]
+            print(f"[scan] soft-edge gradient: width {c['scan_soft_gradient']} m, slope cap {c['scan_soft_max_slope'] or 'none'}", flush=True)
         if c["wm_scan"] not in ("wide", "planner"):
             raise ValueError(f"wm_scan must be 'wide' or 'planner', got {c['wm_scan']!r}")
         self.mdp.wide_scan = c["wm_scan"] == "wide"

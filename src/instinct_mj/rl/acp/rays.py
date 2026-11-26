@@ -74,6 +74,8 @@ class ExactHeightScanner(HeightScanner):
         self.worlds = Worlds(m, mjm, mjd, mjm, 1, geomgroup, [TERRAIN_GROUP], device)  # one static world: the rays of all samples are packed into it
         self.worlds.update()
         self.slope_gradient = False  # the runner sets it from scan_slope_gradient
+        self.soft_width, self.soft_max_slope = 0.0, 0.0  # the runner sets them from scan_soft_gradient / scan_soft_max_slope
+        self.retry_shift3 = torch.tensor([*self.retry_shift, 0.0], device=device)  # made once: a host-to-device copy is not allowed inside a captured CUDA graph
         self.scanner_id = len(_SCANNERS)
         _SCANNERS.append(self)
         self.down = torch.tensor([0.0, 0.0, -1.0], device=device)
@@ -151,11 +153,37 @@ class ExactHeightScanner(HeightScanner):
         slope = torch.where(usable.unsqueeze(-1), -normal[..., :2] / torch.where(usable, nz, torch.ones_like(nz)).unsqueeze(-1), torch.zeros_like(normal[..., :2]))
         return height, xy, slope
 
+    def soft_slope(self, xy: torch.Tensor, z0: torch.Tensor, width: float, max_slope: float = 0.0) -> torch.Tensor:
+        """Slope (B, K, 2) of the terrain box-filtered over ``width`` at the horizontal ray positions ``xy`` (B, K, 2): the central differences
+        (g(x + width/2) - g(x - width/2)) / width along world x and y of exact straight-down ray casts started at height ``z0`` (B, 1), the start height of the scan
+        rays (so that both see the same surfaces). Zero in a direction where one of its two rays misses; |slope| capped at ``max_slope`` if > 0. No gradient
+        (the caller multiplies it with the displacement of ``xy``, see ``height_scan``)."""
+        B, K = xy.shape[:2]
+        e = torch.eye(2, device=xy.device, dtype=xy.dtype) * (0.5 * width)
+        step = torch.stack((e[0], -e[0], e[1], -e[1]))  # +x, -x, +y, -y; device ops only (capture-safe, no host-to-device copy)
+        pts = (xy.detach().unsqueeze(1) + step[None, :, None]).reshape(B, 4 * K, 2)  # the four neighbours of every ray, one cast
+        origins = torch.cat((pts, z0.detach().reshape(B, 1, 1).expand(B, 4 * K, 1)), -1)
+        dist = self._cast(origins)
+        if self.has_meshes:
+            dist = torch.where(dist < 0, self._cast(origins + self.retry_shift3), dist)
+        g = (origins[..., 2] - dist).view(B, 4, K)
+        hit = (dist >= 0).view(B, 4, K)
+        sx = torch.where(hit[:, 0] & hit[:, 1], (g[:, 0] - g[:, 1]) / width, torch.zeros_like(g[:, 0]))
+        sy = torch.where(hit[:, 2] & hit[:, 3], (g[:, 2] - g[:, 3]) / width, torch.zeros_like(g[:, 0]))
+        slope = torch.stack((sx, sy), -1)
+        return slope.clamp(-max_slope, max_slope) if max_slope > 0 else slope
+
     def height_scan(self, p: torch.Tensor, R: torch.Tensor, offsets: torch.Tensor | None = None, shape: tuple[int, int] = (SCAN_NY, SCAN_NX)) -> torch.Tensor:
         """Height of the root above the ground at every ray (B, K), clamped at ``max_distance``: the exact value, whose derivative is 1 w.r.t. the root height and, by default, 0 w.r.t. its horizontal position
         and heading (the ground under a ray is piecewise constant; the slope of the 0.05 m height map at an edge is an artefact that, multiplied with the sharp response of the networks to the exact scan,
-        made the BPTT gradient explode). That is the derivative on horizontal faces only: with ``slope_gradient`` the ground height has the slope of the hit face (``exact_height_and_slope``) in the gradient."""
-        if self.slope_gradient:
+        made the BPTT gradient explode). That is the derivative on horizontal faces only: with ``slope_gradient`` the ground height has the slope of the hit face (``exact_height_and_slope``) in the gradient;
+        with ``soft_width`` > 0 the slope of the terrain box-filtered over ``soft_width`` (``soft_slope``: soft edges, also at vertical faces), capped at ``soft_max_slope``.
+        The value is the exact scan in every case."""
+        if self.soft_width > 0 and torch.is_grad_enabled() and (p.requires_grad or R.requires_grad):
+            xy = p[:, None, :2] + mm(self.offsets if offsets is None else offsets, yaw_mat(R)[..., :2, :2].transpose(-1, -2))  # with the gradient of p and R
+            slope = self.soft_slope(xy, p[:, 2:3] + self.ray_offset, self.soft_width, self.soft_max_slope)
+            ground = (p[:, 2:3] - self.exact_height(p, R, offsets, shape)).detach() + (slope * (xy - xy.detach())).sum(-1)
+        elif self.slope_gradient:
             height, xy, slope = self.exact_height_and_slope(p, R, offsets, shape)
             ground = (p[:, 2:3] - height).detach() + (slope * (xy - xy.detach())).sum(-1)
         else:

@@ -66,6 +66,15 @@ class ACPRunnerCfg:
     scan_slope_gradient: bool = False
     """The exact height scan has the slope gradient of the terrain: d(scan)/d(xy, yaw) from the hit normal on the faces (dz/dx = -n_x / n_z, zero for near-vertical faces and misses); default False: the terrain height
     is a constant for the gradient (0 w.r.t. the horizontal position and heading)."""
+    scan_soft_gradient: float = 0.0
+    """Width w [m] of soft terrain edges in the gradient of the exact height scan (default 0 = off, the exact derivative: 0 w.r.t. the horizontal position and
+    heading). The scan VALUE stays the exact ray cast; its gradient w.r.t. (x, y, yaw) gets the slope of the terrain box-filtered over w: per ray the central
+    difference (g(x + w/2) - g(x - w/2)) / w of exact ray casts along world x and y (``ExactHeightScanner.soft_slope``, 4 extra rays per scan ray, cast only when a
+    gradient is needed). A step of height h gives the slope h / w within w of its edge, so the BPTT gradient sees that moving towards an edge changes the ground
+    (PartyMimic's ``--terrain_soft``, here for any terrain geometry). Needs ``exact_scan``; replaces ``scan_slope_gradient`` (which is zero on vertical faces)."""
+    scan_soft_max_slope: float = 0.0
+    """``scan_soft_gradient`` only: cap of |dz/dx|, |dz/dy| of the soft slope (default 0 = no cap). The bilinear 0.05 m height-map slope at edges made the BPTT
+    gradient explode (``rays.ExactHeightScanner.height_scan``); a cap bounds the scan gradient of a high step independently of w."""
     soft_term_softness: float = 0.05
     """Softness of the imagined termination: one sigmoid of the largest threshold-normalized error, sigmoid((max_i e_i / theta_i - 1) / softness) (official
     ``WorldModelEnv._compute_term_prob``; the contact-violation hazard is kept; default 0.05)."""
