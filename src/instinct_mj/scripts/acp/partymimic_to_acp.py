@@ -1,7 +1,7 @@
 """PartyMimic / I-supermimic RP1 clips with a recovered box (``tools/data/recover_box.py``: ``terrain`` rows) -> an ACP TerrainMotion dataset.
 
     python -m instinct_mj.scripts.acp.partymimic_to_acp --src <dir of clip npz> --out <dataset dir> [--stats <recover_box stats.json>] \
-        [--clips <regex>] [--exclude <regex>] [--snap-height]
+        [--clips <regex>] [--exclude <regex>] [--snap-height] [--flat]
 
 Per clip (``<clip>.npz``: ``fps`` 50, ``joint_pos`` [T, 28] in the joint order of I-supermimic's ``rp1_28dof_mjlab``, the base pose as the first
 body of ``body_pos_w`` / ``body_quat_w`` (wxyz), ``terrain`` [N, 10] rows ``[cx, cy, cz, hx, hy, hz, qw, qx, qy, qz]``, boxes standing on the floor):
@@ -9,6 +9,7 @@ body of ``body_pos_w`` / ``body_quat_w`` (wxyz), ``terrain`` [N, 10] rows ``[cx,
     (as ``r2r_to_acp``).
   * frame: the ACP terrain geoms are axis-aligned boxes, so the whole clip is rotated about z by minus the yaw of its first box and shifted so
     that this box is centred at the origin. The heights are kept: the box was fitted to this motion, floor at z = 0.
+    ``--flat``: a clip without a box (flat-ground motions, e.g. getting up) is kept: no rotation, its first base position at the origin.
   * terrain: the floor slab (top at z = 0, the whole ACP tile) and the clip's boxes, as ``terrains/<clip>.geoms.yaml`` and the matching STL; one terrain per clip.
   * height check: the median gap of the stance feet (``*_ankle_roll_link`` capsules, speed < ``STATIC_SPEED``) to the terrain under them and the
     lowest point of all collision capsules are reported; ``--snap-height`` moves the root so that the stance median gap is 0 (off by default).
@@ -59,7 +60,7 @@ def group_of(clip: str) -> str:
     return re.sub(r"(_[LR])?(_\d+)*__A\d+$", "", clip)
 
 
-def convert(path: Path, model: mujoco.MjModel, snap: bool) -> tuple[dict, list[dict], dict]:
+def convert(path: Path, model: mujoco.MjModel, snap: bool, flat: bool = False) -> tuple[dict, list[dict], dict]:
     d = np.load(path)
     fps = float(np.ravel(d["fps"])[0])
     if abs(fps - FPS) > 1e-6:
@@ -67,16 +68,16 @@ def convert(path: Path, model: mujoco.MjModel, snap: bool) -> tuple[dict, list[d
     if d["joint_pos"].shape[1] != len(PM_RP1_JOINTS):
         raise ValueError(f"{path}: {d['joint_pos'].shape[1]} joints, expected {len(PM_RP1_JOINTS)}")
     boxes = np.asarray(d["terrain"], dtype=np.float64) if "terrain" in d.files else np.zeros((0, 10))
-    if not len(boxes):
-        raise ValueError(f"{path}: no terrain box")
+    if not len(boxes) and not flat:
+        raise ValueError(f"{path}: no terrain box (--flat keeps flat-ground clips)")
     names = [model.joint(i).name for i in range(1, model.njnt)]
     col = {n: i for i, n in enumerate(PM_RP1_JOINTS)}
     joint_pos = np.stack([d["joint_pos"][:, col[n.replace("_wrist_joint", "_wrist_roll_joint")]] for n in names], 1).astype(np.float32)
 
-    yaw = 2.0 * np.arctan2(boxes[0, 9], boxes[0, 6])
+    yaw = 2.0 * np.arctan2(boxes[0, 9], boxes[0, 6]) if len(boxes) else 0.0
     c, s = np.cos(-yaw), np.sin(-yaw)
     rot = np.array([[c, -s], [s, c]])
-    centre = boxes[0, :2].copy()
+    centre = boxes[0, :2].copy() if len(boxes) else np.asarray(d["body_pos_w"][0, 0, :2], dtype=np.float64)
     base_pos = np.asarray(d["body_pos_w"][:, 0], dtype=np.float64).copy()
     base_pos[:, :2] = (base_pos[:, :2] - centre) @ rot.T
     qz = np.array([np.cos(-yaw / 2), 0.0, 0.0, np.sin(-yaw / 2)])
@@ -131,18 +132,19 @@ def main() -> None:
     parser.add_argument("--clips", default=".*", help="regex on the clip name: clips to take")
     parser.add_argument("--exclude", default=None, help="regex on the clip name: clips to leave out")
     parser.add_argument("--snap-height", action="store_true", help="move the root so that the stance feet stand on the terrain (median)")
+    parser.add_argument("--flat", action="store_true", help="keep clips without a terrain box: flat floor, first base position at the origin")
     args = parser.parse_args()
     model = get_acp_rp1_spec().compile()
     box_stats = json.loads(args.stats.read_text())["clips"] if args.stats else {}
     (args.out / "motions").mkdir(parents=True, exist_ok=True)
     (args.out / "terrains").mkdir(parents=True, exist_ok=True)
     meta = {"terrains": [], "motion_files": []}
-    report = {"source": str(args.src.resolve()), "snap_height": args.snap_height, "clips": {}, "failed": {}}
+    report = {"source": str(args.src.resolve()), "snap_height": args.snap_height, "flat": args.flat, "clips": {}, "failed": {}}
     clips = sorted(p.stem for p in args.src.glob("*.npz"))
     clips = [c for c in clips if re.search(args.clips, c) and not (args.exclude and re.search(args.exclude, c))]
     for clip in clips:
         try:
-            motion, geoms, stats = convert(args.src / f"{clip}.npz", model, args.snap_height)
+            motion, geoms, stats = convert(args.src / f"{clip}.npz", model, args.snap_height, args.flat)
         except ValueError as e:
             report["failed"][clip] = str(e)
             print("FAILED", e)
