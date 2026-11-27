@@ -22,11 +22,13 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
 # the RP1 joint names and their ``<stem>.contacts.npz`` sidecars labelled on the RP1 collision geometry, the terrains).
-# parkour_box50_v1 (scripts/acp/merge_datasets.py, every clip equally likely): 24 clips of parkour_v1, the box vaults low / mid (PKO001 / PKO002) of
+# parkour_box50_stairs_v1 (scripts/acp/merge_datasets.py, every clip equally likely): 24 clips of parkour_v1, the box vaults low / mid (PKO001 / PKO002) of
 # hhtools_parkour_mocap retargeted human -> RP1 with hhtools meshmimic (interaction mesh) and leg / arm IK repaired, and 76 clips of box50_v1, the
 # BONES-SEED step up / down a ~50 cm box clips of the PartyMimic RP1 library with the box recovered from the motion (scripts/acp/partymimic_to_acp.py;
-# README.md of the folder). The earlier G1 -> RP1 set ``acp_motions_rp1_50hz`` is kept but not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_v1"
+# README.md of the folder), and 34 clips of stairs_v1, BONES-SEED walk / jog up and down a staircase (soma GMR library, staircase fitted to the
+# feet by I-supermimic stairs_terrain.py). The earlier sets ``acp_motions_rp1_parkour_box50_v1`` and ``acp_motions_rp1_50hz`` are kept but not
+# trained on.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_v1"
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
 ACTION_JOINT_NAMES = (".*",)
