@@ -9,7 +9,7 @@ body of ``body_pos_w`` / ``body_quat_w`` (wxyz), ``terrain`` [N, 10] rows ``[cx,
     (as ``r2r_to_acp``).
   * frame: the ACP terrain geoms are axis-aligned boxes, so the whole clip is rotated about z by minus the yaw of its first box and shifted so
     that this box is centred at the origin. The heights are kept: the box was fitted to this motion, floor at z = 0.
-  * terrain: the floor slab (top at z = 0) and the clip's boxes, as ``terrains/<clip>.geoms.yaml`` and the matching STL; one terrain per clip.
+  * terrain: the floor slab (top at z = 0, the whole ACP tile) and the clip's boxes, as ``terrains/<clip>.geoms.yaml`` and the matching STL; one terrain per clip.
   * height check: the median gap of the stance feet (``*_ankle_roll_link`` capsules, speed < ``STATIC_SPEED``) to the terrain under them and the
     lowest point of all collision capsules are reported; ``--snap-height`` moves the root so that the stance median gap is 0 (off by default).
 The dataset: ``motions/<clip>.npz`` (framerate, joint_names, joint_pos, base_pos_w, base_quat_w wxyz), ``metadata.yaml`` (with ``group`` = the clip
@@ -31,9 +31,11 @@ import yaml
 
 from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
 from instinct_mj.scripts.acp.r2r_to_acp import FEET, STATIC_SPEED, BoxTerrain, capsule_bottoms
+from instinct_mj.tasks.acp.terrain_layout import TILE_SIZE
 
 FPS = 50.0
-FLOOR = {"type": "box", "pos": [0.0, 0.0, -0.5], "size": [10.0, 10.0, 0.5]}
+# the floor slab covers the whole ACP tile (top at z = 0; the terrain importer clips boxes to the tile, a smaller slab leaves holes)
+FLOOR = {"type": "box", "pos": [0.0, 0.0, -0.5], "size": [TILE_SIZE[0] / 2, TILE_SIZE[1] / 2, 0.5]}
 # joint order of the motion files (I-supermimic assets/rp1_28dof_mjlab/rp1_28dof.xml)
 PM_RP1_JOINTS = (
     "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint", "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
