@@ -21,7 +21,7 @@ from mjlab.utils.lab_api.math import quat_apply_inverse, quat_from_euler_xyz, wr
 
 from instinct_mj.envs.mdp.events.motion_reference import reset_robot_state_by_reference
 from instinct_mj.envs.mdp.terminations.general import dataset_exhausted
-from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES, FEET
+from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES, FEET, env_profile
 from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, NUM_LEVELS, GoalArena, GoalArenaTables
 
 from . import rewards as acp_rewards
@@ -323,7 +323,7 @@ def standatgoal(
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
     """g_xy g_h g_psi exp(-(d_foot + d_tilt + d_q) / 3): d_foot = fraction of the feet without measured contact, d_tilt = 1 - (g_z^base)^2
-    (vertical component of the projected gravity of the pelvis), d_q = mean |q_j - q_0,j| over the 23 controlled joints."""
+    (vertical component of the projected gravity of the pelvis), d_q = mean |q_j - q_0,j| over the controlled joints (G1 23, RP1 24)."""
     term = _goal_term(env, command_name)
     robot = term.robot
     dist, _, dz, dpsi = term.goal_geometry()
@@ -336,21 +336,22 @@ def standatgoal(
     return gate.float() * torch.exp(-(d_foot + d_tilt + d_q) / 3.0)
 
 
-def _torso_id(term: AcpStage3GoalCommand) -> int:
-    return term.robot.find_bodies("torso_link")[0][0]
+def _torso_id(env: ManagerBasedRlEnv, term: AcpStage3GoalCommand) -> int:
+    """Body index of the torso of the env's robot profile (G1 ``torso_link``, RP1 ``waist_yaw_link``)."""
+    return term.robot.find_bodies(env_profile(env).torso_link)[0][0]
 
 
 def flat_orientation(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND) -> torch.Tensor:
     """T_ori |g_torso,xy|^2: horizontal components of the gravity in the torso frame (ACP-unspecified terrain mask: the foot terrains)."""
     term = _goal_term(env, command_name)
-    g = quat_apply_inverse(term.robot.data.body_link_quat_w[:, _torso_id(term)], term.robot.data.gravity_vec_w)
+    g = quat_apply_inverse(term.robot.data.body_link_quat_w[:, _torso_id(env, term)], term.robot.data.gravity_vec_w)
     return g[:, :2].square().sum(-1) * term.flag("foot").float()
 
 
 def ang_vel_xy(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND) -> torch.Tensor:
     """T_w |omega^W_torso,xy|^2: horizontal world angular velocity of the torso (ACP-unspecified terrain mask: the foot terrains)."""
     term = _goal_term(env, command_name)
-    w = term.robot.data.body_link_ang_vel_w[:, _torso_id(term), :2]
+    w = term.robot.data.body_link_ang_vel_w[:, _torso_id(env, term), :2]
     return w.square().sum(-1) * term.flag("foot").float()
 
 

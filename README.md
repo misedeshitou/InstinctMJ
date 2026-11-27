@@ -21,6 +21,9 @@ in [src/instinct_mj/rl/acp/PLAN.md](src/instinct_mj/rl/acp/PLAN.md).
 
 Each stage starts from the previous stage's checkpoint. The play variants (`...-Play-v1`) run the trained policy.
 
+RoboParty RP1 (24 DoF) has the same three stages: `Instinct-ACP-Track-RP1-v1`, `Instinct-ACP-Stage2-RP1-v1`, `Instinct-ACP-Stage3-RP1-v1`
+(`src/instinct_mj/tasks/acp/config/rp1/`, robot names in `rl/acp/robot_profile.py`).
+
 ## Learning loop
 
 The runner (`src/instinct_mj/rl/acp/runner.py`, Stage 3: `stage3_runner.py`) follows the official SuperMimic:

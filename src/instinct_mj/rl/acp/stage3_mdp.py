@@ -1,4 +1,4 @@
-"""Analytic MDP of the ACP Stage 3 task (``Instinct-ACP-Stage3-G1-v1``): the goal-reaching terms next to the tracking terms of ``mdp.py``.
+"""Analytic MDP of the ACP Stage 3 task (``Instinct-ACP-Stage3-G1-v1`` / ``-RP1-v1``): the goal-reaching terms next to the tracking terms of ``mdp.py``.
 
 ``ACPStage3MDP`` adds to ``ACPMDP`` what the goal-reaching environments need in imagination and for the labels of the real transitions:
 the goal rewards of paper Table 3 (``move2goal``, ``standatgoal``, ``flat_orientation``, ``ang_vel_xy``, ``slippage``; ``stumbling`` needs
@@ -30,9 +30,9 @@ from instinct_mj.tasks.acp.mdp.goal import FEET
 
 from .kinematics import ACPKinematics
 from .rays import ExactHeightScanner
-from .mdp import ACPMDP, INV_DIM, SCAN_NX, SCAN_NY, heading, wrap_to_pi
+from .mdp import ACPMDP, SCAN_NX, SCAN_NY, heading, wrap_to_pi
 from .motion import NUM_CONTACT, PELVIS, ACPMotion
-from .planner import TRACKED_LINKS
+from .robot_profile import env_profile
 from .sim import CONTACTS_COMMAND, make_kinematics, HEIGHT_SCANNER_MAX_DISTANCE, HEIGHT_SCANNER_RESOLUTION, HEIGHT_SCANNER_SIZE
 
 REF_ONLY_TERMS = (
@@ -94,7 +94,7 @@ def build_stage3_mdp(env, heightmap_resolution: float, heightmap_cache_dir: str,
     motion = ACPMotion(manager, env.command_manager.get_term(CONTACTS_COMMAND), device)
     joints = list(env.scene["robot"].joint_names)
     kin = make_kinematics(env, manager, motion, device)
-    kin_torso = ACPKinematics(device, joints, ["torso_link"], manager.cfg.robot_model_path)
+    kin_torso = ACPKinematics(device, joints, [env_profile(env).torso_link], manager.cfg.robot_model_path)
     metadata_yaml = next(iter(manager.motion_buffers.values())).cfg.metadata_yaml
     model = env.sim.mj_model
     # the heightmap of the reference-anchored terrains is the one of the Stage 1 / 2 runs (same terrain geoms: shared cache)
@@ -128,7 +128,9 @@ class ACPStage3MDP(ACPMDP):
         self.gp = {n: gw(n).params for n in ("move2goal", "standatgoal", "slippage")}
         self.feet = torch.tensor(list(FEET), device=device)  # (a device tensor: indexing with a Python list copies the indices from the host, not allowed inside a CUDA graph capture)
         # the torso's rotation / angular velocity come out of the tracked-body FK when the motion tracks the torso (rows of ``kin.forward_all``), else of ``kin_torso``
-        self.torso_row = TRACKED_LINKS.index("torso_link") if "torso_link" in TRACKED_LINKS[: motion.track_p.shape[1]] else None
+        profile = env_profile(env)
+        tracked = profile.tracked_links[: motion.track_p.shape[1]]
+        self.torso_row = tracked.index(profile.torso_link) if profile.torso_link in tracked else None
         self.down = torch.tensor([0.0, 0.0, -1.0], device=device)  # (a constant: no host-to-device copy inside a CUDA graph capture)
 
     # ---------------- goal command / geometry ----------------
@@ -248,4 +250,4 @@ class ACPStage3MDP(ACPMDP):
                           planned_b.flatten(1), planned_valid.float(), self.critic_scan(pel_p, pel_R), xi_n), -1)  # fmt: skip
 
     def goal_critic_dim(self) -> int:
-        return INV_DIM + GOAL_CRITIC_EXTRA + self.critic_scan_dim + self.xi_dim
+        return self.dims.inv_dim + GOAL_CRITIC_EXTRA + self.critic_scan_dim + self.xi_dim

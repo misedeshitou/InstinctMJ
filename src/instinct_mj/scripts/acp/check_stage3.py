@@ -1,4 +1,4 @@
-"""Checks of the ACP Stage 3 task (``Instinct-ACP-Stage3-G1-v1``) on the live env (small: 64 envs by default).
+"""Checks of the ACP Stage 3 task (``Instinct-ACP-Stage3-G1-v1``, ``--task Instinct-ACP-Stage3-RP1-v1``) on the live env (small: 64 envs by default).
 
 0. arena layout (P0 of the env audit): the arena rectangle and every compiled terrain geom of the arena are disjoint from the reference tile grid and its geoms
    (AABB), and mujoco ray casts at the sampled spawn / goal points of every arena tile hit the analytic surface height of that tile (no foreign geometry),
@@ -259,7 +259,7 @@ def check_rewards(env, vec, mdp, args, failures: list) -> None:
         lp0 = mdp.kin.forward(*S)[2 if mdp.contact_acc_vel else 0]  # link positions, or the link velocities with contact_acc "vel1" (the SM tasks)
         lp_hist = torch.stack((lp0 if lp_prev is None else lp_prev, lp0), 0)
         lp_prev = lp0
-        a = args.action_noise * torch.randn(N, 23, device=device)
+        a = args.action_noise * torch.randn(N, vec.num_actions, device=device)
         obs1, rew, dones, _ = vec.step(a)
         a_env = unwrapped.action_manager.action.clone()
         S1 = reader.state()
@@ -412,9 +412,10 @@ def check_curriculum(env, failures: list) -> None:
 
 
 def check_curriculum_wiring(env, vec, failures: list, steps: int = 820) -> None:
-    """The curriculum through the env's reset (the manager call with the real episode statistics): goal envs of the even terrain types start
-    at their goal with a zero action (standing in the default pose), the odd types start where they spawn; at every episode end the new level
-    / EMA must follow the supplement's rule applied to the pre-reset ``min_xy_ok`` / termination."""
+    """The curriculum through the env's reset (the manager call with the real episode statistics): goal envs of the even terrain types are
+    held at their goal (teleported back to it, in the default pose, after every step: the RP1 does not stand on a zero action, its default-pose
+    PD falls over in ~1.3 s), the odd types start where they spawn and get a zero action; at every episode end the new level / EMA must follow
+    the supplement's rule applied to the pre-reset ``min_xy_ok`` / termination."""
     print("\n== curriculum through the env resets (zero action, 15 s episodes) ==")
     device = env.device
     gt = env.command_manager.get_term("acp_goal")
@@ -439,7 +440,7 @@ def check_curriculum_wiring(env, vec, failures: list, steps: int = 820) -> None:
         env.sim.forward()
     teleport(ids)
     for step in range(steps):
-        obs, rew, dones, _ = vec.step(torch.zeros(env.num_envs, 23, device=device))
+        obs, rew, dones, _ = vec.step(torch.zeros(env.num_envs, vec.num_actions, device=device))
         done_all = dones.bool()
         if not done_all.any():
             continue
@@ -456,9 +457,7 @@ def check_curriculum_wiring(env, vec, failures: list, steps: int = 820) -> None:
             seen["promoted"] += int((level1 > level0).sum())
             seen["demoted"] += int((level1 < level0).sum())
             seen["kept"] += int((level1 == level0).sum())
-        e2 = even & done_all
-        if e2.any():
-            teleport(e2.nonzero().flatten())
+        teleport(ids)  # the even goal envs stay at their goal (after a reset: at the new goal)
     print(f"episode ends of goal envs {sum(seen[k] for k in ('promoted', 'demoted', 'kept'))}: promoted {seen['promoted']}, demoted {seen['demoted']}, kept {seen['kept']}, "
           f"successes {seen['success']}; mismatches with the rule: {bad}")
     if bad or seen["promoted"] == 0 or seen["demoted"] == 0:

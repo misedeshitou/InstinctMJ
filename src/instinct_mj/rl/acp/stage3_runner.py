@@ -1,7 +1,7 @@
 """SuperMimic training of ACP Stage 3: reference tracking mixed with goal reaching on procedural terrains (paper Fig. 3, Table S6).
 
 ``ACPStage3Runner`` is the Stage 2 runner (``ACPRunner``: collect -> k-step world-model fit -> H-step BPTT policy + GAE critic, the contact
-planner trained in parallel on hindsight labels) for the mixed env ``Instinct-ACP-Stage3-G1-v1``. What changes with the goal-reaching envs:
+planner trained in parallel on hindsight labels) for the mixed env ``Instinct-ACP-Stage3-G1-v1`` (or ``-RP1-v1``). What changes with the goal-reaching envs:
 
 * Two critics routed per env type: the reference critic Vm (features of ``ACPMDP.critic_features``) and the goal-reaching critic Vfs
   (``ACPStage3MDP.goal_critic_features``: goal command, distance, vertical offset, elapsed time, planned contacts, ...), Muon + fused Adam with the fixed
@@ -37,7 +37,7 @@ from instinct_mj.rl.supermimic.networks import Critic, RunningNorm, mlp, run_mlp
 from instinct_mj.tasks.acp.mdp import goal as goal_mdp
 
 from .buffer import ACPReplayBuffer
-from .mdp import ACT_DIM, INV_DIM, ODO_HIST, SCAN_NX, SCAN_NY, XI_DIM, targets_to_world
+from .mdp import G1_DIMS, ODO_HIST, SCAN_NX, SCAN_NY, AcpDims, targets_to_world
 from .motion import NUM_CONTACT, PELVIS
 from .optim import MuonAdam, graph_state, step_if_finite
 from .rays import ScanFloorRunningNorm
@@ -72,12 +72,12 @@ class StumbleHead(nn.Module):
     17 x 11 height scan of the true pelvis pose at s_t (whether the foot lands on a ledge or a rung), the normalized DR context xi (action delay,
     friction, ...) and the contact of the nine links at s_t (the contact history). MLP 256-128 on a ``ScanFloorRunningNorm`` input."""
 
-    SCAN = slice(INV_DIM + ACT_DIM, INV_DIM + ACT_DIM + SCAN_NY * SCAN_NX)
-
-    def __init__(self):
+    def __init__(self, dims: AcpDims = G1_DIMS):
         super().__init__()
-        self.in_dim = INV_DIM + ACT_DIM + SCAN_NY * SCAN_NX + XI_DIM + NUM_CONTACT
-        self.norm = ScanFloorRunningNorm(self.in_dim, self.SCAN)
+        scan0 = dims.inv_dim + dims.act_dim
+        self.scan = slice(scan0, scan0 + SCAN_NY * SCAN_NX)
+        self.in_dim = scan0 + SCAN_NY * SCAN_NX + dims.xi_dim + NUM_CONTACT
+        self.norm = ScanFloorRunningNorm(self.in_dim, self.scan)
         self.net = mlp(self.in_dim, [256, 128], NUM_CONTACT)
 
     @staticmethod
@@ -96,8 +96,8 @@ class ACPStage3Buffer(ACPReplayBuffer):
 
     start_keys = ACPReplayBuffer.start_keys + ("tile", "contact_prev")
 
-    def __init__(self, T: int, N: int, device: str, is_goal: torch.Tensor):
-        super().__init__(T, N, device)
+    def __init__(self, T: int, N: int, device: str, is_goal: torch.Tensor, dims: AcpDims = G1_DIMS):
+        super().__init__(T, N, device, dims)
         self.data["tile"] = torch.zeros(T, N, dtype=torch.long, device=device)
         self.data["contact_prev"] = torch.zeros(T, N, NUM_CONTACT, device=device)
         self.data["stumble"] = torch.zeros(T, N, NUM_CONTACT, device=device)
@@ -131,7 +131,7 @@ class ACPStage3Runner(ACPRunner):
         self.critic_goal = Critic(self.mdp.goal_critic_dim(), hidden=[int(h) for h in c["critic_hidden"].split(",")], act=nn.GELU, layer_norm=True, normalize_input=False).to(device)  # like Vm: LN + GELU on the raw features
         self.opt_vg = MuonAdam([self.critic_goal], c["vfs_lr"])  # Muon + fused Adam, fixed learning rate (Table S6), not scheduled in learn()
         self.v_max_goal = None  # analytic value bound of the goal-reaching objective (Vfs); ``self.v_max`` is the one of the reference objective (Vm)
-        self.stumble_head = StumbleHead().to(device)
+        self.stumble_head = StumbleHead(self.dims).to(device)
         self.opt_stumble = torch.optim.Adam(self.stumble_head.parameters(), lr=c["stumble_lr"])
         self.stumble_envs = self.stumble_eval_envs = self.is_goal.nonzero(as_tuple=False).squeeze(-1)  # all goal envs train the head and are evaluated
         self.ret_std: dict[str, torch.Tensor | None] = {"ref": None, "goal": None}
@@ -161,7 +161,7 @@ class ACPStage3Runner(ACPRunner):
 
     def make_buffer(self) -> ACPStage3Buffer:
         c = self.cfg
-        return ACPStage3Buffer(c["buffer_steps"], self.N, self.device, self.is_goal)
+        return ACPStage3Buffer(c["buffer_steps"], self.N, self.device, self.is_goal, self.dims)
 
     def make_replay(self) -> PartitionedReplay:
         c = self.cfg
