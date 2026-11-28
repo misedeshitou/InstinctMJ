@@ -41,7 +41,7 @@ ACP_G1_JOINT_NAMES = [
     "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulder_yaw_joint", "right_elbow_joint",
 ]  # fmt: skip
 
-BEAM_HALF_WIDTH = 0.17  # m: ~difficulty-0.65 point of goal_terrains.build_beam's 0.60 -> 0.20 m width range
+BEAM_HALF_WIDTH = 0.05  # m: approved width is 0.10 m total -- barely wider than one sole (narrow_stance.py pulls both ankles to y=0)
 BEAM_HALF_LENGTH = 2.0
 BEAM_HALF_HEIGHT = 0.075
 BEAM_START_X = -1.8
@@ -118,8 +118,16 @@ def main() -> None:
     ik = HumanoidSmplRotationalIK(robot_chain=G1_URDF_PATH, joint_names=ACP_G1_JOINT_NAMES)
 
     motion_files = []
+    seen_stems: set[str] = set()
     for clip_path in args.clips:
-        stem = os.path.splitext(os.path.basename(clip_path))[0].removesuffix("_poses")
+        # KIT subject folders reuse clip names (e.g. several subjects each have a "walking_run09"): prefix the
+        # subject id so clips from different people don't collide and silently overwrite each other's .npz.
+        subject = os.path.basename(os.path.dirname(clip_path))
+        clip_stem = os.path.splitext(os.path.basename(clip_path))[0].removesuffix("_poses")
+        stem = f"{subject}_{clip_stem}"
+        if stem in seen_stems:
+            raise ValueError(f"duplicate output stem {stem!r} from {clip_path}")
+        seen_stems.add(stem)
         joint_pos, root_trans, root_quat, framerate = retarget_clip(ik, clip_path)
 
         n_nan = int(np.isnan(joint_pos).sum() + np.isnan(root_trans).sum() + np.isnan(root_quat).sum())
