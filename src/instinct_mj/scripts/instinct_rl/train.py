@@ -276,6 +276,11 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
             handled_signal_name = signal.Signals(signum).name
         except ValueError:
             handled_signal_name = str(signum)
+        if hasattr(runner, "request_stop") and not getattr(runner, "stop_requested", False):
+            # ACPRunner: finish the current iteration, save a checkpoint and return from learn; a second signal interrupts at once
+            runner.request_stop()
+            print(f"[WARN] {handled_signal_name}: saving a checkpoint after the current iteration, then stopping.", flush=True)
+            return
         raise KeyboardInterrupt
 
     install_signal_numbers: list[int] = [signal.SIGINT, signal.SIGTERM]

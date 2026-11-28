@@ -1320,6 +1320,14 @@ class ACPRunner:
         return loss.detach(), v_loss.detach(), (r_sum / HZ / mdp.dt).mean(), gn.detach(), cT.mean().detach(), term_means
 
     # ------------------------------------------------------------------------------------------------
+    stop_requested: bool = False
+    """Set by :meth:`request_stop`: ``learn`` saves a checkpoint after the current iteration and returns."""
+
+    def request_stop(self) -> None:
+        """Ask ``learn`` to save ``model_<it>.pt`` (+ sidecar) at the end of the current iteration and return (``instinct-train`` calls it on
+        the first SIGTERM / SIGINT, so a stopped or migrated run resumes from where it was instead of from the last ``save_interval``)."""
+        self.stop_requested = True
+
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool = False):
         """Train until iteration ``num_learning_iterations`` (total, so a resumed run continues)."""
         if not self.training_ready:
@@ -1475,6 +1483,12 @@ class ACPRunner:
             if self.it % c["save_interval"] == 0 or self.it == num_learning_iterations:
                 self.wall_offset = time.time() - t_start
                 self.save(os.path.join(self.log_dir, f"model_{self.it}.pt"))
+            if self.stop_requested:  # SIGTERM / SIGINT of instinct-train: keep this iteration, the run resumes from it
+                if not (self.it % c["save_interval"] == 0 or self.it == num_learning_iterations):
+                    self.wall_offset = time.time() - t_start
+                    self.save(os.path.join(self.log_dir, f"model_{self.it}.pt"))
+                print(f"[INFO] Stop requested: saved model_{self.it}.pt, leaving learn.", flush=True)
+                break
 
     # ------------------------------------------------------------------------------------------------
     @staticmethod
