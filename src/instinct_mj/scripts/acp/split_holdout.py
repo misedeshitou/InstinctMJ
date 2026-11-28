@@ -11,7 +11,8 @@ the suffix pattern.
 
 Both outputs are folders like the source: ``metadata.yaml`` with the selected motion entries (all fields kept) and only the terrains they use
 (new consecutive ``terrain_id``s), ``motions`` / ``terrains`` are symlinks to the source folders (nothing is copied), and ``SPLIT.txt``
-records the source, its ``metadata.yaml`` sha256, the options and the held-out takes. Train on the split with ``ACP_DATASET=<out>/<name>_train``
+records the source, its ``metadata.yaml`` sha256, the options and the held-out takes. The clip weights of the training part are rescaled
+per source so that every source keeps its share of the total weight (the sampling shares of ``return_clip_weights``; ``--no-rescale`` keeps them). Train on the split with ``ACP_DATASET=<out>/<name>_train``
 (read by the G1 / RP1 task configs, see ``acp_tracking_cfg.motion_folder``).
 """
 
@@ -59,6 +60,8 @@ def main() -> None:
     parser.add_argument("--min-takes", type=int, default=1, help="held-out takes per source at least (sources with >= 2 takes)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--take-regex", default=TAKE_SUFFIX, help="suffix removed from the clip name to get its take")
+    parser.add_argument("--no-rescale", action="store_true",
+                        help="keep the clip weights of the training part (default: rescaled per source so every source keeps its share of the total weight)")
     args = parser.parse_args()
     src = args.dataset.expanduser().resolve()
     out_root = (args.out_root or src.parent).expanduser().resolve()
@@ -86,7 +89,19 @@ def main() -> None:
     sha = hashlib.sha256((src / "metadata.yaml").read_bytes()).hexdigest()
     note = (f"source {src}\nsource metadata.yaml sha256 {sha}\nfrac {args.frac} min_takes {args.min_takes} seed {args.seed} take_regex {args.take_regex}\n"
             f"held out {len(held)} of {len(entries)} clips\n" + "\n".join(lines) + "\n")
-    write_split(src, out_root / f"{src.name}_train", meta, [e for i, e in enumerate(entries) if i not in held], "part: train\n" + note)
+    train = [e for i, e in enumerate(entries) if i not in held]
+    if not args.no_rescale:  # every source keeps its total sampling weight (its share, ``return_clip_weights``) in the training part
+        total: dict[str, float] = defaultdict(float)
+        kept: dict[str, float] = defaultdict(float)
+        for i, e in enumerate(entries):
+            source = e.get("dataset") or e.get("group") or "all"
+            total[source] += float(e.get("weight", 1.0))
+            if i not in held:
+                kept[source] += float(e.get("weight", 1.0))
+        scale = {s: total[s] / kept[s] for s in kept}
+        train = [{**e, "weight": float(e.get("weight", 1.0)) * scale[e.get("dataset") or e.get("group") or "all"]} for e in train]
+        note += "train weights rescaled per source: " + ", ".join(f"{s} x{scale[s]:.4f}" for s in sorted(scale)) + "\n"
+    write_split(src, out_root / f"{src.name}_train", meta, train, "part: train\n" + note)
     write_split(src, out_root / f"{src.name}_holdout", meta, [e for i, e in enumerate(entries) if i in held], "part: holdout\n" + note)
 
 
