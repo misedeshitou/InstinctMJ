@@ -22,9 +22,9 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
 # the RP1 joint names and their ``<stem>.contacts.npz`` sidecars labelled on the RP1 collision geometry, the terrains).
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_v2 (scripts/acp/merge_datasets.py, 292 clips, 227 min; sampling share: parkour 7.0 %, box50
-# 22.2 %, stairs 9.9 %, stepstones 11.7 %, ladder 9.3 %, beam 9.9 %, LAFAN 30 %, i.e. every non-LAFAN clip weight 1 and every LAFAN clip weight
-# 0.3 / 0.7 * 240 / 52 = 1.978022):
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v1 (scripts/acp/merge_datasets.py, 472 clips, 247 min; sampling share:
+# parkour 4.0 %, box50 12.7 %, stairs 5.7 %, stepstones 6.7 %, ladder 5.3 %, beam 5.7 %, amass_stairs 30.0 %,
+# LAFAN 30 %, i.e. every non-LAFAN clip weight 1 and every LAFAN clip weight 0.3 / 0.7 * 420 / 52 = 3.461538):
 # 24 clips of parkour_v1, the box vaults low / mid (PKO001 / PKO002) of hhtools_parkour_mocap retargeted human -> RP1 with hhtools meshmimic
 # (interaction mesh) and leg / arm IK repaired, 76 clips of box50_v1, the BONES-SEED step up / down a ~50 cm box clips of the PartyMimic RP1
 # library with the box recovered from the motion (scripts/acp/partymimic_to_acp.py; README.md of the folder), 34 clips of stairs_v1, BONES-SEED
@@ -39,14 +39,19 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # (G1 batch acp_beam_batch_v1 -> RP1 by hhtools R2R; the user-approved acp_beam_rp1_batch_v1) with the walk onto and off the beam added by
 # scripts/acp/beam_onoff.py: an RP1 soma floor walk up to the beam (motion-matched seam), the KIT clip from its first step on the beam to its
 # last step onto the floor, a soma walk away; per-clip terrain of floor / beam over a 1.5 m pit / floor, flush; both ankles pulled onto the
-# beam centreline on the beam by narrow_stance.py (README.md of the folder).
-# getup_v1 (BONES-SEED getting up from lying, 8 clips) is kept as its own folder but not trained on. The earlier sets
+# beam centreline on the beam by narrow_stance.py (README.md of the folder), and 180 clips of amass_stairs_v2, AMASS KIT
+# up / down stair takes (the old flat-floor hhtools RP1 retarget, unchanged) on rebuilt open staircases: step heights fitted to the stance
+# feet, full-width 4 cm treads without risers, clip rotated so the stairs climb along an axis; 15 of the 195 takes left out (knee / shin > 5 cm
+# into a tread, or no step found) (scripts/acp/amass_stairs, README.md and EXCLUDED.txt of the folder).
+# getup_v1 (BONES-SEED getting up from lying, 8 clips) and amass_stairs_v1 (the shelved interaction-mesh version of the AMASS stairs)
+# are kept as their own folders but not trained on. The earlier sets
+# ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_v2`` (without amass_stairs_v2),
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_v1`` (beam_v1: the beam clips alone, starting / ending on the beam),
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_v1``, ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_getup_v1``,
 # ``acp_motions_rp1_parkour_box50_v1``, ``acp_motions_rp1_parkour_box50_stairs_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_v1`` and ``acp_motions_rp1_50hz`` are kept but not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_v2"
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v1"
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
 ACTION_JOINT_NAMES = (".*",)
