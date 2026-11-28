@@ -22,8 +22,9 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
 # the RP1 joint names and their ``<stem>.contacts.npz`` sidecars labelled on the RP1 collision geometry, the terrains).
-# parkour_box50_stairs_stepstones_lafan_v1 (scripts/acp/merge_datasets.py, 226 clips, 214 min; sampling share: parkour 9.7 %, box50 30.6 %,
-# stairs 13.7 %, stepstones 16.1 %, LAFAN 30 %, i.e. every non-LAFAN clip weight 1 and every LAFAN clip weight 0.3 / 0.7 * 174 / 52 = 1.434066):
+# parkour_box50_stairs_stepstones_lafan_ladder_v1 (scripts/acp/merge_datasets.py, 258 clips, 221 min; sampling share: parkour 8.2 %, box50 25.8 %,
+# stairs 11.6 %, stepstones 13.6 %, ladder 10.9 %, LAFAN 30 %, i.e. every non-LAFAN clip weight 1 and every LAFAN clip weight
+# 0.3 / 0.7 * 206 / 52 = 1.697802):
 # 24 clips of parkour_v1, the box vaults low / mid (PKO001 / PKO002) of hhtools_parkour_mocap retargeted human -> RP1 with hhtools meshmimic
 # (interaction mesh) and leg / arm IK repaired, 76 clips of box50_v1, the BONES-SEED step up / down a ~50 cm box clips of the PartyMimic RP1
 # library with the box recovered from the motion (scripts/acp/partymimic_to_acp.py; README.md of the folder), 34 clips of stairs_v1, BONES-SEED
@@ -31,11 +32,15 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # stepstones_v1, AMASS EKUT / KIT "stepping stones" balance-walking clips, retargeted onto stones rebuilt from the footholds of the human and
 # boxed by scripts/acp/stl_to_box_geoms.py (6-13 boxes + floor slab per clip), and 52 clips of lafan_v2, the any4hdmi RP1 24-DoF LAFAN takes
 # (whole takes on one flat floor, root z from the stance feet; fallAndGetUp lifted by scripts/acp/lift_core.py and leg / arm IK repaired by
-# leg_ik_fix.py; ground / pushAndFall and the takes with > 5 % of the frames 5 cm below the floor left out; README.md of the folder).
+# leg_ik_fix.py; ground / pushAndFall and the takes with > 5 % of the frames 5 cm below the floor left out; README.md of the folder), and 32
+# clips of ladder_v1, soma_uniform ladder climbing retargeted to RP1 on ladders leaned back to ~69 / 65 / 60 / 55 deg (groups ladder_lean20 /
+# 25 / 30 / 35): walk ~1.5 m to the ladder, one foot onto the first rung, both hands grab, the other foot leaves the floor, climb ~10 rungs
+# (scripts/acp/ladder, README.md there and of the folder).
 # getup_v1 (BONES-SEED getting up from lying, 8 clips) is kept as its own folder but not trained on. The earlier sets
-# ``acp_motions_rp1_parkour_box50_stairs_stepstones_getup_v1``, ``acp_motions_rp1_parkour_box50_v1``, ``acp_motions_rp1_parkour_box50_stairs_v1``,
+# ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_v1``, ``acp_motions_rp1_parkour_box50_stairs_stepstones_getup_v1``,
+# ``acp_motions_rp1_parkour_box50_v1``, ``acp_motions_rp1_parkour_box50_stairs_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_v1`` and ``acp_motions_rp1_50hz`` are kept but not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_v1"
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_v1"
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
 ACTION_JOINT_NAMES = (".*",)
