@@ -105,12 +105,13 @@ def main() -> None:
 
     terr = terrain_footprints(dataset, meta)
     allx = np.abs(np.array([[t["lo"], t["hi"]] for t in terr])).max((0, 1))
-    nc = np.array([np.maximum(-t["nlo"], t["nhi"]) for t in terr if np.isfinite(t["nlo"]).all()])
-    print(f"{len(terr)} terrains; geom footprint max |x|, |y| = {allx[0]:.2f}, {allx[1]:.2f} m; non-clippable (rotated / round) = {nc.max(0)[0]:.2f}, {nc.max(0)[1]:.2f} m")
+    nc = np.array([np.maximum(-t["nlo"], t["nhi"]) for t in terr if np.isfinite(t["nlo"]).all()]).reshape(-1, 2)
+    nc_max = nc.max(0) if len(nc) else np.zeros(2)  # a dataset of axis-aligned boxes only (e.g. one flat floor) has none
+    print(f"{len(terr)} terrains; geom footprint max |x|, |y| = {allx[0]:.2f}, {allx[1]:.2f} m; non-clippable (rotated / round) = {nc_max[0]:.2f}, {nc_max[1]:.2f} m")
     print(f"tile {tile[0]:g} x {tile[1]:g} m (half {half[0]:g}, {half[1]:g})")
     clipped = sum(bool((np.maximum(-t["lo"], t["hi"]) > half).any()) for t in terr)
     print(f"{clipped} terrains have axis-aligned ground / boxes beyond the tile (clipped to it by the builder)")
-    if (nc.max(0) > half - 0.0).any():
+    if (nc_max > half - 0.0).any():
         fails.append("a rotated / round primitive exceeds the tile")
 
     rows = motion_reach(dataset, meta, args.noise_draws, args.noise, args.seed)
@@ -160,6 +161,8 @@ def main() -> None:
         if not (np.abs(r["start"]) < half).all():
             fails.append(f"{r['file']}: start outside the tile")
         other = np.arange(T) != r["terrain"]
+        if not other.any():  # a single tile has no neighbour
+            continue
         gap_x = np.maximum(corners[other, 0] - hi[0], lo[0] - (corners[other, 0] + tile[0]))
         gap_y = np.maximum(corners[other, 1] - hi[1], lo[1] - (corners[other, 1] + tile[1]))
         min_gap = min(min_gap, float(np.maximum(gap_x, gap_y).min()))
