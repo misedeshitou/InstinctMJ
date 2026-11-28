@@ -16,7 +16,8 @@ Two kinds of support need this:
     looks tidier from above but moves the ankle off the plan. The shift is constant over a stance, so the foot does not slide
     on the stake; it fades in and out over the swing, where the foot is in the air anyway.
 
-Both modes solve the 6 joint angles of the leg with a small least-squares IK on the ACP G1 MJCF. The clip then has to be
+Both modes solve the 6 joint angles of the leg with a small least-squares IK on the ACP robot's MJCF (``--robot``, g1 or rp1; the leg joint
+and ankle link names are the same for both). The clip then has to be
 relabeled:
 
     python -m instinct_mj.scripts.acp.narrow_stance --dataset ~/Datasets/acp/v3_sparse_more --clips '^beam/' --backup-tag beam_narrow
@@ -66,7 +67,7 @@ import yaml
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from instinct_mj.assets.acp_g1 import get_acp_g1_spec
+from instinct_mj.rl.acp.robot_profile import get_profile
 
 LEG_JOINTS = {
     "left": ("left_hip_yaw_joint", "left_hip_roll_joint", "left_hip_pitch_joint", "left_knee_joint", "left_ankle_pitch_joint",
@@ -84,10 +85,10 @@ ALPHAS = (1.0, 0.75, 0.5, 0.25)  # how much of the stake offset is allowed when 
 
 
 class Rig:
-    """ACP playground G1 (free base = pelvis, 23 joints) with qpos addressed by joint name."""
+    """ACP playground G1 or RP1 (free base, 23/24 joints) with qpos addressed by joint name."""
 
-    def __init__(self) -> None:
-        self.model = get_acp_g1_spec().compile()
+    def __init__(self, robot: str = "g1") -> None:
+        self.model = get_profile(robot).get_spec().compile()
         self.data = mujoco.MjData(self.model)
         self.adr = {j: int(self.model.joint(j).qposadr[0]) for leg in LEG_JOINTS.values() for j in leg}
         self.body = {s: mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, b) for s, b in ANKLE_BODY.items()}
@@ -267,6 +268,7 @@ def solve_track(rig: Rig, motion: dict, fk: list[dict], qpos: np.ndarray, side: 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dataset", required=True, help="folder with metadata.yaml")
+    parser.add_argument("--robot", default="g1", help="ACP robot profile of the motions (g1, rp1)")
     parser.add_argument("--clips", default=None, help="regex on the motion_file path (default: every clip with such a support)")
     parser.add_argument("--mode", choices=("auto", "beam", "stakes"), default="auto", help="support kind (default: auto)")
     # beam mode
@@ -297,7 +299,7 @@ def main() -> None:
     meta = yaml.safe_load(open(os.path.join(root, "metadata.yaml")))
     terrains = {t["terrain_id"]: t for t in meta["terrains"]}
     pat = re.compile(args.clips) if args.clips else None
-    rig = Rig()
+    rig = Rig(args.robot)
     sole = sole_half_width(rig, "left")
     centre = sole_centre(rig, "left")
     print(f"foot sole half-width {sole:.3f} m, sole centre {centre[0]:+.4f} m ahead of the ankle")

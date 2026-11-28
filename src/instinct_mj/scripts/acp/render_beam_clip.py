@@ -15,7 +15,7 @@ import numpy as np
 import yaml
 from PIL import Image, ImageDraw
 
-from instinct_mj.assets.acp_g1 import get_acp_g1_spec
+from instinct_mj.rl.acp.robot_profile import get_profile
 
 
 def main() -> None:
@@ -23,17 +23,19 @@ def main() -> None:
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--clip", required=True, help="motion_file path relative to --dataset, e.g. motions/x.npz")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--robot", default="g1", help="ACP robot profile of the motion (g1, rp1)")
     parser.add_argument("--stride", type=int, default=2, help="keep every Nth frame")
     parser.add_argument("--panel", type=int, default=420, help="panel width in px (panel is 4:3)")
     args = parser.parse_args()
 
+    profile = get_profile(args.robot)
     dataset = Path(args.dataset).expanduser()
     meta = yaml.safe_load((dataset / "metadata.yaml").read_text())
     entry = next(e for e in meta["motion_files"] if e["motion_file"] == args.clip)
     terrain = next(t for t in meta["terrains"] if t["terrain_id"] == entry["terrain_id"])
     motion = dict(np.load(dataset / args.clip))
 
-    spec = get_acp_g1_spec(simplified_collision=True)
+    spec = profile.get_spec(simplified_collision=True)
     for i, g in enumerate(yaml.safe_load((dataset / terrain["terrain_geoms"]).read_text())):
         spec.worldbody.add_geom(
             name=f"terrain_{i}",
@@ -88,7 +90,7 @@ def main() -> None:
             canvas = Image.new("RGB", (2 * w, h + 24), "white")
             draw = ImageDraw.Draw(canvas)
             for col, cam in enumerate((side_cam, top_cam)):
-                cam.lookat[:] = data.body("pelvis").xpos
+                cam.lookat[:] = data.body(profile.base_link).xpos
                 renderer.update_scene(data, camera=cam, scene_option=option)
                 canvas.paste(Image.fromarray(renderer.render().copy()), (col * w, 24))
             draw.text((8, 4), f"frame {frame}/{n_frames}  t={frame / motion['framerate']:.2f}s  side | top-down", fill="black")
