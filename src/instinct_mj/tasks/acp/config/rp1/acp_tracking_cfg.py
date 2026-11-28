@@ -22,9 +22,12 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
 # the RP1 joint names and their ``<stem>.contacts.npz`` sidecars labelled on the RP1 collision geometry, the terrains).
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v1 (scripts/acp/merge_datasets.py, 472 clips, 247 min; sampling share:
-# parkour 4.0 %, box50 12.7 %, stairs 5.7 %, stepstones 6.7 %, ladder 5.3 %, beam 5.7 %, amass_stairs 30.0 %,
-# LAFAN 30 %, i.e. every non-LAFAN clip weight 1 and every LAFAN clip weight 0.3 / 0.7 * 420 / 52 = 3.461538):
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v2 (scripts/acp/merge_datasets.py --weights, 472 clips, 247 min; the clips and
+# terrains of ..._amassstairs_v1, only the weights differ). Sampling share from the ratio amass_stairs : LAFAN : box50 : stepstones : stairs :
+# beam : ladder : parkour = 0.7 : 1.5 : 0.4 : 1 : 0.3 : 0.7 : 1 : 1 (sum 6.6): amass_stairs 10.6 %, LAFAN 22.7 %, box50 6.1 %,
+# stepstones 15.2 %, stairs 4.5 %, beam 10.6 %, ladder 15.2 %, parkour 15.2 %. Every clip of a source has the weight
+# ratio / 6.6 * 472 / (clips of the source), i.e. the mean clip weight is 1: amass_stairs 0.278114 (180 clips), LAFAN 2.062937 (52),
+# box50 0.376396 (76), stepstones 1.787879 (40), stairs 0.631016 (34), beam 1.472371 (34), ladder 2.234848 (32), parkour 2.979798 (24):
 # 24 clips of parkour_v1, the box vaults low / mid (PKO001 / PKO002) of hhtools_parkour_mocap retargeted human -> RP1 with hhtools meshmimic
 # (interaction mesh) and leg / arm IK repaired, 76 clips of box50_v1, the BONES-SEED step up / down a ~50 cm box clips of the PartyMimic RP1
 # library with the box recovered from the motion (scripts/acp/partymimic_to_acp.py; README.md of the folder), 34 clips of stairs_v1, BONES-SEED
@@ -45,13 +48,15 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # into a tread, or no step found) (scripts/acp/amass_stairs, README.md and EXCLUDED.txt of the folder).
 # getup_v1 (BONES-SEED getting up from lying, 8 clips) and amass_stairs_v1 (the shelved interaction-mesh version of the AMASS stairs)
 # are kept as their own folders but not trained on. The earlier sets
+# ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v1`` (the same clips; every non-LAFAN clip weight 1, LAFAN
+# 3.461538: amass_stairs 30.0 %, LAFAN 30 %, box50 12.7 %, stepstones 6.7 %, stairs 5.7 %, beam 5.7 %, ladder 5.3 %, parkour 4.0 %),
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_v2`` (without amass_stairs_v2),
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_v1`` (beam_v1: the beam clips alone, starting / ending on the beam),
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_v1``, ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_getup_v1``,
 # ``acp_motions_rp1_parkour_box50_v1``, ``acp_motions_rp1_parkour_box50_stairs_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_v1`` and ``acp_motions_rp1_50hz`` are kept but not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v1"
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v2"
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
 ACTION_JOINT_NAMES = (".*",)
