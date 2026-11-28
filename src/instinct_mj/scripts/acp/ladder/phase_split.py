@@ -1,0 +1,23 @@
+"""Time split per clip: walk (before the first rung contact), mount (first rung contact -> both feet off the floor), climb (after).
+Also rungs climbed (highest foot rung index reached). python phase_split.py <dataset dir>"""
+import sys
+from pathlib import Path
+import numpy as np, yaml
+L = Path(sys.argv[1]); meta = yaml.safe_load(open(L / "metadata.yaml"))
+tot = np.zeros(3)
+for e in meta["motion_files"]:
+    s = Path(e["motion_file"]).stem; pin = np.load(L / "motions" / f"{s}.targets.npz")["pin"]; T = len(pin)
+    g = yaml.safe_load(open(L / meta["terrains"][e["terrain_id"]]["terrain_geoms"]))
+    RP = np.array(sorted([x["pos"] for x in g if x["type"] == "cylinder"], key=lambda p: p[2]))
+    on_rung = (~np.isnan(pin[..., 0])) & (np.nan_to_num(pin[..., 2]) > 0.06)
+    t_first = int(np.argmax(on_rung.any(1)))
+    feet_up = np.where(on_rung[:, :2].all(1))[0]
+    t_climb = int(feet_up[0]) if len(feet_up) else T
+    fz = np.nanmax(np.where(on_rung[:, :2], pin[:, :2, 2], np.nan))
+    top_rung = int(np.argmin(np.abs(RP[:, 2] - fz))) + 1
+    ph = np.array([t_first, t_climb - t_first, T - t_climb]) / 50
+    tot += ph
+    print(f"{s[25:]:15s} {T / 50:5.1f} s | walk {ph[0]:4.1f} s  mount {ph[1]:4.1f} s  climb {ph[2]:4.1f} s ({ph[2] / ph.sum() * 100:.0f}%) | "
+          f"feet reach rung {top_rung} of {len(RP)}")
+print(f"TOTAL {tot.sum():.1f} s | walk {tot[0]:.1f} ({tot[0] / tot.sum() * 100:.0f}%)  mount {tot[1]:.1f} ({tot[1] / tot.sum() * 100:.0f}%)  "
+      f"climb {tot[2]:.1f} ({tot[2] / tot.sum() * 100:.0f}%)")
