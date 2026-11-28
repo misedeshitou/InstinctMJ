@@ -27,6 +27,10 @@ HEIGHTMAP_CACHE_VERSION = 2
 MISS_HEIGHT = -100.0
 """Ground height stored for cells without terrain (scan saturates at ``max_distance``)."""
 
+HEIGHTMAP_THREADS = 4
+"""Threads of the ray casting in ``build_heightmap``. ``mj_ray`` releases the GIL but every return re-acquires it: on 5090D-4 (128 cores) 4 threads cast
+~140 k rays/s, 1 thread ~47 k, 16-128 threads only ~15-18 k (GIL contention), so one thread per core made the 94 M-ray Stage 3 map take > 100 min."""
+
 
 def build_heightmap(mj_model: mujoco.MjModel, resolution: float, terrain_body: str = "terrain") -> tuple[np.ndarray, float, float]:
     """Return ``(heights[ny, nx], x0, y0)``; vertex (j, i) is at ``(x0 + i * resolution, y0 + j * resolution)``."""
@@ -55,7 +59,7 @@ def build_heightmap(mj_model: mujoco.MjModel, resolution: float, terrain_body: s
             if dist >= 0:
                 heights[j, i] = z_top - dist
 
-    with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+    with ThreadPoolExecutor(max_workers=min(HEIGHTMAP_THREADS, os.cpu_count() or 1)) as pool:
         list(pool.map(cast_row, range(ny)))
     return heights, float(x0), float(y0)
 
