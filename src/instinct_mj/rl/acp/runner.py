@@ -143,6 +143,16 @@ def clip_family(group: str) -> str:
     return next((f for f in CLIP_FAMILIES if skill.startswith(f)), "stepping")
 
 
+def monitor_family(entry: dict) -> str:
+    """Monitor family of a metadata motion entry: the source dataset of a merged dataset (``dataset``, without the ``acp_motions_`` / robot prefix), else
+    ``clip_family`` of its group."""
+    source = entry.get("dataset")
+    if source:
+        source = source.removeprefix("acp_motions_")
+        return source.removeprefix("rp1_").removeprefix("g1_")
+    return clip_family(entry.get("group", ""))
+
+
 def lambda_return_targets(rews: torch.Tensor, dones: torch.Tensor, V: torch.Tensor, gamma: float, lam: float) -> torch.Tensor:
     """GAE(lambda) critic targets (H, B) of the rewards ``rews`` and continuation ``1 - dones``, bootstrapped with ``V`` (H + 1, B) (official ``gae_returns``; clamp the
     targets afterwards at v_max)."""
@@ -309,9 +319,12 @@ class ACPRunner:
             raise ValueError(f"bptt_stopgrad_terms: unknown reward terms {sorted(unknown)}")
         self.reader = ACPSimReader(self.unwrapped)
         self.motion_names = [os.path.splitext(os.path.basename(f))[0] for f in next(iter(self.unwrapped.scene["motion_reference"].motion_buffers.values()))._all_motion_files]
-        yaml_groups = [e.get("group", "") for e in next(iter(self.unwrapped.scene["motion_reference"].motion_buffers.values())).yaml_data["motion_files"]]
-        self.family_names = sorted({clip_family(g) for g in yaml_groups})
-        self.clip_family = torch.tensor([self.family_names.index(clip_family(g)) for g in yaml_groups], device=device)  # family of every clip (monitors by clip group)
+        yaml_entries = next(iter(self.unwrapped.scene["motion_reference"].motion_buffers.values())).yaml_data["motion_files"]
+        self.clip_weights = torch.tensor([float(e.get("weight", 1.0)) for e in yaml_entries], device=device)  # metadata weight of every clip (``return_clip_weights``)
+        # monitor family of every clip: its source dataset of a merged dataset (``dataset`` of merge_datasets.py, e.g. "lafan_v3"), else the family of its group
+        families = [monitor_family(e) for e in yaml_entries]
+        self.family_names = sorted(set(families))
+        self.clip_family = torch.tensor([self.family_names.index(f) for f in families], device=device)  # family of every clip (bins monitors)
         self.static = self.reader.static_context(self.mdp)  # (N, XI_STATIC_DIM) startup DR context of every env
         self.mdp.xi_mean, self.mdp.xi_scale = dr_range_xi_stats(self.reader)  # official supermimic SimContext: midpoint / half-width of the env's DR ranges
         xi_n0 = self.mdp.normalize_xi(self.dims.make_xi(self.static, self.reader.dynamic_context()))
@@ -395,7 +408,11 @@ class ACPRunner:
         if self.episode_start().mode == "bins":  # official supermimic ReturnSampler: per-step returns of the visited 1 s bins (the "start" mode of evaluation / Stage 3 has no bins)
             g_max = sum(max(w_, 0.0) for w_ in self.mdp.w.values()) * self.mdp.dt / (1 - c["gamma"])
             self.reset_bins = self.episode_start().enable_return_bins(g_max, gamma=c["gamma"], horizon=c["return_horizon"], memory=c["return_memory"], steepness=c["return_steepness"],
-                                                                      explore=c["return_explore"], keep=c["return_keep"])  # fmt: skip
+                                                                      explore=c["return_explore"], keep=c["return_keep"],
+                                                                      clip_weights=self.clip_weights if c.get("return_clip_weights", False) else None)  # fmt: skip
+            if c.get("return_clip_weights", False):
+                shares = {n: float(self.reset_bins.base[self.clip_family[self.reset_bins.bin_clip] == i].sum()) for i, n in enumerate(self.family_names)}
+                print("[bins] clip-weight prior, base share by source: " + ", ".join(f"{n} {100 * s:.1f} %" for n, s in shares.items()), flush=True)
         # The env reward feeds the reset bins (V_b) and the Stage 2 / 3 reward sync only; the actor and the critic train on the imagined rewards. A run without bins and without a planner
         # has neither, so the env's reward manager is not evaluated there (~18 % of a collection step at 2048 envs, mostly the SDF contact of track_contact_label). The env reward is not logged.
         self.env_reward = self.uses_env_reward()
@@ -1593,11 +1610,11 @@ class ACPRunner:
             if self.cfg["return_resume_stats"]:
                 if "return_count" not in ck or "return_effort" not in ck:
                     print("[resume] legacy ReturnBins checkpoint: count / effort unavailable; values restored only", flush=True)
-                focus = torch.softmax(-bins.steepness * bins.value / bins.max_return, 0)
+                focus = bins.focus()
                 total = bins.effort.sum()
                 keep = (bins.effort / total.clamp(min=1e-300)).float() if bool(total > 0) else torch.full_like(focus, 1 / len(focus))
                 # Do not call _distribution(): recomputing probabilities is not another effort observation.
-                bins.bin_p = bins.explore / len(focus) + (1 - bins.explore - bins.keep) * focus + bins.keep * keep
+                bins.bin_p = bins.mix(focus, keep)
                 bins.update_probabilities()
             print(f"[resume] bins: {restored_bins} of {len(bins.bin_clip)} restored; new clips: {[self.motion_names[j] for j, k in enumerate(saved_of) if k is None]}", flush=True)
         elif bins is not None:

@@ -250,6 +250,11 @@ class ACPRunnerCfg:
     return_explore: float = 0.5
     """``ReturnSampler``: uniform share of the resets."""
     return_keep: float = 0.1
+    return_clip_weights: bool = False
+    """``ReturnSampler`` prior. False (official): every 1 s bin is equally likely before the value focus, so the clips are sampled in proportion to their
+    length and the metadata ``weight`` of the clips is ignored. True: the clip weight is spread evenly over the clip's bins (base_b = w_c / n_c / sum w) and
+    is both the explore share and the prior of the focus (focus_b ~ base_b exp(-steepness V_b / v_max)): bins of equal value are drawn in the proportions
+    of the clip weights (RP1: the per-source sampling shares of ``merge_datasets.py``)."""
     """``ReturnSampler``: share on the bins in proportion to their summed squared focus."""
     cuda_graph_wm: bool = True
     """Capture the world-model gradient step (rollout, loss, backward, clip, optimizer step) as one CUDA graph after a few eager steps (official ``CapturedUpdate``).
