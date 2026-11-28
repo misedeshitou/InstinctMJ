@@ -65,6 +65,13 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_v1`` and ``acp_motions_rp1_50hz`` are kept but not trained on.
 MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v3"
 
+
+def motion_folder() -> str:
+    """The motion dataset of the task: ``ACP_DATASET`` if set (for this process only, e.g. a split of ``scripts/acp/split_holdout.py``),
+    else ``MOTION_FOLDER``. Read when the config is built (the module-level ``motion_reference_cfg`` at import)."""
+    return os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER)
+
+
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
 ACTION_JOINT_NAMES = (".*",)
 
@@ -110,9 +117,9 @@ ACP_RP1_MJCF_PATH = write_acp_rp1_mjcf()
 
 @dataclass(kw_only=True)
 class TerrainMotionCfg(_G1TerrainMotionCfg):
-    path: object = field(default_factory=lambda: os.path.expanduser(MOTION_FOLDER))
+    path: object = field(default_factory=lambda: motion_folder())
 
-    metadata_yaml: object = field(default_factory=lambda: os.path.expanduser(f"{MOTION_FOLDER}/metadata.yaml"))
+    metadata_yaml: object = field(default_factory=lambda: os.path.join(motion_folder(), "metadata.yaml"))
 
 
 motion_reference_cfg = MotionReferenceManagerCfg(

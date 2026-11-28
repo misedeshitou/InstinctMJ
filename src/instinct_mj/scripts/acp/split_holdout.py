@@ -1,0 +1,94 @@
+"""Split an ACP TerrainMotion dataset into a training part and a held-out part (generalization test: train on ``<name>_train``, evaluate on
+``<name>_holdout`` with ``eval_tracker`` and compare with the training clips).
+
+    python -m instinct_mj.scripts.acp.split_holdout <dataset dir> [--out-root <dir>] [--frac 0.15] [--seed 0]
+
+Stratified per source (the ``dataset`` field of ``merge_datasets``, else the ``group`` field): in every source a fraction ``--frac`` of the
+*takes* is held out (at least ``--min-takes``, and none of a source with a single take). A take groups the clips that are cut from or augmented
+from the same recording, so that no near-copy of a held-out clip stays in training: the clip name without the ``_seg<k>`` suffix (the LAFAN
+segments of ``split_lafan``) and without the ``__A<k>`` suffix (the augmented copies of one PartyMimic recording); ``--take-regex`` replaces
+the suffix pattern.
+
+Both outputs are folders like the source: ``metadata.yaml`` with the selected motion entries (all fields kept) and only the terrains they use
+(new consecutive ``terrain_id``s), ``motions`` / ``terrains`` are symlinks to the source folders (nothing is copied), and ``SPLIT.txt``
+records the source, its ``metadata.yaml`` sha256, the options and the held-out takes. Train on the split with ``ACP_DATASET=<out>/<name>_train``
+(read by the G1 / RP1 task configs, see ``acp_tracking_cfg.motion_folder``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+TAKE_SUFFIX = r"(_seg\d+|__A\d+)$"
+
+
+def take_of(motion_file: str, pattern: str) -> str:
+    return re.sub(pattern, "", Path(motion_file).stem)
+
+
+def write_split(src: Path, out: Path, meta: dict, entries: list[dict], note: str) -> None:
+    if out.exists():
+        raise SystemExit(f"{out} exists")
+    out.mkdir(parents=True)
+    terrains = {int(t["terrain_id"]): t for t in meta["terrains"]}
+    used = sorted({int(e["terrain_id"]) for e in entries})
+    new_id = {old: k for k, old in enumerate(used)}
+    new_meta = {key: value for key, value in meta.items() if key not in ("terrains", "motion_files")}
+    new_meta["terrains"] = [{**terrains[old], "terrain_id": new_id[old]} for old in used]
+    new_meta["motion_files"] = [{**e, "terrain_id": new_id[int(e["terrain_id"])]} for e in entries]
+    with open(out / "metadata.yaml", "w") as f:
+        yaml.safe_dump(new_meta, f, sort_keys=False)
+    for sub in ("motions", "terrains"):
+        (out / sub).symlink_to(src / sub, target_is_directory=True)
+    (out / "SPLIT.txt").write_text(note)
+    print(f"{out}: {len(entries)} clips, {len(used)} terrains")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("dataset", type=Path)
+    parser.add_argument("--out-root", type=Path, default=None, help="folder of the two outputs (default: next to the dataset)")
+    parser.add_argument("--frac", type=float, default=0.15, help="fraction of the takes of every source that is held out")
+    parser.add_argument("--min-takes", type=int, default=1, help="held-out takes per source at least (sources with >= 2 takes)")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--take-regex", default=TAKE_SUFFIX, help="suffix removed from the clip name to get its take")
+    args = parser.parse_args()
+    src = args.dataset.expanduser().resolve()
+    out_root = (args.out_root or src.parent).expanduser().resolve()
+    meta = yaml.safe_load(open(src / "metadata.yaml"))
+    entries = meta["motion_files"]
+
+    takes: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))  # source -> take -> entry indices
+    for i, e in enumerate(entries):
+        source = e.get("dataset") or e.get("group") or "all"
+        takes[source][take_of(e["motion_file"], args.take_regex)].append(i)
+    rng = np.random.default_rng(args.seed)
+    held: set[int] = set()
+    lines = []
+    for source in sorted(takes):
+        names = sorted(takes[source])
+        n_hold = 0 if len(names) < 2 else min(len(names) - 1, max(args.min_takes, round(args.frac * len(names))))
+        chosen = sorted(rng.choice(names, size=n_hold, replace=False).tolist()) if n_hold else []
+        for name in chosen:
+            held.update(takes[source][name])
+        n_clips = sum(len(v) for v in takes[source].values())
+        n_held = sum(len(takes[source][name]) for name in chosen)
+        lines.append(f"{source}: {len(names)} takes / {n_clips} clips, held out {n_hold} takes / {n_held} clips: {', '.join(chosen)}")
+        print(lines[-1])
+
+    sha = hashlib.sha256((src / "metadata.yaml").read_bytes()).hexdigest()
+    note = (f"source {src}\nsource metadata.yaml sha256 {sha}\nfrac {args.frac} min_takes {args.min_takes} seed {args.seed} take_regex {args.take_regex}\n"
+            f"held out {len(held)} of {len(entries)} clips\n" + "\n".join(lines) + "\n")
+    write_split(src, out_root / f"{src.name}_train", meta, [e for i, e in enumerate(entries) if i not in held], "part: train\n" + note)
+    write_split(src, out_root / f"{src.name}_holdout", meta, [e for i, e in enumerate(entries) if i in held], "part: holdout\n" + note)
+
+
+if __name__ == "__main__":
+    main()

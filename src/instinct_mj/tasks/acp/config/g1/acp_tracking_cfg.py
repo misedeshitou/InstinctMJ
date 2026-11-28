@@ -25,6 +25,13 @@ from instinct_mj.rl.acp.planner import TRACKED_LINKS
 # contact_flag, contact_pos_w); a missing sidecar raises an error.
 MOTION_FOLDER = "~/Datasets/acp/acp_motions_v1_50hz"
 
+
+def motion_folder() -> str:
+    """The motion dataset of the task: ``ACP_DATASET`` if set (for this process only, e.g. a split of ``scripts/acp/split_holdout.py``),
+    else ``MOTION_FOLDER``. Read when the config is built (the module-level ``motion_reference_cfg`` at import)."""
+    return os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER)
+
+
 # Action delay U(0, 20) ms (Table S2): the lag is in physics steps (PD 200 Hz, 5 ms), 0..4 steps, one lag per env shared by all actuator groups
 # (``SharedDelayPdActuatorCfg``), resampled on reset only.
 _DELAY_RESET_ONLY_PERIOD = 1_000_000
@@ -125,9 +132,9 @@ class AcpTerrainMotion(TerrainMotion):
 class TerrainMotionCfg(TerrainMotionCfgBase):
     class_type: type = AcpTerrainMotion
 
-    path: object = field(default_factory=lambda: os.path.expanduser(MOTION_FOLDER))
+    path: object = field(default_factory=lambda: motion_folder())
 
-    metadata_yaml: object = field(default_factory=lambda: os.path.expanduser(f"{MOTION_FOLDER}/metadata.yaml"))
+    metadata_yaml: object = field(default_factory=lambda: os.path.join(motion_folder(), "metadata.yaml"))
 
     max_origins_per_motion: int = 49
 
