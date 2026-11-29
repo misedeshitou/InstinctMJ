@@ -70,6 +70,10 @@ def q2m(q):
 
 
 results = []
+
+
+def pct(a, q):
+    return float(np.percentile(a, q)) if a.size else float("nan")
 for e in meta["motion_files"]:
     stem = Path(e["motion_file"]).stem
     if args.clips and not any(c in stem for c in args.clips):
@@ -160,7 +164,7 @@ for e in meta["motion_files"]:
     tm = int(st[0]) if len(st) else T  # first foot on a rung (mount starts)
     # climb starts when the second foot leaves the floor (no foot ball within 6 cm of the floor for >= 5 frames)
     offf = (footP[:, :, 2] > 0.06).all(1)
-    t0 = next((i for i, j in runs(offf) if i >= tm and j - i >= 5), T)
+    t0 = next((max(i, tm) for i, j in runs(offf) if j - max(i, tm) >= 5), T)
     both = foot_plat.all(1) & (fspd < 0.3).all(1)
     t1 = T
     for i, j in runs(both):
@@ -205,12 +209,12 @@ for e in meta["motion_files"]:
              off_noplat_frames=int(off_np.sum()), off_noplat_max=max((j - i for i, j in off_np_runs), default=0) / fps,
              lab_off_frames=int(sum(j - i for i, j in lab_off)), lab_off_max=max((j - i for i, j in lab_off), default=0) / fps,
              yaw_walk_p95=float(np.percentile(yaw[walk], 95)) if walk.any() else float("nan"),
-             yaw_climb_p50=float(np.percentile(yaw[climb], 50)), yaw_climb_p95=float(np.percentile(yaw[climb], 95)),
-             yaw_climb_max=float(yaw[climb].max()), yaw_over=int((yaw[climb] > args.yaw_thr).any(1).sum()),
+             yaw_climb_p50=pct(yaw[climb], 50), yaw_climb_p95=pct(yaw[climb], 95),
+             yaw_climb_max=pct(yaw[climb], 100), yaw_over=int((yaw[climb] > args.yaw_thr).any(1).sum()),
              ang_walk_p5=float(np.percentile(ang[walk], 5)) if walk.any() else float("nan"),
              ang_stance_p5=float(np.percentile(ang[stance], 5)) if stance.any() else float("nan"),
              ang_stance_min=float(ang[stance].min()) if stance.any() else float("nan"),
-             ang_climb_min=float(ang[climb].min()),
+             ang_climb_min=pct(ang[climb], 0),
              ang_turned=int(((ang < args.foot_thr) & stance).any(1).sum()),
              tp=tp, rung_frames=int(rung.sum()),
              yaw_rung_p95=float(np.percentile(yaw[rung], 95)) if rung.any() else float("nan"),

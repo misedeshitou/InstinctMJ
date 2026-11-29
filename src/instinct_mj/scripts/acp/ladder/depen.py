@@ -131,7 +131,7 @@ def main():
     ap.add_argument("--max-jump", type=float, default=8.0, help="a joint correction deviating more than this from its neighbours' "
                     "mean is a one-frame IK branch flip and is re-solved [deg]")
     ap.add_argument("--traj-rounds", type=int, default=2, help="pass 8 rounds (0: off)")
-    ap.add_argument("--limit-w", type=float, default=50.0, help="weight of the soft joint-limit rows (0: off)")
+    ap.add_argument("--limit-w", type=float, default=200.0, help="weight of the soft joint-limit rows (0: off)")
     ap.add_argument("--acc-pelvis", type=float, default=0.004, help="pass 8: pelvis second difference threshold [m / frame^2] (10 m/s^2)")
     ap.add_argument("--acc-joint", type=float, default=2.5, help="pass 8: joint second difference threshold [deg / frame^2]")
     ap.add_argument("--acc-weight", default="2000,500,300", help="pass 8: acceleration penalty of pelvis position, rotation, joints")
@@ -317,7 +317,14 @@ def main():
                         # push direction, fixed per ladder geom kind (a closest-point normal flips once a knee has passed
                         # through a rung and then pushes it further out): rungs -> the ladder-plane normal towards the
                         # climber; rails -> laterally towards the ladder centre line
-                        if l in rung_ids:
+                        if l in rung_ids and b in bids:
+                            # a hand / foot: radially out of the rung, towards its link origin (a standing foot goes up, a hand on
+                            # top of the rung up / back); along the ladder normal it could not leave a rung it rests on
+                            ax_ = d.geom_xmat[l].reshape(3, 3)[:, 2]
+                            rv = d.xpos[b] - d.geom_xpos[l]
+                            rv -= (rv @ ax_) * ax_
+                            n = rv / max(np.linalg.norm(rv), 1e-6)
+                        elif l in rung_ids:
                             n = n_in
                         elif l in block_ids:
                             # the platform: out of its top face (up) when above the face, else away from its front face

@@ -33,6 +33,39 @@ test ! -e $W || mv $W $W.old.$$
 mkdir -p $W
 echo "== [$NAME] extend_climb (repeat gait cycles: +${RUNGS:-6} rungs)"
 python $S/extend_climb.py --data $PIN --out $W/ext --rungs ${RUNGS:-6}
+# clips without a whole gait cycle under the overlapping hand-offs (--grasp-settle): pinned again with --grasp-settle 0 and extended
+MISS=$(python - $PIN $W/ext <<'EOF2'
+import sys, yaml
+from pathlib import Path
+a = {Path(e["motion_file"]).stem for e in yaml.safe_load(open(Path(sys.argv[1]) / "metadata.yaml"))["motion_files"]}
+b = {Path(e["motion_file"]).stem for e in yaml.safe_load(open(Path(sys.argv[2]) / "metadata.yaml"))["motion_files"]}
+print(" ".join(sorted(a - b)))
+EOF2
+)
+if [ -n "$MISS" ]; then
+  echo "== [$NAME] no gait cycle with --grasp-settle 4: $MISS -> rp1_ladder_pin --grasp-settle 0 + extend_climb"
+  test -e $PIN.gs0/metadata.yaml || python $S/rp1_ladder_pin.py --data $FIT --out $PIN.gs0 --grasp-settle 0 $MISS
+  python $S/extend_climb.py --data $PIN.gs0 --out $W/ext_gs0 --rungs ${RUNGS:-6}
+  python - $W/ext $W/ext_gs0 <<'EOF2'
+import sys, shutil, yaml
+from pathlib import Path
+dst, src = Path(sys.argv[1]), Path(sys.argv[2])
+md, ms = yaml.safe_load(open(dst / "metadata.yaml")), yaml.safe_load(open(src / "metadata.yaml"))
+have = {Path(e["motion_file"]).stem for e in md["motion_files"]}
+for e in ms["motion_files"]:
+    stem = Path(e["motion_file"]).stem
+    if stem in have:
+        continue
+    ter = ms["terrains"][e["terrain_id"]]
+    for sub in ("motions", "terrains"):
+        for f in (src / sub).glob(stem + ".*"):
+            shutil.copy(f, dst / sub / f.name)
+    md["terrains"].append(dict(ter, terrain_id=len(md["terrains"])))
+    md["motion_files"].append(dict(e, terrain_id=len(md["terrains"]) - 1))
+    print("  added", stem)
+yaml.safe_dump(md, open(dst / "metadata.yaml", "w"), sort_keys=False)
+EOF2
+fi
 echo "== [$NAME] top_synth (top platform + climbing onto it, reversed soma down_start_over / through)"
 python $S/top_synth.py --data $W/ext --out $W/top --ref-dir $SRC
 if [ "${MOUNT:-source}" = synth ]; then
@@ -48,7 +81,7 @@ echo "== [$NAME] fix_rails"
 python $S/fix_rails.py $W/walk
 echo "== [$NAME] depen"
 test ! -e $OUT || mv $OUT $OUT.old.$$
-python $S/depen.py --data $W/walk --out $OUT
+bash $S/depen_par.sh $W/walk $OUT  # one depen.py process per clip
 echo "== [$NAME] check_pen"
 python $S/check_pen.py $OUT
 echo "== [$NAME] label_contacts"
