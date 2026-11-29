@@ -11,7 +11,8 @@ on a rung (or, before the second foot has left it, on the floor); a limb never j
    and <= 14 cm horizontally off it, or on the floor;
    hand: grip <= 30 cm from a rung axis) -> hold on that rung (the nearest). Consecutive holds of a limb on the same spot are merged.
    A hand is pinned with its grip point on the rung (rung axis + 6 cm in the direction ``--grip-inner`` x (horizontal, towards the
-   climber) + ``--grip-up`` x up; default: on top, a little over to the far side, so a hand that can only push carries the body), a foot with its
+   climber) + ``--grip-up`` x up; default (v7, as v5): the inner side, biased up - the hand closed round the rung, the wrist capsule
+   (r 3.9 cm) just touching it; v6 put it on top / over the far side for a push-only hand), a foot with its
    ball ``--foot-lift`` above the rung top (floor: the floor) at the source lateral position (the sole is level with the ball; a foot
    rolled or pitched a little sank 0.3-1.8 cm into the rung with the ball exactly on top).
 1b. A hand that lets go of a rung and grasps the SAME rung again within ``--regrasp`` s (a lateral shuffle along the rung in the
@@ -88,10 +89,10 @@ def main():
     ap.add_argument("--reach-speed", type=float, default=1.2)
     ap.add_argument("--iters", type=int, default=30)
     ap.add_argument("--w-smooth", type=float, default=1.0, help="weight pulling each frame's joints to the previous frame's")
-    ap.add_argument("--grip-inner", type=float, default=-0.25, help="grip direction, horizontal component towards the climber (v5: 1.0)")
-    ap.add_argument("--grip-up", type=float, default=1.0, help="grip direction, upward component (v5: 0.6)")
+    ap.add_argument("--grip-inner", type=float, default=1.0, help="grip direction, horizontal component towards the climber (v6: -0.25)")
+    ap.add_argument("--grip-up", type=float, default=0.6, help="grip direction, upward component (v6: 1.0)")
     ap.add_argument("--foot-lift", type=float, default=0.006, help="foot ball this far above the rung top [m]")
-    ap.add_argument("--grasp-settle", type=int, default=4, help="a hand hold covers the hand pair only from this many frames after its start")
+    ap.add_argument("--grasp-settle", type=int, default=0, help="a hand hold covers the hand pair only from this many frames after its start")
     ap.add_argument("--regrasp", type=float, default=0.8, help="a hand re-grasping the same rung within this many s keeps holding it")
     args = ap.parse_args()
     meta = yaml.safe_load(open(args.data / "metadata.yaml"))
@@ -126,6 +127,11 @@ def main():
             for k, (_, b, lp) in enumerate(LIMBS):
                 bid = model.body(b).id
                 P[t, k] = data.xpos[bid] + data.xmat[bid].reshape(3, 3) @ lp
+        # rp1_ladder_fit moved the ladder by D and the motion by rung_shift(t) (ramped in): which rung a limb holds is decided at the
+        # position it would have with the full shift (PI), the pins are the rungs themselves
+        PI = P.copy()
+        if "rung_shift" in mo.files:
+            PI[:, :, 2] -= (float(mo["rung_shift_total"]) - mo["rung_shift"].astype(float))[:, None]
 
         def nearest_rung(p):
             best = None
@@ -148,9 +154,11 @@ def main():
                 else:
                     rs.append([i, j])
             for i, j in rs:
-                p = P[i:j, k].mean(0)
+                pa_ = P[i:j, k].mean(0)
+                p = PI[i:j, k].mean(0)
                 if kind == "foot":
-                    if p[2] < 0.06:
+                    if pa_[2] < 0.06:
+                        p = pa_
                         holds[k].append([i, j, "floor", np.array([p[0], p[1], 0.0])])
                         continue
                     dist, c, ax, r, perp = nearest_rung(p)
@@ -241,14 +249,24 @@ def main():
         # 2. coverage of the ladder phase for the feet (0, 1) and the hands (2, 3)
         fixes, forced = 0, 0
 
+        def t_start(ks):
+            # feet: from the first foot on a rung; hands (v7): only the climb proper - both feet off the floor and both hands holding
+            # (the mount keeps the source hand timing, nothing is forced there)
+            if ks != (2, 3):
+                return t0
+            fl = [h[1] for k in (0, 1) for h in holds[k] if h[2] == "floor"]
+            first_h = [min((h[0] for h in holds[k]), default=T) for k in (2, 3)]
+            return max(t0, max(fl, default=0), max(first_h))
+
         def cover(ks):
             nonlocal fixes, forced
             settle = args.grasp_settle if ks == (2, 3) else 0
             for _ in range(300):
-                gaps = [g for g in runs(~held(ks, settle)) if g[1] > t0]
+                ts_ = t_start(ks)
+                gaps = [g for g in runs(~held(ks, settle)) if g[1] > ts_]
                 if not gaps:
                     return
-                g0, g1 = max(gaps[0][0], t0), gaps[0][1]
+                g0, g1 = max(gaps[0][0], ts_), gaps[0][1]
                 opts = []
                 for k in ks:
                     prev = [h for h in holds[k] if h[1] <= g0]
@@ -424,9 +442,10 @@ def main():
         reach = [(bb[0] - a[1]) / fps for k in (2, 3) for a, bb in zip(holds[k][:-1], holds[k][1:]) if need(a, bb) > 0]
         short = sum(need(a, bb) > bb[0] - a[1] for k in range(4) for a, bb in zip(holds[k][:-1], holds[k][1:]))
         lad = slice(t0, T)
+        lad_h = slice(t_start((2, 3)), T)
         dj = np.degrees(np.abs(out_q[:, 7:] - q_src[:, 7:]).max())
         print(f"{stem}: {T} frames @ {fps:.0f}, ladder from {t0} | holds feet {sum(len(holds[k]) for k in (0, 1))} hands {sum(len(holds[k]) for k in (2, 3))}, "
-              f"{fixes} coverage fixes ({forced} forced), {cuts} reach cuts, {sum(regrasps)} same-rung regrasps merged, {short} short reaches | ladder frames w/o held foot {int((~m_feet[lad]).sum())}, hand {int((~m_hands[lad]).sum())} | "
+              f"{fixes} coverage fixes ({forced} forced), {cuts} reach cuts, {sum(regrasps)} same-rung regrasps merged, {short} short reaches | ladder frames w/o held foot {int((~m_feet[lad]).sum())}, climb frames w/o held hand {int((~m_hands[lad_h]).sum())} | "
               f"hand reaches {len(reach)}, {min(reach, default=0):.2f}-{max(reach, default=0):.2f} s | "
               f"pin err p50 {np.median(err) * 100:.1f} p95 {np.quantile(err, .95) * 100:.1f} max {np.max(err) * 100:.1f} cm, track err p95 {np.quantile(terr, .95) * 100:.1f} cm | "
               f"peak speed LF RF LH RH {' '.join(f'{v:.1f}' for v in sp_o)} m/s (src {' '.join(f'{v:.1f}' for v in sp_s)}) | "

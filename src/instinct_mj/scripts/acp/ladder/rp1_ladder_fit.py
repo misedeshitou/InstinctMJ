@@ -8,6 +8,12 @@ foot capsule point) and hands (wrist link, + grip offset) above 8 cm (speed < 0.
 whose heights are fitted as phase + i * spacing to the contact heights (foot: sole - r; hand: grip point), the rung line y(z) by least squares
 in the climb direction (the horizontal direction of the root travel, or of hands relative to the root when the travel is tiny). The ladder is
 centred laterally on the pelvis (so the climber straddles it); rungs are 2 * ``--half-width`` m long, rails just outside them. The clip's floor stays at z = 0.
+First rung (``--first-rung lo,hi,target``, default 0.15,0.22,0.19): if the lowest rung top is outside [lo, hi] the whole ladder is moved
+down (or up) by D so that it sits at ``target`` (at the upper bound the A300 clips had it at knee height, 0.31-0.35 m); the rungs keep their
+spacing and stay on the same leaned line (their horizontal position is the one of their old height), and the motion is moved by the same D
+from 0.1 s before both feet are off the floor, ramped in (min-jerk) over 0.6 s, so the climb itself keeps every contact while the robot
+still stands on the floor before it. The shift per frame (``rung_shift``) and D (``rung_shift_total``) go into the motion npz:
+rp1_ladder_pin uses them to tell which rung a hand / foot of the not yet shifted frames holds.
 """
 from __future__ import annotations
 
@@ -54,6 +60,7 @@ def main():
     ap.add_argument("--lean", type=float, default=0.0, help="lean the climb + ladder back by this many degrees about the ladder foot "
                     "(the source climb is near-vertical ~88 deg; --lean 25 gives ~63 deg). Rigid rotation: every hand/foot contact is kept.")
     ap.add_argument("--spacing-scale", type=float, default=1.0, help="scale the fitted rung spacing (e.g. 0.8: denser rungs)")
+    ap.add_argument("--first-rung", default="0.15,0.22,0.19", help="lo,hi,target of the lowest rung top [m] ('' = off)")
     args = ap.parse_args()
     model = get_acp_rp1_spec().compile()
     data = mujoco.MjData(model)
@@ -155,6 +162,22 @@ def main():
         xc = float(np.median(qpos[:, :2] @ lat))
         top = max(qpos[:, 2].max() + 1.0, max(p[2] for _, p, _, _ in contacts) + 0.4)
         zs = ph + s * np.arange(np.ceil((0.1 - ph) / s), np.floor((top - ph) / s) + 1)
+        D = 0.0
+        shift = np.zeros(T)
+        if args.first_rung:
+            lo_, hi_, tg_ = (float(x) for x in args.first_rung.split(","))
+            top0 = zs[0] + R
+            if top0 > hi_ or top0 < lo_:
+                D = float(top0 - tg_)
+                zs = zs - D
+                a = a + b * D  # a rung at the new height z sits where the old one at z + D sat (same leaned line, same contacts)
+                top -= D
+                mfz_ = foot_low[:, :, 2].min(1)
+                off_ = mfz_ > 0.12
+                tcl = next((t for t in range(T) if off_[t] and off_[t:min(T, t + 5)].all()), T)
+                t_a = tcl - round(0.1 * fps)
+                shift = D * min_jerk((np.arange(T) - t_a) / round(0.6 * fps))
+                qpos[:, 2] -= shift
         yaw = np.arctan2(dirh[1], dirh[0])
         q_yaw = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
         geoms = [{"type": "box", "pos": [0.0, 0.0, -0.05], "quat": [1, 0, 0, 0], "size": [20.0, 20.0, 0.05]}]
@@ -185,12 +208,13 @@ def main():
             meshes.append(mesh)
         trimesh.util.concatenate(meshes).export(args.out / "terrains" / f"{name}.stl")
         np.savez(args.out / "motions" / f"{name}.npz", framerate=np.array(fps), joint_names=np.array(names), joint_pos=qpos[:, 7:].astype(np.float32),
-                 base_pos_w=qpos[:, :3].astype(np.float32), base_quat_w=qpos[:, 3:7].astype(np.float32))
+                 base_pos_w=qpos[:, :3].astype(np.float32), base_quat_w=qpos[:, 3:7].astype(np.float32), rung_shift=shift.astype(np.float32),
+                 rung_shift_total=np.array(D))
         meta["terrains"].append({"terrain_id": tid, "terrain_file": f"terrains/{name}.stl", "terrain_geoms": f"terrains/{name}.geoms.yaml"})
         meta["motion_files"].append({"terrain_id": tid, "motion_file": f"motions/{name}.npz"})
         hz = [p[2] for kind, p, i, j in contacts if kind == "hand"]
         print(f"{name}: {T} frames {T / fps:.1f} s | {len(fz)} foot / {len(hz)} hand contacts | rung spacing {s:.3f} m, phase {ph:.3f}, max residual "
-              f"{res_max * 100:.1f} cm | ladder {np.degrees(tilt):.1f} deg, {len(zs)} rungs, top {top:.2f} m | foot contact z {np.round(np.sort(fz + R), 2).tolist()}")
+              f"{res_max * 100:.1f} cm | first rung top {zs[0] + R:.2f} m (moved {-D * 100:+.0f} cm) | ladder {np.degrees(tilt):.1f} deg, {len(zs)} rungs, top {top:.2f} m | foot contact z {np.round(np.sort(fz + R), 2).tolist()}")
     with open(args.out / "metadata.yaml", "w") as fh:
         yaml.safe_dump(meta, fh, sort_keys=False)
 

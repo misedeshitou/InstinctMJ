@@ -135,6 +135,9 @@ def main():
     ap.add_argument("--acc-pelvis", type=float, default=0.004, help="pass 8: pelvis second difference threshold [m / frame^2] (10 m/s^2)")
     ap.add_argument("--acc-joint", type=float, default=2.5, help="pass 8: joint second difference threshold [deg / frame^2]")
     ap.add_argument("--acc-weight", default="2000,500,300", help="pass 8: acceleration penalty of pelvis position, rotation, joints")
+    ap.add_argument("--hand-overlap", type=int, default=5, help="climb phase: the hand letting go keeps its grip this many frames after the "
+                    "other hand grasps (its reach is re-timed into the frames left); 0: off")
+    ap.add_argument("--foot-pitch-max", type=float, default=40.0, help="a foot standing on a rung pitches at most this much [deg] (no tiptoe)")
     ap.add_argument("--w-foot-pen", type=float, default=100.0, help="weight of the foot-vs-rung clearance rows (0: feet exempt)")
     ap.add_argument("--w-hip-yaw", type=float, default=5.0, help="posture weight of the hip yaw joints (others: 0.3)")
     ap.add_argument("--w-hip-roll", type=float, default=2.0, help="posture weight of the hip roll joints")
@@ -297,6 +300,73 @@ def main():
         t_pl = int(np.argmax(on_plat.any(1))) if on_plat.any() else T  # first foot hold on the platform
         nfade = round(0.3 * fps)
         w_rung = np.clip((t_pl - np.arange(T)) / max(nfade, 1), 0.0, 1.0)  # 1 in the rung phase, 0 from the platform landing
+        # hand-off overlap in the climb phase (last foot floor hold .. 0.5 s before the first foot on the platform): where a hand grasps a
+        # rung and the other hand lets go less than --hand-overlap frames later, the other hand keeps its grip until then; its free path
+        # to its next hold (the clip's own limb path) is re-timed into the remaining frames
+        n_hov = 0
+        if args.hand_overlap > 0:
+            flr = hold[:, :2] & (np.nan_to_num(pin[:, :2, 2], nan=9.0) < 0.06)
+            t_c0 = int(np.nonzero(flr.any(1))[0].max()) + 1 if flr.any() else 0
+            t_c1 = t_pl - round(0.5 * fps)
+
+            def hruns(k):
+                out_, i_ = [], 0
+                while i_ < T:
+                    if not hold[i_, k]:
+                        i_ += 1
+                        continue
+                    j_ = i_
+                    while j_ < T and hold[j_, k] and np.linalg.norm(pin[j_, k] - pin[i_, k]) < 0.02:
+                        j_ += 1
+                    out_.append((i_, j_))
+                    i_ = j_
+                return out_
+
+            for k in (2, 3):
+                o = 5 - k
+                for i_, j_ in hruns(k):
+                    if not t_c0 <= i_ < t_c1:
+                        continue
+                    ne = min(T, i_ + args.hand_overlap)
+                    if hold[i_:ne, o].all():
+                        continue
+                    ro = [r_ for r_ in hruns(o) if r_[0] < i_ and r_[1] < ne]
+                    if not ro or ro[-1][1] < i_ - 15:
+                        continue
+                    a_, e_ = ro[-1]
+                    nx = [r_ for r_ in hruns(o) if r_[0] >= e_]
+                    n_ = nx[0][0] if nx else T
+                    pk = [r_ for r_ in hruns(k) if r_[1] <= i_]
+                    re_ = pk[-1][1] if pk else max(0, i_ - 25)
+                    need = ne - e_  # missing overlap frames (incl. a gap between the release and the grasp)
+                    if need <= 0:
+                        continue
+                    # (A) the releasing hand keeps its grip longer, its reach re-timed into n_ - ne frames, or (B) the grasping hand arrives
+                    # earlier, its reach re-timed into (i_ - need) - re_ frames: the one that leaves the longer reach (>= 6 frames)
+
+                    def retime(kk, a0, a1, b0, b1):
+                        # the free path of limb kk over [a0, a1) is played over [b0, b1) (same end), linear in time
+                        ts_ = np.arange(b0, b1)
+                        src = a0 + (ts_ - b0) * (a1 - a0) / max(b1 - b0, 1)
+                        f0 = np.floor(src).astype(int)
+                        f1 = np.minimum(f0 + 1, T - 1)
+                        w_ = (src - f0)[:, None]
+                        X[ts_, kk] = (1 - w_) * P0[f0, kk] + w_ * P0[f1, kk]
+
+                    sA, sB = n_ - (e_ + need), (i_ - need) - re_
+                    if max(sA, sB) < 6:
+                        continue
+                    if sA >= sB:
+                        pin[e_:e_ + need, o] = pin[e_ - 1, o]
+                        hold[e_:e_ + need, o] = True
+                        X[e_:e_ + need, o] = pin[e_ - 1, o]
+                        retime(o, e_, n_, e_ + need, n_)
+                    else:
+                        pin[i_ - need:i_, k] = pin[i_, k]
+                        hold[i_ - need:i_, k] = True
+                        X[i_ - need:i_, k] = pin[i_, k]
+                        retime(k, re_, i_, re_, i_ - need)
+                    n_hov += 1
 
         ft = np.zeros(6)
         jp, jr = np.zeros((3, nv)), np.zeros((3, nv))
@@ -360,6 +430,17 @@ def main():
                     mujoco.mj_jacBody(m, d, jp, jr, bid)
                     err = (R(plat_rot[t, k]) * Rotation.from_matrix(d.xmat[bid].reshape(3, 3)).inv()).as_rotvec()
                     Js.append(jr.copy()); rs.append(err); ws.append(np.full(3, 60.0))
+                if k < 2 and hold[t, k] and not on_plat[t, k] and pin[t, k, 2] > 0.06 and args.foot_pitch_max < 90:
+                    # standing on a rung: the foot pitches at most --foot-pitch-max (the step-over reference stood on tiptoe on the top
+                    # rung, the sole nearly vertical and its capsules through the rung)
+                    Rf = d.xmat[bid].reshape(3, 3)
+                    pitch = np.arcsin(np.clip(Rf[2, 0], -1.0, 1.0))  # toe up > 0
+                    lim = np.radians(args.foot_pitch_max)
+                    if abs(pitch) > lim:
+                        mujoco.mj_jacBody(m, d, jp, jr, bid)
+                        Js.append((Rf[:, 1] @ jr)[None]); rs.append(np.array([pitch - np.clip(pitch, -lim, lim)])); ws.append(np.array([60.0]))
+                if k < 2 and on_plat[t, k]:
+                    pass
                 elif k < 2 and args.w_foot_yaw > 0 and w_rung[t] > 0:  # rung phase: keep the clip's foot heading (no turning about the pin)
                     mujoco.mj_jacBody(m, d, jp, jr, bid)
                     xa = d.xmat[bid].reshape(3, 3)[:, 0]
@@ -627,7 +708,7 @@ def main():
               f"{int((lim_before > 0.01).sum())} -> {int((lim_after > 0.01).sum())} frames (max {np.degrees(lim_after.max()):.1f} deg) | clearance "
               f"short by > 1 cm {int((short_before > 0.01).sum())} -> {int((short_after > 0.01).sum())} frames | hand / foot in its rung > "
               f"{args.held_overlap * 100:.1f} cm {int((hov_before > 0.003).sum())} -> {int((hov_after > 0.003).sum())} frames (deepest "
-              f"{(hov_after.max() + args.held_overlap) * 100:.1f} cm)", flush=True)
+              f"{(hov_after.max() + args.held_overlap) * 100:.1f} cm) | hand-off overlaps added {n_hov}", flush=True)
     with open(args.out / "metadata.yaml", "w") as fh:
         yaml.safe_dump(out_meta, fh, sort_keys=False)
 

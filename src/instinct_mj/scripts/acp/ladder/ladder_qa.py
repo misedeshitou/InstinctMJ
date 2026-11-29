@@ -183,6 +183,18 @@ for e in meta["motion_files"]:
         idx = [next((i for i, n in enumerate(ln) if s in n), None) for s in ("left_wrist", "right_wrist")]
         if None not in idx:
             lab = c["contact_flag"][:, idx]
+    # v7 rule: the hands-off count covers the climb proper only - from both feet off the floor with both hands on the ladder (each hand
+    # on it at least once since the mount) to the start of the step-over (the last rung frame of the first foot that lands on the
+    # platform); the mount and the step-over keep the source / reference hand timing
+    seen = np.maximum.accumulate(on_lad & (np.arange(T) >= max(0, tm - int(1.0 * fps)))[:, None], axis=0)
+    tc0 = next((t for t in range(t0, t1) if seen[t].all()), t1)
+    tpl = next((t for t in range(t0, T) if foot_plat[t].any()), t1)
+    kp = int(np.argmax(foot_plat[tpl])) if tpl < T else 0
+    tc1 = next((t + 1 for t in range(tpl - 1, t0, -1) if foot_rung[t, kp]), tpl)
+    tc1 = min(tc1, t1)
+    climb_h = np.zeros(T, bool); climb_h[tc0:tc1] = True
+    off_h = climb_h & ~on_lad.any(1)
+    off_h_runs = runs(off_h)
     off = climb & ~on_lad.any(1)
     off_runs = [(i, j) for i, j in runs(off)]
     off_np = climb & ~on_lad.any(1) & ~on_plat_h.any(1)
@@ -205,6 +217,9 @@ for e in meta["motion_files"]:
     rung = np.zeros(T, bool); rung[t0:tp] = True
     stance_r = foot_rung & rung[:, None]
     r = dict(clip=stem, T=T, tm=tm, t0=t0, t1=t1, climb_frames=int(climb.sum()), mount_nohand=mount_nohand,
+             tc0=tc0, tc1=tc1, climbh_frames=int(climb_h.sum()), offh_frames=int(off_h.sum()),
+             offh_max=max((j - i for i, j in off_h_runs), default=0) / fps, offh_runs=off_h_runs,
+             first_rung_top=float(min(c_[2] + r_ for c_, ax_, r_ in rungs)) if rungs else float("nan"),
              off_frames=int(off.sum()), off_max=max((j - i for i, j in off_runs), default=0) / fps, off_runs=off_runs,
              off_noplat_frames=int(off_np.sum()), off_noplat_max=max((j - i for i, j in off_np_runs), default=0) / fps,
              lab_off_frames=int(sum(j - i for i, j in lab_off)), lab_off_max=max((j - i for i, j in lab_off), default=0) / fps,
@@ -231,7 +246,7 @@ for e in meta["motion_files"]:
         np.savez(args.frames_dir / f"{stem}.npz", on_lad=on_lad, on_plat_h=on_plat_h, hip_yaw=yaw, foot_ang=ang, foot_rung=foot_rung,
                  foot_plat=foot_plat, climb=climb, tm=tm, t0=t0, t1=t1, tp=tp)
     print(f"{stem.replace('ladder_climbing_up_start_', ''):40s} mount {tm} ({mount_nohand}f no hand yet) climb [{t0}-{t1}) {r['climb_frames']:4d}f | hands off ladder "
-          f"{r['off_frames']:3d}f max {r['off_max']:.2f}s (excl. platform {r['off_noplat_frames']}f {r['off_noplat_max']:.2f}s; label "
+          f"{r['off_frames']:3d}f max {r['off_max']:.2f}s, climb proper [{tc0}-{tc1}) {r['offh_frames']}f max {r['offh_max']:.2f}s (excl. platform {r['off_noplat_frames']}f {r['off_noplat_max']:.2f}s; label "
           f"{r['lab_off_frames']}f) | hip yaw walk p95 {r['yaw_walk_p95']:.0f} climb p50/p95/max {r['yaw_climb_p50']:.0f}/{r['yaw_climb_p95']:.0f}/"
           f"{r['yaw_climb_max']:.0f} deg, >{args.yaw_thr:.0f}: {r['yaw_over']}f | foot-rung walk p5 {r['ang_walk_p5']:.0f}, on rung p5/min "
           f"{r['ang_stance_p5']:.0f}/{r['ang_stance_min']:.0f}, <{args.foot_thr:.0f}: {r['ang_turned']}f | rung phase [{t0}-{tp}): yaw p95/max "
@@ -246,7 +261,7 @@ for e in meta["motion_files"]:
                   f"lab {lab[t].astype(int) if lab is not None else None} hz {handP[t, :, 2].round(2)} fz {footP[t, :, 2].round(2)} "
                   f"frung {foot_rung[t].astype(int)} fplat {foot_plat[t].astype(int)} yaw {yaw[t].round(0)} ang {ang[t].round(0)}")
     if args.frames:
-        print("    off runs:", off_runs)
+        print("    off runs:", off_runs, "| climb proper:", off_h_runs)
         print("    spikes:", r["spike_list"][:20])
         yr = runs(((yaw > args.yaw_thr).any(1)) & climb)
         print("    yaw runs:", [(i, j, round(float(yaw[i:j].max()), 0)) for i, j in yr])

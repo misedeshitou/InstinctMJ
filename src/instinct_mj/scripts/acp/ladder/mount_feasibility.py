@@ -157,7 +157,8 @@ def main() -> None:
         t_off = (floor_second[-1] + 1) if floor_second else first_rung[second]
         hand_on = {}
         for k, h in enumerate(HANDS):
-            on = [s for s in segments(flag[:, h]) if s[0] >= t_lift and cpos[s[0], h, 2] > 0.3]
+            # the first grab on a rung still held at / after the lead-foot lift-off (a hands-first mount grabs before it)
+            on = [s for s in segments(flag[:, h]) if s[1] >= t_lift and cpos[s[0], h, 2] > 0.3]
             hand_on[("left_hand", "right_hand")[k]] = (on[0][0] if on else None)
         lead_rung = int(np.argmin(np.linalg.norm(centers - cpos[t_on, FEET[lead]], axis=1)))
         events = dict(lead_foot=("left", "right")[lead], lead_lift_s=t_lift * dt, lead_on_rung_s=t_on * dt, lead_settled_s=t_settle * dt, lead_rung_index=lead_rung,
@@ -178,7 +179,7 @@ def main() -> None:
         fromto = np.zeros(6)
         min_dist = np.full(T, np.inf)
         min_link = [""] * T
-        for t in range(max(0, t_lift - 10), min(T, t_off + 10)):
+        for t in range(max(0, min(t_lift, t_off) - 10), min(T, max(t_on, t_off) + 10)):
             d.qpos[:] = qpos[t]
             mujoco.mj_kinematics(m, d)
             for g in leg_geoms:

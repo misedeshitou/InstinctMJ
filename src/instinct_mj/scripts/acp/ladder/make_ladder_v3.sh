@@ -1,6 +1,6 @@
 #!/bin/bash
 # Assemble the ACP training form of the v6 ladder groups: acp_motions_rp1_ladder_v3 (same clip set as acp_motions_rp1_ladder_v2), not packed.
-# usage: bash make_ladder_v3.sh [out dir]   (default /data/miku/datasets/acp/acp_motions_rp1_ladder_v3; refuses to overwrite)
+# usage: [VER=v7] bash make_ladder_v3.sh [out dir]   (default /data/miku/datasets/acp/acp_motions_rp1_ladder_v3; refuses to overwrite)
 set -e
 WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
 REF=${REF:-/data/miku/datasets/acp/acp_motions_rp1_ladder_v2}
@@ -13,7 +13,7 @@ T=$(mktemp -d /tmp/lfix6_ladv3.XXXXXX)
 SRCS=""
 for G in lean20 lean25 lean30 lean35 lean40 lean25_s08 lean35_s08; do
   mkdir -p $T/sel_$G/motions $T/sel_$G/terrains
-  python - "$WORK/ladder_${G}_v6" "$REF" "ladder_top_${G}_" "$T/sel_$G" <<'EOF'
+  python - "$WORK/ladder_${G}_${VER:-v6}" "$REF" "ladder_top_${G}_" "$T/sel_$G" <<'EOF'
 import sys, yaml, os
 from pathlib import Path
 src, ref, pre, dst = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])

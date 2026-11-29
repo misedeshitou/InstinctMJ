@@ -9,14 +9,14 @@ set -e
 NAME=$1
 LEAN=$2
 SCALE=${3:-1.0}
-VER=${VER:-v6}
+VER=${VER:-v7}
 WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
 SRC=${SRC:-/data/miku/datasets/rp1_soma_uniform_seed_nomirror_50hz/230323}
 WALK=${WALK:-/data/miku/datasets/rp1_soma_uniform_seed_nomirror_50hz}
 S=$(cd "$(dirname "$0")" && pwd)
 export CUDA_VISIBLE_DEVICES=""
 source ${ENV:-$HOME/envs/instinct_mj}/bin/activate
-FIT=$WORK/ladder_$NAME/fit
+FIT=${FIT:-$WORK/ladder_${NAME}_${VER}_fit}  # v6 used $WORK/ladder_$NAME/fit
 PIN=$WORK/ladder_${NAME}_pin_$VER
 OUT=$WORK/ladder_${NAME}_$VER
 W=$WORK/ladder_${NAME}_${VER}_stages

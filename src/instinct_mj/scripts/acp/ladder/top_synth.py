@@ -386,8 +386,12 @@ def main():
     ap.add_argument("--reach", type=float, default=0.58, help="max shoulder-to-rail-grip distance during a rail hold [m]")
     ap.add_argument("--limb-speed", type=float, default=2.5, help="max hand / foot target speed of a reach [m/s]")
     ap.add_argument("--own-weight", type=float, default=3.0, help="cost per second of our own climb left out after the splice")
-    ap.add_argument("--grip-inner", type=float, default=-0.25, help="rung grip direction, horizontal towards the climber (as rp1_ladder_pin)")
-    ap.add_argument("--grip-up", type=float, default=1.0, help="rung grip direction, upward component")
+    ap.add_argument("--grip-inner", type=float, default=1.0, help="rung grip direction, horizontal towards the climber (as rp1_ladder_pin)")
+    ap.add_argument("--grip-up", type=float, default=0.6, help="rung grip direction, upward component")
+    ap.add_argument("--hand-cover", default="stepover", choices=("stepover", "platform", "off"), help=">= 1 hand held from the splice "
+                    "until the step-over starts (v7: the swing of the first foot that lands on the platform; the step-over itself keeps the "
+                    "reference hand timing, as v5) / until both feet stand on the platform + --hand-settle (v6) / not at all (v5)")
+    ap.add_argument("--rail-off", type=float, default=0.06, help="rail grip: offset from the rail axis inwards and towards the climber [m] (v6: 0.045)")
     ap.add_argument("--foot-lift", type=float, default=0.006, help="foot ball this far above the rung top [m] (as rp1_ladder_pin)")
     ap.add_argument("--grasp-settle", type=int, default=4, help="a hand hold covers only from this many frames after its start")
     ap.add_argument("--hand-settle", type=float, default=0.5, help="a hand holds until this long after both feet stand on the platform [s]")
@@ -628,7 +632,7 @@ def main():
                 if RP[rung_of(p_), 2] < zE - 0.04:
                     continue
                 rp_, inward = rail_point(p_)
-                g_ = rp_ + 0.045 * inward - 0.045 * Mo[:, 2]
+                g_ = rp_ + args.rail_off * inward - args.rail_off * Mo[:, 2]
                 off = g_ - p_
                 pin[i_:j_, kk_] = g_
                 track[i_:j_, kk_] = g_
@@ -691,7 +695,7 @@ def main():
                         if best_cost is None or cost < best_cost:
                             best_s, best_cost = ds, cost
                     rp_ = rp_ + best_s * ax
-                    tgt = rp_ + 0.045 * inward - 0.045 * Mo[:, 2]  # wrapped round the rail from the inner side, on its climber side
+                    tgt = rp_ + args.rail_off * inward - args.rail_off * Mo[:, 2]  # wrapped round the rail from the inner side, on its climber side
                     rail_hand_al.append((rp_ - E_w) @ Mo[:, 1])
                 else:
                     continue
@@ -704,8 +708,13 @@ def main():
 
         plat_start = [min([h[0] for h in pins_k[k_] if h[3] == PLAT], default=n_top) for k_ in (0, 1)]
         t_hend = min(n_top, max(plat_start) + round(args.hand_settle * 50))
+        if args.hand_cover == "stepover":
+            k1 = int(np.argmin(plat_start))
+            t_hend = max([h[1] for h in pins_k[k1] if h[1] <= plat_start[k1] and h[3] != PLAT], default=plat_start[k1])
+        elif args.hand_cover == "off":
+            t_hend = 0
         hand_fix = 0
-        for _ in range(80):
+        for _ in range(80 if t_hend > 0 else 0):
             for kk_ in (2, 3):
                 pins_k[kk_] = sorted([list(h) for h in pins_k[kk_]], key=lambda h: h[0])
             # reach time between consecutive holds of a hand (the speed limit below would take it from the earlier hold): two holds on

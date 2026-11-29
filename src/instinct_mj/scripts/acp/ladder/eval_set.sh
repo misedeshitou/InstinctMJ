@@ -9,7 +9,7 @@ REF=${REF:-/data/miku/datasets/acp/acp_motions_rp1_ladder_v2}
 S=$(cd "$(dirname "$0")" && pwd)
 export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 source ${ENV:-$HOME/envs/instinct_mj}/bin/activate
-Q=$WORK/qa_v6
+Q=${Q:-$WORK/qa_v6}
 mkdir -p $Q $Q/feas_$TAG
 A=""; F=""
 for G in lean20 lean25 lean30 lean35 lean40 lean25_s08 lean35_s08; do
