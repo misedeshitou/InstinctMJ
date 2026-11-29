@@ -22,7 +22,13 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
 # the RP1 joint names and their ``<stem>.contacts.npz`` sidecars labelled on the RP1 collision geometry, the terrains).
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v3 (scripts/acp/merge_datasets.py --weights, 1307 clips, 247 min, longest clip
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v4 (scripts/acp/merge_datasets.py --weights, 1318 clips): the sources of ..._v3
+# below with ladder_v1 replaced by ladder_v2 (43 clips: the climb ends stepping over onto a platform at the ladder top and standing up;
+# ladders leaned to ~69 / 65 / 60 / 55 / 50 deg, two groups with 0.8x rung spacing; groups ladder_top_lean20 / 25 / 30 / 35 / 40 /
+# lean25_s08 / lean35_s08; scripts/acp/ladder, README.md there and of the folder). Same ratios and shares as v3 (ladder 15.2 %), clip weights
+# ratio / 6.6 * 1318 / (clips of the source): amass_stairs 0.776599, LAFAN 0.337706, box50 1.051037, stepstones 4.992424, stairs 1.762032,
+# beam 4.111408, ladder 4.644116, parkour 8.320707.
+# The previous set parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v3 (scripts/acp/merge_datasets.py --weights, 1307 clips, 247 min, longest clip
 # 26.7 s: the clips and terrains of ..._amassstairs_v2 with lafan_v2 replaced by its split lafan_v3, so that Stage 3, whose 120 s episode must
 # hold the whole clip (``require_full_clip``), can be built). Sampling share from the ratio amass_stairs : LAFAN : box50 : stepstones : stairs :
 # beam : ladder : parkour = 0.7 : 1.5 : 0.4 : 1 : 0.3 : 0.7 : 1 : 1 (sum 6.6): amass_stairs 10.6 %, LAFAN 22.7 %, box50 6.1 %,
@@ -63,7 +69,7 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_getup_v1``,
 # ``acp_motions_rp1_parkour_box50_v1``, ``acp_motions_rp1_parkour_box50_stairs_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_v1`` and ``acp_motions_rp1_50hz`` are kept but not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v3"
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v4"
 
 
 def motion_folder() -> str:
