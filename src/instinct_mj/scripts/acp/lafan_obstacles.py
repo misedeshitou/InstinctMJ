@@ -87,6 +87,8 @@ YAW_STEP = 3.0  # deg
 GROW = 0.4  # m, growth of a box beyond its footprint per side
 MIN_SIDE = 0.1  # m, a box narrower than this is not made (its events are reported as unfit; a wider box may still be narrow, see the report)
 AIR_S = 0.5
+TOP_PEN = 0.015  # m, see the top refinement
+TOP_HOVER = 0.02  # m
 
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 OTHER = ("left_wrist_link", "right_wrist_link", "left_knee_link", "right_knee_link", "base_link", "left_elbow_link", "right_elbow_link")
@@ -344,7 +346,9 @@ def infer_take(args_tuple) -> dict:
     for i, e in enumerate(events):
         k = link_data[e["link"]][0]
         a, b = max(e["t0"] - PAD, 0), min(e["t1"] + PAD, T)
-        near = link_data[e["link"]][2][a:b]  # only the spheres of the link within 1.5 cm of its lowest point (the touching ones)
+        # only the spheres of the link within 1.5 cm of its lowest point (the touching ones), and not far below the event (a foot that is
+        # still on the floor in the padding frames carves the box as any other point)
+        near = link_data[e["link"]][2][a:b] & (ZB[a:b][:, k] >= e["h"] - 2 * CEIL_TOL)
         sub = owner[a:b][:, k]
         sub[(sub < 0) & near] = i
         owner[a:b, np.where(k)[0]] = sub
@@ -393,7 +397,10 @@ def infer_take(args_tuple) -> dict:
         top = float((hs.min() + hs.max()) / 2)  # mid-range: every event within H_SPAN / 2 of the top
         # local grid around the footprints
         bx = np.array([events[i]["fp_box"] for i in idx])
-        g = int(np.ceil((GROW + 0.1) / RES))
+        # the window must hold every rectangle fit_box may try (a rotated bounding rectangle of the footprint reaches up to half the
+        # diagonal of its axis-aligned box beyond it, plus the growth along the rotated axes); cells outside the window are not checked
+        diag = np.hypot(bx[:, 1].max() - bx[:, 0].min(), bx[:, 3].max() - bx[:, 2].min()) * RES
+        g = int(np.ceil((0.5 * diag + 1.42 * GROW + 0.1) / RES))
         i0, i1 = max(bx[:, 0].min() - g, 0), min(bx[:, 1].max() + g, grid.n[0])
         j0, j1 = max(bx[:, 2].min() - g, 0), min(bx[:, 3].max() + g, grid.n[1])
         ceil = ceil_free[i0:i1, j0:j1].copy()
@@ -491,6 +498,22 @@ def infer_take(args_tuple) -> dict:
             if merged:
                 break
 
+    # 3b. top refinement: a stance foot sinks a few cm into its support now and then (retargeting); lower a box whose top is pierced by
+    # more than TOP_PEN (99th percentile over the frames of the take) by the excess, as long as its events stay within TOP_HOVER above it
+    for bxd in boxes:
+        y = np.radians(bxd["yaw"])
+        Rm = np.array([[np.cos(y), np.sin(y)], [-np.sin(y), np.cos(y)]])
+        uv = (C[..., :2] - bxd["centre"]) @ Rm.T
+        inside = np.all(np.abs(uv) <= bxd["half"], axis=-1)
+        pen = np.where(inside & (ZB > bxd["top"] - 0.15), bxd["top"] - ZB, 0.0).max(1)
+        pen = pen[pen > 0]
+        bxd["top0"] = bxd["top"]
+        if len(pen):
+            ex = float(np.percentile(pen, 99)) - TOP_PEN
+            hmax = max(events[i]["h"] for i in bxd["events"])
+            if ex > 0:
+                bxd["top"] = max(bxd["top"] - ex, hmax - TOP_HOVER, bxd["top"] - 0.03)
+
     # 4. residual flights over the new terrain: gap of every sphere to the floor and to the box columns
     def box_gap(bxd, Cs, Rs):
         y = np.radians(bxd["yaw"])
@@ -537,7 +560,7 @@ def infer_take(args_tuple) -> dict:
 
     out = dict(
         take=take, frames=int(T), main_yaw=main_yaw,
-        boxes=[dict(centre=[round(float(v), 4) for v in b["centre"]], half=[round(float(v), 4) for v in b["half"]], top=round(float(b["top"]), 4),
+        boxes=[dict(centre=[round(float(v), 4) for v in b["centre"]], half=[round(float(v), 4) for v in b["half"]], top=round(float(b["top"]), 4), top_fit=round(float(b["top0"]), 4),
                     yaw=round(float(b["yaw"]), 2), n_events=len(b["events"]),
                     clips=sorted({events[i]["clip"] for i in b["events"]}),
                     links=sorted({events[i]["link"] for i in b["events"]})) for b in boxes],
