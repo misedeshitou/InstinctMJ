@@ -1,0 +1,364 @@
+"""Videos of the tracker failure replays (``replay_episodes``) and of the reference clips themselves, with the numbers needed to tell a policy failure from a data problem.
+
+Episode mode (``--episode <clip>__<mode>_e<k>.npz``): the robot of the episode (opaque) with the reference at the same time as a translucent green ghost on the clip
+terrain, two views (side, perpendicular to the clip heading; oblique from behind), the reference feet / hands (green spheres) and the robot's (red) joined by a
+line, the pelvis / foot errors next to the thresholds of the failure terminations, a strip chart of the errors over the episode and, at the end, the terminations
+that fired (the last frame is held for 1.5 s). Played at half speed.
+
+Reference mode (``--clip <name>``): the reference clip alone (kinematic, no policy) on its terrain with per-frame data checks: signed distance of each foot (and
+hand) collision capsule to the terrain (negative = inside), the contact flag of the sidecar, whether the foot stands on a raised block or on the ground, the
+largest per-frame joint / pelvis jump. Prints a one-line summary per clip and writes it to ``--summary`` (yaml, appended).
+
+    python -m instinct_mj.scripts.acp.render_replay --dataset <dir> --episode ep.npz --summary summary_robust.yaml --out ep.mp4 --gpu 3
+    python -m instinct_mj.scripts.acp.render_replay --dataset <dir> --clip <name> --out ref.mp4 --gpu 3 [--summary data_checks.yaml]
+
+``--gpu`` is the CUDA index (within ``CUDA_VISIBLE_DEVICES`` if set, as nvidia-smi otherwise); the EGL device of that GPU is looked up (EGL numbers them differently).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import os
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--dataset", required=True)
+parser.add_argument("--episode", default=None, help="episode npz of replay_episodes")
+parser.add_argument("--clip", default=None, help="reference mode: the clip name")
+parser.add_argument("--summary", default=None, help="episode mode: summary_<mode>.yaml of replay_episodes; reference mode: yaml the data checks are added to")
+parser.add_argument("--out", required=True)
+parser.add_argument("--gpu", type=int, default=0)
+parser.add_argument("--speed", type=float, default=0.5, help="playback speed")
+parser.add_argument("--width", type=int, default=560, help="panel width (4:3)")
+args = parser.parse_args()
+os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
+
+
+def egl_device_of_gpu(gpu: int) -> int:
+    from mujoco.egl import egl_ext
+    from OpenGL import EGL
+
+    query = ctypes.CFUNCTYPE(ctypes.c_uint, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_long))(
+        ctypes.cast(EGL.eglGetProcAddress(b"eglQueryDeviceAttribEXT"), ctypes.c_void_p).value)
+    visible = [x.strip() for x in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if x.strip()]
+    ordinal = visible.index(str(gpu)) if visible and str(gpu) in visible else gpu  # EGL_CUDA_DEVICE_NV counts within CUDA_VISIBLE_DEVICES
+    for i, d in enumerate(egl_ext.eglQueryDevicesEXT()):
+        v = ctypes.c_long(-1)
+        if query(ctypes.cast(d, ctypes.c_void_p).value, 0x323A, ctypes.byref(v)) and v.value == ordinal:  # EGL_CUDA_DEVICE_NV
+            return i
+    raise SystemExit(f"no EGL device for GPU {gpu}")
+
+
+os.environ["MUJOCO_EGL_DEVICE_ID"] = str(egl_device_of_gpu(args.gpu))
+
+import imageio_ffmpeg  # noqa: E402
+import mediapy  # noqa: E402
+import mujoco  # noqa: E402
+import numpy as np  # noqa: E402
+import yaml  # noqa: E402
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+
+from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec  # noqa: E402
+
+mediapy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())
+PW, PH = args.width, args.width * 3 // 4
+CH = 130  # strip chart height
+FONT = ImageFont.load_default(size=15)
+FONT_BIG = ImageFont.load_default(size=22)
+GROUND_RGBA, BLOCK_RGBA = [0.55, 0.57, 0.6, 1], [0.62, 0.47, 0.32, 1]
+GHOST_RGBA = np.array([0.2, 0.85, 0.3, 0.32], dtype=np.float32)
+FEET, HANDS = (3, 4), (7, 8)  # CONTACT_BODIES indices
+LIMB_NAMES = {3: "L foot", 4: "R foot", 7: "L hand", 8: "R hand"}
+
+meta = yaml.safe_load(open(os.path.join(args.dataset, "metadata.yaml")))
+terrains = {t["terrain_id"]: t for t in meta["terrains"]}
+entries = {os.path.splitext(os.path.basename(e["motion_file"]))[0]: e for e in meta["motion_files"]}
+episode = dict(np.load(args.episode)) if args.episode else None
+if episode is not None:
+    tag = os.path.splitext(os.path.basename(args.episode))[0]
+    clip = tag.split("__")[0]
+else:
+    tag = clip = args.clip
+entry = entries[clip]
+ref = np.load(os.path.join(args.dataset, entry["motion_file"]))
+side = os.path.join(args.dataset, entry["motion_file"].replace(".npz", ".contacts.npz"))
+contacts = dict(np.load(side)) if os.path.exists(side) else None
+geoms = yaml.safe_load(open(os.path.join(args.dataset, terrains[entry["terrain_id"]]["terrain_geoms"]))) or []
+is_ladder = clip.startswith("ladder")
+
+
+def build(with_terrain: bool) -> mujoco.MjModel:
+    spec = get_acp_rp1_spec()
+    if with_terrain:
+        spec.worldbody.add_light(pos=[0, 0, 5], dir=[0.3, 0.2, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=True)
+        for i, g in enumerate(geoms):
+            size = list(g["size"]) + [0.0] * (3 - len(g["size"]))
+            spec.worldbody.add_geom(name=f"terrain{i}", type=getattr(mujoco.mjtGeom, f"mjGEOM_{g['type'].upper()}"), pos=g["pos"], quat=g.get("quat", [1, 0, 0, 0]),
+                                    size=size, rgba=GROUND_RGBA if i == 0 else BLOCK_RGBA, contype=0, conaffinity=0)
+    m = spec.compile()
+    m.vis.global_.offwidth, m.vis.global_.offheight = PW, PH
+    m.vis.quality.shadowsize = 2048
+    return m
+
+
+m, mg = build(True), build(False)
+d, dg = mujoco.MjData(m), mujoco.MjData(mg)
+terrain_ids = [m.geom(f"terrain{i}").id for i in range(len(geoms))]
+robot_joints = [m.joint(j).name for j in range(1, m.njnt)]
+ref_cols = [list(ref["joint_names"]).index(n) for n in robot_joints]
+fps = float(ref["framerate"])
+T_ref = len(ref["joint_pos"])
+coll = [g for g in range(m.ngeom) if m.geom_contype[g] and m.geom_bodyid[g] != 0]
+limb_geoms = {k: [g for g in coll if m.body(m.geom_bodyid[g]).name.startswith(("left" if k in (3, 7) else "right")) and
+                  m.body(m.geom_bodyid[g]).name.endswith("ankle_roll_link" if k in FEET else "wrist_link")] for k in (*FEET, *HANDS)}
+body_geoms = [g for g in coll if not any(g in v for v in limb_geoms.values())]
+assert all(limb_geoms.values()), {k: len(v) for k, v in limb_geoms.items()}
+
+
+def set_pose(model_data: mujoco.MjData, model: mujoco.MjModel, p, q, j) -> None:
+    model_data.qpos[:3], model_data.qpos[3:7], model_data.qpos[7:] = p, q, j
+    mujoco.mj_kinematics(model, model_data)
+
+
+def ref_frame(t: float) -> int:
+    return int(min(max(round(t * fps), 0), T_ref - 1))
+
+
+def terrain_dist(gs: list[int]) -> tuple[float, int]:
+    """Signed distance of the geoms ``gs`` of the posed robot (``d``) to the terrain and the terrain geom index it is closest to."""
+    best, which, ft = 1.0, -1, np.zeros(6)
+    for g in gs:
+        for i, tg in enumerate(terrain_ids):
+            dist = mujoco.mj_geomDistance(m, d, g, tg, 0.5, ft)
+            if dist < best:
+                best, which = dist, i
+    return best, which
+
+
+# camera: heading of the clip (pelvis start -> end), side view perpendicular to it
+delta = ref["base_pos_w"][-1, :2] - ref["base_pos_w"][0, :2]
+heading = float(np.degrees(np.arctan2(delta[1], delta[0]))) if np.linalg.norm(delta) > 0.3 else 0.0
+cams = [mujoco.MjvCamera(), mujoco.MjvCamera()]
+cams[0].distance, cams[0].azimuth, cams[0].elevation = 3.2, heading + 90.0, -12.0  # side
+cams[1].distance, cams[1].azimuth, cams[1].elevation = 3.0, heading + (150.0 if is_ladder else 200.0), -35.0  # oblique, from behind
+renderer = mujoco.Renderer(m, PH, PW)
+opt = mujoco.MjvOption()
+pert = mujoco.MjvPerturb()
+
+
+def add_sphere(scene, pos, radius, rgba) -> None:
+    if scene.ngeom < scene.maxgeom:
+        mujoco.mjv_initGeom(scene.geoms[scene.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, [radius, 0, 0], np.asarray(pos, float), np.eye(3).ravel(), np.asarray(rgba, np.float32))
+        scene.ngeom += 1
+
+
+def add_line(scene, a, b, width, rgba) -> None:
+    if scene.ngeom < scene.maxgeom:
+        g = scene.geoms[scene.ngeom]
+        mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_SPHERE, np.zeros(3), np.zeros(3), np.eye(3).ravel(), np.asarray(rgba, np.float32))
+        mujoco.mjv_connector(g, mujoco.mjtGeom.mjGEOM_CAPSULE, width, np.asarray(a, float), np.asarray(b, float))
+        scene.ngeom += 1
+
+
+def add_ghost(scene) -> None:
+    n0 = scene.ngeom
+    mujoco.mjv_addGeoms(mg, dg, opt, pert, mujoco.mjtCatBit.mjCAT_DYNAMIC, scene)
+    for i in range(n0, scene.ngeom):
+        scene.geoms[i].rgba[:] = GHOST_RGBA
+        scene.geoms[i].matid = -1
+
+
+def panels(lookat, extra) -> np.ndarray:
+    imgs = []
+    for cam in cams:
+        cam.lookat[:] = lookat
+        renderer.update_scene(d, cam, opt)
+        extra(renderer.scene)
+        imgs.append(renderer.render())
+    return np.concatenate(imgs, axis=1)
+
+
+def text_box(draw: ImageDraw.ImageDraw, xy, lines, font=FONT) -> None:
+    x, y = xy
+    h = font.size + 4
+    w = max(draw.textlength(s, font=font) for s, _ in lines) + 12
+    draw.rectangle([x, y, x + w, y + h * len(lines) + 6], fill=(0, 0, 0, 150))
+    for k, (s, color) in enumerate(lines):
+        draw.text((x + 6, y + 3 + k * h), s, fill=color, font=font)
+
+
+def chart(series, thresholds, cursor, length, labels) -> Image.Image:
+    """Strip chart of the error series (list of (values, rgb)) over the episode, threshold lines, the current step."""
+    W = 2 * PW
+    img = Image.new("RGB", (W, CH), (24, 24, 28))
+    dr = ImageDraw.Draw(img)
+    x0, x1, y0, y1, vmax = 50, W - 10, 8, CH - 18, 0.8
+    X = lambda i: x0 + (x1 - x0) * i / max(length - 1, 1)  # noqa: E731
+    Y = lambda v: y1 - (y1 - y0) * min(v, vmax) / vmax  # noqa: E731
+    for v in (0.0, 0.25, 0.5, 0.75):
+        dr.line([(x0, Y(v)), (x1, Y(v))], fill=(60, 60, 66))
+        dr.text((6, Y(v) - 8), f"{v:.2f}", fill=(150, 150, 150), font=FONT)
+    for v, rgb in thresholds:
+        dr.line([(x0, Y(v)), (x1, Y(v))], fill=rgb, width=1)
+    for (vals, rgb), lab in zip(series, labels):
+        pts = [(X(i), Y(v)) for i, v in enumerate(vals)]
+        if len(pts) > 1:
+            dr.line(pts, fill=rgb, width=2)
+    dr.line([(X(cursor), y0), (X(cursor), y1)], fill=(255, 255, 255), width=1)
+    x = x0
+    for (_, rgb), lab in zip(series, labels):
+        dr.text((x, CH - 17), lab, fill=rgb, font=FONT)
+        x += dr.textlength(lab, font=FONT) + 24
+    return img
+
+
+def write(frames, out) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
+    mediapy.write_video(out, frames, fps=25, codec="h264", crf=28)
+    print(f"{out}: {len(frames)} frames", flush=True)
+
+
+def render_episode() -> None:
+    e = episode
+    summ = (yaml.safe_load(open(args.summary)) or {}) if args.summary else {}
+    info = summ.get(tag, {})
+    thr = summ.get("_meta", {}).get("thresholds", {})
+    t_foot = thr.get("foot_pos_too_far", {}).get("distance_threshold", 0.5)
+    t_z = thr.get("base_pos_too_far", {}).get("distance_threshold", 0.25)
+    t_xy = thr.get("base_xy_too_far", {}).get("distance_threshold", 0.5)
+    t_pg = thr.get("base_pg_too_far", {}).get("projected_gravity_threshold", 0.8)
+    dt = float(e["control_dt"])
+    L = len(e["base_pos"])
+    joint_names = [str(x) for x in e["joint_names"]]
+    cols = [joint_names.index(n) for n in robot_joints]
+    stride = max(1, int(round(args.speed / (25 * dt))))  # control steps per video frame
+    ended = info.get("ended_by", [])
+    reached = info.get("reached_end", False)
+    limbs = (*FEET, *HANDS) if is_ladder else FEET
+    e_foot_max = e["e_foot"].max(-1)
+    frames = []
+    for s in list(range(0, L, stride)) + ([L - 1] if (L - 1) % stride else []):
+        set_pose(d, m, e["base_pos"][s], e["base_quat"][s], e["joint_pos"][s][cols])
+        rf = ref_frame(float(e["ref_time"][s]))
+        set_pose(dg, mg, ref["base_pos_w"][rf], ref["base_quat_w"][rf], ref["joint_pos"][rf, ref_cols])
+
+        def extra(scene, s=s):
+            add_ghost(scene)
+            for k in limbs:
+                a, b = e["link_pos"][s, k], e["ref_link_pos"][s, k]
+                err = float(np.linalg.norm(a - b))
+                add_sphere(scene, b, 0.035, [0.1, 0.9, 0.2, 0.9 if e["ref_contact"][s, k] > 0.5 else 0.45])
+                add_sphere(scene, a, 0.03, [0.95, 0.15, 0.1, 0.9 if e["contact"][s, k] > 0.5 else 0.45])
+                if k in FEET:
+                    add_line(scene, a, b, 0.006, [1, 0.2 if err > 0.8 * t_foot else 0.8, 0.1, 0.9])
+            add_sphere(scene, e["ref_base_pos"][s], 0.04, [0.1, 0.9, 0.2, 0.6])
+            add_sphere(scene, e["base_pos"][s], 0.035, [0.95, 0.15, 0.1, 0.8])
+
+        lookat = 0.5 * (e["ref_base_pos"][s] + e["base_pos"][s]) - np.array([0, 0, 0.25])
+        img = Image.fromarray(panels(lookat, extra)).convert("RGBA")
+        over = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        dr = ImageDraw.Draw(over)
+        red, white, green = (255, 90, 80), (235, 235, 235), (120, 230, 120)
+        col = lambda v, t: red if v > t else ((255, 200, 80) if v > 0.8 * t else white)  # noqa: E731
+        ef = e["e_foot"][s]
+        lines = [(f"{clip}  [{info.get('mode', '?')} ep{info.get('episode', '?')}]  {args.speed:g}x", white),
+                 (f"t {e['ref_time'][s]:5.2f} s / {info.get('clip_seconds', float('nan')):.2f} s   step {s}", white),
+                 (f"pelvis z err {e['e_z'][s]:.2f} m  (base_pos_too_far > {t_z})", col(e["e_z"][s], t_z)),
+                 (f"pelvis xy err {e['e_xy'][s]:.2f} m  (base_xy_too_far > {t_xy})", col(e["e_xy"][s], t_xy)),
+                 (f"foot err L {ef[0]:.2f}  R {ef[1]:.2f} m  (foot_pos_too_far > {t_foot})", col(ef.max(), t_foot)),
+                 (f"tilt err {e['e_pg'][s]:.2f}  (base_pg_too_far > {t_pg})", col(e["e_pg"][s], t_pg))]
+        if is_ladder:
+            hp = [float(np.linalg.norm(e["link_pos"][s, k] - e["ref_link_pos"][s, k])) for k in HANDS]
+            lines.append((f"hand err L {hp[0]:.2f}  R {hp[1]:.2f} m  (no termination)", white))
+        lines.append(("contacts robot/ref  " + "  ".join(f"{LIMB_NAMES[k]} {int(e['contact'][s, k] > 0.5)}/{int(e['ref_contact'][s, k] > 0.5)}" for k in limbs), white))
+        text_box(dr, (8, 8), lines)
+        dr.text((PW + 8, 8), "green ghost / spheres = reference, red = robot", fill=green, font=FONT)
+        if s == L - 1:
+            msg = "REACHED CLIP END" if reached else f"TERMINATED: {', '.join(ended) or 'step limit'}  @ t={e['ref_time'][s]:.2f}s"
+            dr.rectangle([PW - 330, PH - 52, PW + 330, PH - 12], fill=(0, 120, 0, 200) if reached else (170, 0, 0, 210))
+            dr.text((PW - 320, PH - 46), msg, fill=(255, 255, 255), font=FONT_BIG)
+        img = Image.alpha_composite(img, over).convert("RGB")
+        ch = chart([(e_foot_max, (255, 160, 60)), (e["e_z"], (90, 160, 255)), (e["e_xy"], (200, 120, 255))], [(t_foot, (255, 160, 60)), (t_z, (90, 160, 255))], s, L,
+                   [f"max foot err (thr {t_foot})", f"pelvis z err (thr {t_z})", f"pelvis xy err (thr {t_xy})"])
+        frame = np.concatenate([np.asarray(img), np.asarray(ch)], axis=0)
+        frames.append(frame)
+    frames += [frames[-1]] * int(1.5 * 25)
+    write(frames, args.out)
+
+
+def render_reference() -> None:
+    T = T_ref
+    flags = contacts["contact_flag"] if contacts is not None else np.zeros((T, 9))
+    limbs = (*FEET, *HANDS) if is_ladder else FEET
+    dist = np.zeros((T, 9))
+    where = np.full((T, 9), -1)
+    body_pen = np.zeros(T)
+    for f in range(T):
+        set_pose(d, m, ref["base_pos_w"][f], ref["base_quat_w"][f], ref["joint_pos"][f, ref_cols])
+        for k in limbs:
+            dist[f, k], where[f, k] = terrain_dist(limb_geoms[k])
+        body_pen[f] = min(0.0, terrain_dist(body_geoms)[0])
+    jq = ref["joint_pos"][:, ref_cols]
+    dj = np.abs(np.diff(jq, axis=0)).max(-1) if T > 1 else np.zeros(0)
+    dp = np.linalg.norm(np.diff(ref["base_pos_w"], axis=0), axis=-1) if T > 1 else np.zeros(0)
+    jump_j, jump_p = 0.35 * 50 / fps, 0.08 * 50 / fps  # per frame: 17.5 rad/s, 4 m/s
+    jumps = sorted(set(np.nonzero(dj > jump_j)[0].tolist() + np.nonzero(dp > jump_p)[0].tolist()))
+    checks = {}
+    for k in limbs:
+        on = flags[:, k] > 0.5
+        checks[LIMB_NAMES[k]] = dict(
+            contact_frames=int(on.sum()),
+            float_frames=int((on & (dist[:, k] > 0.03)).sum()),  # flagged contact, > 3 cm above the terrain
+            max_float_cm=round(float(dist[on, k].max() * 100) if on.any() else 0.0, 1),
+            pen_frames=int((dist[:, k] < -0.01).sum()),  # > 1 cm inside the terrain
+            max_pen_cm=round(float(-dist[:, k].min() * 100), 1),
+            contact_on_ground=int((on & (where[:, k] == 0)).sum()),  # flagged contact closest to the ground box (not a block / rung)
+        )
+    data = dict(clip=clip, frames=T, fps=fps, seconds=round((T - 1) / fps, 2), limbs=checks, body_max_pen_cm=round(float(-body_pen.min() * 100), 1),
+                body_pen_frames=int((body_pen < -0.01).sum()), max_joint_step_rad=round(float(dj.max()) if len(dj) else 0.0, 3),
+                max_pelvis_step_m=round(float(dp.max()) if len(dp) else 0.0, 3), jump_frames=jumps[:20], blocks=len(geoms) - 1,
+                block_tops_m=sorted({round(float(g["pos"][2] + (g["size"][2] if g["type"] == "box" else 0.0)), 3) for g in geoms[1:]})[:12])
+    print(yaml.safe_dump({clip: data}, sort_keys=False, width=200), flush=True)
+    if args.summary:
+        allc = yaml.safe_load(open(args.summary)) if os.path.exists(args.summary) else {}
+        allc = allc or {}
+        allc[clip] = data
+        yaml.safe_dump(allc, open(args.summary, "w"), sort_keys=False, width=200)
+    stride = max(1, int(round(args.speed * fps / 25)))
+    frames = []
+    for f in range(0, T, stride):
+        set_pose(d, m, ref["base_pos_w"][f], ref["base_quat_w"][f], ref["joint_pos"][f, ref_cols])
+
+        def extra(scene, f=f):
+            for k in limbs:
+                if contacts is not None and flags[f, k] > 0.5:
+                    add_sphere(scene, contacts["contact_pos_w"][f, k], 0.03, [1, 0.1, 0.1, 0.9])
+                    on = contacts["onset_pos_w"][f, k]
+                    if np.isfinite(on).all():
+                        add_sphere(scene, on, 0.018, [1, 0.9, 0.1, 0.8])
+
+        img = Image.fromarray(panels(ref["base_pos_w"][f] - np.array([0, 0, 0.25]), extra)).convert("RGBA")
+        over = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        dr = ImageDraw.Draw(over)
+        white, red, amber = (235, 235, 235), (255, 90, 80), (255, 200, 80)
+        lines = [(f"REFERENCE {clip}  {args.speed:g}x", white), (f"frame {f}/{T - 1}  t {f / fps:5.2f} s  ({fps:g} fps)", white)]
+        for k in limbs:
+            dd = dist[f, k] * 100
+            on = flags[f, k] > 0.5
+            surf = "ground" if where[f, k] == 0 else ("rung" if is_ladder else "block")
+            c = red if (dd < -1 or (on and dd > 3)) else (amber if on else white)
+            lines.append((f"{LIMB_NAMES[k]}: contact {int(on)}  dist {dd:+5.1f} cm  near {surf}", c))
+        lines.append((f"body penetration {-body_pen[f] * 100:4.1f} cm", red if body_pen[f] < -0.01 else white))
+        if f in jumps or (f - 1) in jumps:
+            lines.append((f"JUMP: joint step {dj[min(f, len(dj) - 1)]:.2f} rad, pelvis {dp[min(f, len(dp) - 1)]:.3f} m", red))
+        text_box(dr, (8, 8), lines)
+        dr.text((PW + 8, 8), "red = sidecar contact point, yellow = next onset", fill=(255, 200, 200), font=FONT)
+        frames.append(np.asarray(Image.alpha_composite(img, over).convert("RGB")))
+    write(frames, args.out)
+
+
+if episode is not None:
+    render_episode()
+else:
+    render_reference()
+renderer.close()
