@@ -30,6 +30,8 @@ parser.add_argument("--out", required=True)
 parser.add_argument("--gpu", type=int, default=0)
 parser.add_argument("--speed", type=float, default=0.5, help="playback speed")
 parser.add_argument("--width", type=int, default=560, help="panel width (4:3)")
+parser.add_argument("--window", default=None, help="episode mode: only the reference times t0,t1 [s] (e.g. the ladder mount)")
+parser.add_argument("--close", action="store_true", help="episode mode: close-up side view on the legs (distance 1.7 m) instead of the oblique view")
 args = parser.parse_args()
 os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
 
@@ -141,6 +143,9 @@ heading = float(np.degrees(np.arctan2(delta[1], delta[0]))) if np.linalg.norm(de
 cams = [mujoco.MjvCamera(), mujoco.MjvCamera()]
 cams[0].distance, cams[0].azimuth, cams[0].elevation = 3.2, heading + 90.0, -12.0  # side
 cams[1].distance, cams[1].azimuth, cams[1].elevation = 3.0, heading + (150.0 if is_ladder else 200.0), -35.0  # oblique, from behind
+if args.close:  # left: close side view at leg height; right: the usual side view
+    cams[1].distance, cams[1].azimuth, cams[1].elevation = 3.2, heading + 90.0, -12.0
+    cams[0].distance, cams[0].azimuth, cams[0].elevation = 1.7, heading + 90.0, -4.0
 renderer = mujoco.Renderer(m, PH, PW)
 opt = mujoco.MjvOption()
 pert = mujoco.MjvPerturb()
@@ -168,10 +173,10 @@ def add_ghost(scene) -> None:
         scene.geoms[i].matid = -1
 
 
-def panels(lookat, extra) -> np.ndarray:
+def panels(lookat, extra, lookat_close=None) -> np.ndarray:
     imgs = []
-    for cam in cams:
-        cam.lookat[:] = lookat
+    for k, cam in enumerate(cams):
+        cam.lookat[:] = lookat_close if (k == 0 and lookat_close is not None) else lookat
         renderer.update_scene(d, cam, opt)
         extra(renderer.scene)
         imgs.append(renderer.render())
@@ -237,7 +242,15 @@ def render_episode() -> None:
     limbs = (*FEET, *HANDS) if is_ladder else FEET
     e_foot_max = e["e_foot"].max(-1)
     frames = []
-    for s in list(range(0, L, stride)) + ([L - 1] if (L - 1) % stride else []):
+    steps = list(range(0, L, stride)) + ([L - 1] if (L - 1) % stride else [])
+    has_force = "contact_force" in e
+    lead = None
+    if args.window:
+        w0, w1 = (float(x) for x in args.window.split(","))
+        steps = [s for s in steps if w0 - 1e-6 <= e["ref_time"][s] <= w1 + 1e-6] or steps[-1:]
+        win = (e["ref_time"] >= w0) & (e["ref_time"] <= w1)
+        lead = int(np.argmax(e["ref_link_pos"][win][:, list(FEET), 2].max(0))) if win.any() else 0  # the foot the reference lifts most in the window
+    for s in steps:
         set_pose(d, m, e["base_pos"][s], e["base_quat"][s], e["joint_pos"][s][cols])
         rf = ref_frame(float(e["ref_time"][s]))
         set_pose(dg, mg, ref["base_pos_w"][rf], ref["base_quat_w"][rf], ref["joint_pos"][rf, ref_cols])
@@ -255,7 +268,8 @@ def render_episode() -> None:
             add_sphere(scene, e["base_pos"][s], 0.035, [0.95, 0.15, 0.1, 0.8])
 
         lookat = 0.5 * (e["ref_base_pos"][s] + e["base_pos"][s]) - np.array([0, 0, 0.25])
-        img = Image.fromarray(panels(lookat, extra)).convert("RGBA")
+        lookat_close = 0.5 * (e["base_pos"][s] + e["link_pos"][s, FEET[lead if lead is not None else 0]]) if args.close else None
+        img = Image.fromarray(panels(lookat, extra, lookat_close)).convert("RGBA")
         over = Image.new("RGBA", img.size, (0, 0, 0, 0))
         dr = ImageDraw.Draw(over)
         red, white, green = (255, 90, 80), (235, 235, 235), (120, 230, 120)
@@ -270,6 +284,10 @@ def render_episode() -> None:
         if is_ladder:
             hp = [float(np.linalg.norm(e["link_pos"][s, k] - e["ref_link_pos"][s, k])) for k in HANDS]
             lines.append((f"hand err L {hp[0]:.2f}  R {hp[1]:.2f} m  (no termination)", white))
+        if has_force:
+            fz = np.linalg.norm(e["contact_force"][s], axis=-1)
+            lines.append((f"terrain force [N] knee L {fz[0]:.0f} R {fz[1]:.0f}  foot L {fz[3]:.0f} R {fz[4]:.0f}" + (f"  hand L {fz[7]:.0f} R {fz[8]:.0f}" if is_ladder else ""),
+                          (255, 200, 80) if max(fz[0], fz[1]) > 20 else white))
         lines.append(("contacts robot/ref  " + "  ".join(f"{LIMB_NAMES[k]} {int(e['contact'][s, k] > 0.5)}/{int(e['ref_contact'][s, k] > 0.5)}" for k in limbs), white))
         first = info.get("first_exceeded_s") or {}
         if summ.get("_meta", {}).get("free"):
@@ -279,13 +297,22 @@ def render_episode() -> None:
                 lines.append((f"{n} exceeded at t={ts:.2f}s", red))
         text_box(dr, (8, 8), lines)
         dr.text((PW + 8, 8), "green ghost / spheres = reference, red = robot", fill=green, font=FONT)
+        if args.close:
+            dr.text((8, PH - 24), "close-up side view", fill=green, font=FONT)
         if s == L - 1:
             msg = f"REACHED CLIP END, final xy err {e['e_xy'][s]:.2f} m" if reached else f"TERMINATED: {', '.join(ended) or 'step limit'}  @ t={e['ref_time'][s]:.2f}s"
             dr.rectangle([PW - 330, PH - 52, PW + 330, PH - 12], fill=(0, 120, 0, 200) if reached else (170, 0, 0, 210))
             dr.text((PW - 320, PH - 46), msg, fill=(255, 255, 255), font=FONT_BIG)
         img = Image.alpha_composite(img, over).convert("RGB")
-        ch = chart([(e_foot_max, (255, 160, 60)), (e["e_z"], (90, 160, 255)), (e["e_xy"], (200, 120, 255))], [(t_foot, (255, 160, 60)), (t_z, (90, 160, 255))], s, L,
-                   [f"max foot err (thr {t_foot})", f"pelvis z err (thr {t_z})", f"pelvis xy err (thr {t_xy})"])
+        if args.window:  # the mount window: the lead ankle height of robot and reference, the pelvis errors
+            i0 = steps[0]
+            sl = slice(i0, steps[-1] + 1)
+            ch = chart([(e["link_pos"][sl, FEET[lead], 2], (90, 160, 255)), (e["ref_link_pos"][sl, FEET[lead], 2], (120, 230, 120)), (e["e_z"][sl], (255, 160, 60)),
+                        (e["e_xy"][sl], (200, 120, 255))], [(t_z, (255, 160, 60))], s - i0, steps[-1] - i0 + 1,
+                       ["lead ankle z robot [m]", "lead ankle z ref", f"pelvis z err (thr {t_z})", "pelvis xy err"])
+        else:
+            ch = chart([(e_foot_max, (255, 160, 60)), (e["e_z"], (90, 160, 255)), (e["e_xy"], (200, 120, 255))], [(t_foot, (255, 160, 60)), (t_z, (90, 160, 255))], s, L,
+                       [f"max foot err (thr {t_foot})", f"pelvis z err (thr {t_z})", f"pelvis xy err (thr {t_xy})"])
         frame = np.concatenate([np.asarray(img), np.asarray(ch)], axis=0)
         frames.append(frame)
     frames += [frames[-1]] * int(1.5 * 25)
