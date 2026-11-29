@@ -76,6 +76,7 @@ def main() -> None:
     agent.update(compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
     runner.load(args.checkpoint)
+    runner.resume_path = None  # the policy only: the sidecar (world model, critic, bins) is not needed and its DR-range xi encoding does not match a --mode paper env (no DR)
     runner.setup_training()
     policy = runner.get_inference_policy(device=device)
     torch.set_grad_enabled(False)
