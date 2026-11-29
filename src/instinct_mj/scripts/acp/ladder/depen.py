@@ -159,12 +159,16 @@ def main():
         for i, g in enumerate(geoms[1:]):
             spec.worldbody.add_geom(name=f"lad{i}", type=TYPES[g["type"]], pos=g["pos"], quat=g["quat"],
                                     size=list(g["size"]) + [0] * (3 - len(g["size"])), contype=0, conaffinity=0)
+        g0 = geoms[0]  # the floor slab: every link is kept out of it as well (pushed up)
+        spec.worldbody.add_geom(name="floor", type=TYPES[g0["type"]], pos=g0["pos"], quat=g0["quat"],
+                                size=list(g0["size"]) + [0] * (3 - len(g0["size"])), contype=0, conaffinity=0)
         m = spec.compile()
         d = mujoco.MjData(m)
         nv = m.nv
         lo_j, hi_j = m.jnt_range[1:, 0], m.jnt_range[1:, 1]
         pelvis = m.body(1).id
         lad = [m.geom(f"lad{i}").id for i in range(len(geoms) - 1)]
+        floor_id = m.geom("floor").id
         rob = [g for g in range(m.ngeom) if m.geom_contype[g] and m.geom_bodyid[g] != 0]
         bids = [m.body(b).id for b, _ in LIMBS]
         mo = np.load(args.data / e["motion_file"])
@@ -405,7 +409,7 @@ def main():
             out = []
             for g in rob:
                 b = m.geom_bodyid[g]
-                for l in lad:
+                for l in lad + [floor_id]:
                     if (b, l) in exempt and l not in block_ids and args.held_overlap >= 1.0:  # (held_overlap >= 1: exempt as v5)
                         continue
                     dist = mujoco.mj_geomDistance(m, d, g, l, margin, ft)
@@ -414,7 +418,9 @@ def main():
                         # push direction, fixed per ladder geom kind (a closest-point normal flips once a knee has passed
                         # through a rung and then pushes it further out): rungs -> the ladder-plane normal towards the
                         # climber; rails -> laterally towards the ladder centre line
-                        if l in rung_ids and b in bids:
+                        if l == floor_id:
+                            n = np.array([0.0, 0.0, 1.0])
+                        elif l in rung_ids and b in bids:
                             # a hand / foot: radially out of the rung, towards its link origin (a standing foot goes up, a hand on
                             # top of the rung up / back); along the ladder normal it could not leave a rung it rests on
                             ax_ = d.geom_xmat[l].reshape(3, 3)[:, 2]
@@ -496,7 +502,7 @@ def main():
                     continue
                 mujoco.mj_jac(m, d, jp, jr, pa, b)
                 Js.append((n @ jp)[None]); rs.append(np.array([need]))
-                ws.append(np.array([args.w_foot_pen if ((foot_ or held_) and l not in block_ids) else 300.0]))
+                ws.append(np.array([300.0 if (held_ and b in bids[2:]) else args.w_foot_pen if ((foot_ or held_) and l not in block_ids) else 300.0]))
             return np.vstack(Js), np.concatenate(rs), np.concatenate(ws)
 
         def solve(q, t, qref, exempt, w_post=0.3, w_root=None):
