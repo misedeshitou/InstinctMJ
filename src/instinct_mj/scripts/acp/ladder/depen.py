@@ -137,6 +137,8 @@ def main():
     ap.add_argument("--acc-weight", default="2000,500,300", help="pass 8: acceleration penalty of pelvis position, rotation, joints")
     ap.add_argument("--hand-overlap", type=int, default=5, help="climb phase: the hand letting go keeps its grip this many frames after the "
                     "other hand grasps (its reach is re-timed into the frames left); 0: off")
+    ap.add_argument("--reach-vmax", type=float, default=3.0, help="a hand's free path between two holds faster than this [m/s] is "
+                    "replaced by a min-jerk reach")
     ap.add_argument("--foot-pitch-max", type=float, default=40.0, help="a foot standing on a rung pitches at most this much [deg] (no tiptoe)")
     ap.add_argument("--w-foot-pen", type=float, default=100.0, help="weight of the foot-vs-rung clearance rows (0: feet exempt)")
     ap.add_argument("--w-hip-yaw", type=float, default=5.0, help="posture weight of the hip yaw joints (others: 0.3)")
@@ -303,6 +305,27 @@ def main():
         # hand-off overlap in the climb phase (last foot floor hold .. 0.5 s before the first foot on the platform): where a hand grasps a
         # rung and the other hand lets go less than --hand-overlap frames later, the other hand keeps its grip until then; its free path
         # to its next hold (the clip's own limb path) is re-timed into the remaining frames
+        # hand reaches faster than --reach-vmax in the clip (a seam jump): min-jerk from pin to pin, bowed 4 cm towards the climber
+        n_reach = 0
+        for k in (2, 3):
+            t_ = 0
+            while t_ < T:
+                if hold[t_, k]:
+                    t_ += 1
+                    continue
+                s0 = t_
+                while t_ < T and not hold[t_, k]:
+                    t_ += 1
+                s1 = t_
+                if s0 == 0 or s1 >= T or s1 - s0 < 2:
+                    continue
+                seg = np.concatenate([pin[s0 - 1:s0, k], P0[s0:s1, k], pin[s1:s1 + 1, k]])
+                if np.linalg.norm(np.diff(seg, axis=0), axis=1).max() * fps <= args.reach_vmax:
+                    continue
+                u_ = (np.arange(s0, s1) - (s0 - 1)) / (s1 - (s0 - 1))
+                sm = min_jerk_(u_)[:, None]
+                X[s0:s1, k] = pin[s0 - 1, k] + sm * (pin[s1, k] - pin[s0 - 1, k]) + np.sin(np.pi * u_)[:, None] * 0.04 * n_in
+                n_reach += 1
         n_hov = 0
         if args.hand_overlap > 0:
             flr = hold[:, :2] & (np.nan_to_num(pin[:, :2, 2], nan=9.0) < 0.06)
@@ -351,10 +374,14 @@ def main():
                         f0 = np.floor(src).astype(int)
                         f1 = np.minimum(f0 + 1, T - 1)
                         w_ = (src - f0)[:, None]
-                        X[ts_, kk] = (1 - w_) * P0[f0, kk] + w_ * P0[f1, kk]
+                        Xs = X.copy()  # the current free path (a replaced fast reach included)
+                        X[ts_, kk] = (1 - w_) * Xs[f0, kk] + w_ * Xs[f1, kk]
 
                     sA, sB = n_ - (e_ + need), (i_ - need) - re_
-                    if max(sA, sB) < 6:
+                    while max(sA, sB) < 6 and need > 2 and max(sA, sB) < 4:  # short reaches on both sides: a partial overlap
+                        need -= 1
+                        sA, sB = n_ - (e_ + need), (i_ - need) - re_
+                    if max(sA, sB) < 4:
                         continue
                     if sA >= sB:
                         pin[e_:e_ + need, o] = pin[e_ - 1, o]
@@ -708,7 +735,7 @@ def main():
               f"{int((lim_before > 0.01).sum())} -> {int((lim_after > 0.01).sum())} frames (max {np.degrees(lim_after.max()):.1f} deg) | clearance "
               f"short by > 1 cm {int((short_before > 0.01).sum())} -> {int((short_after > 0.01).sum())} frames | hand / foot in its rung > "
               f"{args.held_overlap * 100:.1f} cm {int((hov_before > 0.003).sum())} -> {int((hov_after > 0.003).sum())} frames (deepest "
-              f"{(hov_after.max() + args.held_overlap) * 100:.1f} cm) | hand-off overlaps added {n_hov}", flush=True)
+              f"{(hov_after.max() + args.held_overlap) * 100:.1f} cm) | hand-off overlaps added {n_hov}, fast reaches replaced {n_reach}", flush=True)
     with open(args.out / "metadata.yaml", "w") as fh:
         yaml.safe_dump(out_meta, fh, sort_keys=False)
 

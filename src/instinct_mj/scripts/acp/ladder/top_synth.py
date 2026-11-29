@@ -391,7 +391,9 @@ def main():
     ap.add_argument("--hand-cover", default="stepover", choices=("stepover", "platform", "off"), help=">= 1 hand held from the splice "
                     "until the step-over starts (v7: the swing of the first foot that lands on the platform; the step-over itself keeps the "
                     "reference hand timing, as v5) / until both feet stand on the platform + --hand-settle (v6) / not at all (v5)")
-    ap.add_argument("--rail-off", type=float, default=0.06, help="rail grip: offset from the rail axis inwards and towards the climber [m] (v6: 0.045)")
+    ap.add_argument("--cover-past", type=float, default=0.3, help="--hand-cover stepover: the coverage runs this long past the start of "
+                    "the step-over swing [s] (the solved hand starts to move a few frames before its hold ends)")
+    ap.add_argument("--rail-off", type=float, default=0.05, help="rail grip: offset from the rail axis inwards and towards the climber [m] (v6: 0.045)")
     ap.add_argument("--foot-lift", type=float, default=0.006, help="foot ball this far above the rung top [m] (as rp1_ladder_pin)")
     ap.add_argument("--grasp-settle", type=int, default=4, help="a hand hold covers only from this many frames after its start")
     ap.add_argument("--hand-settle", type=float, default=0.5, help="a hand holds until this long after both feet stand on the platform [s]")
@@ -711,6 +713,7 @@ def main():
         if args.hand_cover == "stepover":
             k1 = int(np.argmin(plat_start))
             t_hend = max([h[1] for h in pins_k[k1] if h[1] <= plat_start[k1] and h[3] != PLAT], default=plat_start[k1])
+            t_hend = min(n_top, t_hend + round(args.cover_past * 50))
         elif args.hand_cover == "off":
             t_hend = 0
         hand_fix = 0

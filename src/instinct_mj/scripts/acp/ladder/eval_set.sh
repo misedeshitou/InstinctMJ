@@ -1,7 +1,7 @@
 #!/bin/bash
 # Evaluate the ladder_v2 clip set of every group in a version (v5 = the ladder_v2 work dirs, v6 = the fix): ladder_qa, check_pen,
 # mount_feasibility (+ feas_report with the legal-start rule), per-group summaries in $WORK/qa_v6/<tag>_*.
-# usage: bash eval_set.sh <tag> <version suffix>     e.g.  bash eval_set.sh v6 v6   /   bash eval_set.sh v5 v5
+# usage: [Q=<qa dir>] [QA_ONLY=1] bash eval_set.sh <tag> <version suffix>     e.g.  bash eval_set.sh v6 v6   /   bash eval_set.sh v5 v5
 set -e
 TAG=$1; VER=$2
 WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
@@ -17,12 +17,13 @@ for G in lean20 lean25 lean30 lean35 lean40 lean25_s08 lean35_s08; do
   D=$WORK/ladder_${G}_$VER
   ( python $S/ladder_qa.py $D $C --frames --json $Q/${TAG}_$G.json --frames-dir $Q/frames_$TAG/$G > $Q/${TAG}_$G.log 2>&1 ) &
   ( python $S/check_pen.py $D $C > $Q/${TAG}_pen_$G.log 2>&1 ) &
-  ( python $S/mount_feasibility.py $D $C --out $Q/feas_$TAG/$G --pad 2.2 > $Q/feas_$TAG/$G.log 2>&1 || true ) &
+  [ -n "$QA_ONLY" ] || ( python $S/mount_feasibility.py $D $C --out $Q/feas_$TAG/$G --pad 2.2 > $Q/feas_$TAG/$G.log 2>&1 || true ) &
   A="$A $G=$Q/${TAG}_$G.json,$Q/${TAG}_pen_$G.log"
   F="$F $G=$D:$Q/feas_$TAG/$G"
 done
 wait
 python $S/qa_summary.py "$TAG (ladder_v2 clip set)" $A > $Q/summary_$TAG.md
+[ -n "$QA_ONLY" ] && { cat $Q/summary_$TAG.md; exit 0; }
 for x in $F; do
   G=${x%%=*}
   ( python $S/feas_report.py "$TAG $G" $x --json $Q/feas_${TAG}_$G.json > $Q/feas_${TAG}_$G.md 2>&1 ) &

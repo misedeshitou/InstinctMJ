@@ -116,6 +116,7 @@ def main():
     ap.add_argument("--min-k", type=int, default=2, help="rungs climbed per repeated cycle (at least)")
     ap.add_argument("--rungs", type=int, default=6, help="rungs to add; cycles = rungs / (rungs per cycle), at least 1")
     ap.add_argument("--blend", type=float, default=0.4)
+    ap.add_argument("--max-rot", type=float, default=16.0, help="largest root rotation mismatch of the repeated cycle [deg] (v6: 15)")
     args = ap.parse_args()
     meta = yaml.safe_load(open(args.data / "metadata.yaml"))
     (args.out / "motions").mkdir(parents=True, exist_ok=True)
@@ -182,8 +183,8 @@ def main():
         else:
             cands.sort(key=lambda c: (c[0], c[1]))
             bad, _, c0, c1, k, D, dp, dr, dj, nheld = cands[0]
-            if dp > args.max_mismatch or dr > 15.0:
-                print(f"{stem}: best cycle {c0}-{c1} mismatches by {dp * 100:.1f} cm / {dr:.1f} deg (> {args.max_mismatch * 100:.0f} cm / 15 deg), skipped")
+            if dp > args.max_mismatch or dr > args.max_rot:
+                print(f"{stem}: best cycle {c0}-{c1} mismatches by {dp * 100:.1f} cm / {dr:.1f} deg (> {args.max_mismatch * 100:.0f} cm / {args.max_rot:.0f} deg), skipped")
                 continue
         if True:
             n = c1 - c0

@@ -8,7 +8,7 @@ Phases (geometric, from the motion and its terrain geoms):
                for >= 10 frames with speed < 0.3 m/s (no platform: clip end);
   walk         frames before the climb start minus 0.5 s (both feet near the floor), the reference for the hip / foot statistics.
 "Hand on the ladder" at a frame: the hand grip point (wrist frame [0.10, 0, 0], the point the pipeline pins) is <= r + 6 cm + 3 cm
-from a rung axis (6 cm is the pinned grip offset), or the wrist capsule is <= 2 cm from a rung / rail; and the grip point moves
+from a rung axis (6 cm is the pinned grip offset), or the wrist capsule is <= 3 cm from a rung / rail (label_contacts d_on); and the grip point moves
 < 0.4 m/s (a hand sweeping past a rung is not holding it). The ACP contact label (contacts.npz, hand flag) is reported next to it.
 A "both hands off" run is a run of climb frames with neither hand on the ladder; hands resting on the platform are listed apart.
 Hip yaw: |left/right_hip_yaw_joint|. Foot angle: angle between the horizontal projection of the foot forward axis (ankle-roll x) and
@@ -148,7 +148,8 @@ for e in meta["motion_files"]:
     hand_ax = np.array([[rung_axis_dist(handP[t, k]) for k in range(2)] for t in range(T)])
     hspd = np.linalg.norm(np.gradient(handP, 1 / fps, axis=0), axis=2)
     fspd = np.linalg.norm(np.gradient(footP, 1 / fps, axis=0), axis=2)
-    on_lad = ((hand_ax <= 0.06 + 0.03) | (hand_wd <= 0.02)) & (hspd < 0.4)
+    # wrist capsule within 3 cm of a rung / rail = the d_on of label_contacts (the hand contact label), or the grip point near a rung axis
+    on_lad = ((hand_ax <= 0.06 + 0.03) | (hand_wd <= 0.03)) & (hspd < 0.4)
     on_plat_h = (hand_pd <= 0.02) & (hspd < 0.4)
     foot_rung = np.array([[rung_top_dist(footP[t, k]) <= 0.10 and footP[t, k, 2] > 0.06 for k in range(2)] for t in range(T)])
 
@@ -195,6 +196,10 @@ for e in meta["motion_files"]:
     climb_h = np.zeros(T, bool); climb_h[tc0:tc1] = True
     off_h = climb_h & ~on_lad.any(1)
     off_h_runs = runs(off_h)
+    # a hand on the platform top (grabbing the landing edge before the step-over) is support too: "neither" = no hand on the ladder
+    # nor on the platform
+    off_hn = climb_h & ~on_lad.any(1) & ~on_plat_h.any(1)
+    off_hn_runs = runs(off_hn)
     off = climb & ~on_lad.any(1)
     off_runs = [(i, j) for i, j in runs(off)]
     off_np = climb & ~on_lad.any(1) & ~on_plat_h.any(1)
@@ -219,6 +224,7 @@ for e in meta["motion_files"]:
     r = dict(clip=stem, T=T, tm=tm, t0=t0, t1=t1, climb_frames=int(climb.sum()), mount_nohand=mount_nohand,
              tc0=tc0, tc1=tc1, climbh_frames=int(climb_h.sum()), offh_frames=int(off_h.sum()),
              offh_max=max((j - i for i, j in off_h_runs), default=0) / fps, offh_runs=off_h_runs,
+             offhn_frames=int(off_hn.sum()), offhn_max=max((j - i for i, j in off_hn_runs), default=0) / fps, offhn_runs=off_hn_runs,
              first_rung_top=float(min(c_[2] + r_ for c_, ax_, r_ in rungs)) if rungs else float("nan"),
              off_frames=int(off.sum()), off_max=max((j - i for i, j in off_runs), default=0) / fps, off_runs=off_runs,
              off_noplat_frames=int(off_np.sum()), off_noplat_max=max((j - i for i, j in off_np_runs), default=0) / fps,
@@ -246,7 +252,7 @@ for e in meta["motion_files"]:
         np.savez(args.frames_dir / f"{stem}.npz", on_lad=on_lad, on_plat_h=on_plat_h, hip_yaw=yaw, foot_ang=ang, foot_rung=foot_rung,
                  foot_plat=foot_plat, climb=climb, tm=tm, t0=t0, t1=t1, tp=tp)
     print(f"{stem.replace('ladder_climbing_up_start_', ''):40s} mount {tm} ({mount_nohand}f no hand yet) climb [{t0}-{t1}) {r['climb_frames']:4d}f | hands off ladder "
-          f"{r['off_frames']:3d}f max {r['off_max']:.2f}s, climb proper [{tc0}-{tc1}) {r['offh_frames']}f max {r['offh_max']:.2f}s (excl. platform {r['off_noplat_frames']}f {r['off_noplat_max']:.2f}s; label "
+          f"{r['off_frames']:3d}f max {r['off_max']:.2f}s, climb proper [{tc0}-{tc1}) {r['offh_frames']}f max {r['offh_max']:.2f}s (no hand on ladder nor platform {r['offhn_frames']}f {r['offhn_max']:.2f}s) (excl. platform {r['off_noplat_frames']}f {r['off_noplat_max']:.2f}s; label "
           f"{r['lab_off_frames']}f) | hip yaw walk p95 {r['yaw_walk_p95']:.0f} climb p50/p95/max {r['yaw_climb_p50']:.0f}/{r['yaw_climb_p95']:.0f}/"
           f"{r['yaw_climb_max']:.0f} deg, >{args.yaw_thr:.0f}: {r['yaw_over']}f | foot-rung walk p5 {r['ang_walk_p5']:.0f}, on rung p5/min "
           f"{r['ang_stance_p5']:.0f}/{r['ang_stance_min']:.0f}, <{args.foot_thr:.0f}: {r['ang_turned']}f | rung phase [{t0}-{tp}): yaw p95/max "
@@ -261,7 +267,7 @@ for e in meta["motion_files"]:
                   f"lab {lab[t].astype(int) if lab is not None else None} hz {handP[t, :, 2].round(2)} fz {footP[t, :, 2].round(2)} "
                   f"frung {foot_rung[t].astype(int)} fplat {foot_plat[t].astype(int)} yaw {yaw[t].round(0)} ang {ang[t].round(0)}")
     if args.frames:
-        print("    off runs:", off_runs, "| climb proper:", off_h_runs)
+        print("    off runs:", off_runs, "| climb proper:", off_h_runs, "| neither ladder nor platform:", off_hn_runs)
         print("    spikes:", r["spike_list"][:20])
         yr = runs(((yaw > args.yaw_thr).any(1)) & climb)
         print("    yaw runs:", [(i, j, round(float(yaw[i:j].max()), 0)) for i, j in yr])
