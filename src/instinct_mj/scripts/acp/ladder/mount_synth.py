@@ -1,6 +1,7 @@
 """Re-synthesise the mount (floor -> ladder) of the pinned ladder clips in the human order:
 stand -> ONE foot steps onto the first rung (hands free) -> both hands reach and grab while the body tilts -> the other foot leaves the
-floor (from here on the pinned source climb is kept unchanged).
+floor (from here on the pinned source climb is kept unchanged). The other foot starts to lift only ``--lift-after`` s after the second
+hand holds (v5 lifted it up to 0.45 s before the second grab: no hand on the ladder with one foot already in the air).
 
     python mount_synth.py --data <rp1_ladder_pin dir> --out <dir> [clip stems ...]
 
@@ -57,6 +58,7 @@ def main():
     ap.add_argument("--settle", type=float, default=0.15)
     ap.add_argument("--fade", type=float, default=0.3)
     ap.add_argument("--lift", type=float, default=0.6, help="seconds the second foot takes to lift off when the source foot hangs")
+    ap.add_argument("--lift-after", type=float, default=0.04, help="the second foot lifts this long after the second hand holds [s]")
     ap.add_argument("--iters", type=int, default=30)
     ap.add_argument("--swing-knee", type=float, default=60.0, help="extra knee flexion at mid step of the lead leg [deg]")
     ap.add_argument("--swing-hip", type=float, default=40.0, help="extra hip flexion at mid step of the lead leg [deg]")
@@ -149,6 +151,8 @@ def main():
         nh, nst, nse = round(args.reach * fps), round(args.stagger * fps), round(args.settle * fps)
         nb = nst + nh + nse
         N = ns + na + nb  # synthesised frames; frame N-1 plays the role of the source frame ta
+        nl = round((args.lift if hang else args.fade) * fps) if ta > t_floor else 0
+        N = max(N, ns + na + nst + nh + round(args.lift_after * fps) + nl)  # both hands hold before the second foot lifts
         hand_order = sorted((2, 3), key=lambda k: first[k])
         h_start = {hand_order[0]: ns + na, hand_order[1]: ns + na + nst}
         out_dir = q[ta, :3] - E[kL]; out_dir[2] = 0.0; out_dir /= max(np.linalg.norm(out_dir), 1e-6)  # from the ladder towards the body
@@ -172,7 +176,6 @@ def main():
                 else:
                     X[t, k], hold[t, k] = E[k], True
         if ta > t_floor:  # the second foot lifts at the end (min-jerk, unpinned) onto the source foot of ta
-            nl = round((args.lift if hang else args.fade) * fps)
             hold[N - nl:, kS] = False
             for i, t in enumerate(range(N - nl, N)):
                 X[t, kS] = G + min_jerk((i + 1) / nl) * (P[ta, kS] - G)

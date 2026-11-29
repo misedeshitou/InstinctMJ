@@ -13,6 +13,9 @@ higher (one gait period: a foot climbs k = 2 rungs). Per clip:
 3. Seams: the copy starts at the pose of c0 while the previous part ends at c1; their mismatch (root - D, root rotation, joints) is
    faded in over ``--blend`` s before each seam (min-jerk, root rotation by slerp of the delta) so the motion stays continuous; the
    pins stay exact because the blend only moves frames where the limbs are re-solved later (depen re-pins every hold).
+3c. A limb held across a seam (held on the same rung just before and just after it) keeps the pin it had before the seam for the rest
+   of that hold (the copy's pin of the same rung can sit a few cm along it: v5 jumped the hand / foot 3 cm in one frame there); its free
+   path after the hold fades the offset out over 10 frames; those frames are re-pinned.
 4. Ladder: rungs are added above the old top rung with the fitted spacing (cycles * k more); rails are lengthened to the new top
    (fix_rails.py rebuilds them; run it after).
 Writes motions/<clip>.npz + .targets.npz, terrains (geoms.yaml + stl), metadata.yaml. Report: cycle frames, rungs per cycle, mismatch.
@@ -200,6 +203,28 @@ def main():
             newQ = np.concatenate(parts_q, 0)
             newpin = np.concatenate(parts_p, 0)
             newtrack = np.concatenate(parts_t, 0)
+            # 3c. holds across a seam keep their pin
+            cont = set()
+            for i in range(1, cycles + 1):
+                sidx = c1 + (i - 1) * n
+                for kk in range(4):
+                    a_p, b_p = newpin[sidx - 1, kk].copy(), newpin[sidx, kk].copy()
+                    if np.isnan(a_p[0]) or np.isnan(b_p[0]):
+                        continue
+                    dd = np.linalg.norm(b_p - a_p)
+                    if dd < 1e-6 or dd > 0.10:
+                        continue
+                    t = sidx
+                    while t < len(newpin) and not np.isnan(newpin[t, kk, 0]) and np.linalg.norm(newpin[t, kk] - b_p) < 1e-6:
+                        newpin[t, kk] = a_p
+                        newtrack[t, kk] = a_p
+                        cont.add(t)
+                        t += 1
+                    for u in range(t, min(t + 10, len(newpin))):
+                        if not np.isnan(newpin[u, kk, 0]):
+                            break
+                        newtrack[u, kk] += (1 - (u - t + 1) / 11) * (a_p - b_p)
+                        cont.add(u)
             # 3. seams at c1 + (i-1) n, i = 1..cycles: the frame after the seam is the c0 pose (+ i D), the frame before it the
             # c1 - 1 pose (+ (i-1) D). Fade the mismatch at the seam into the frames before it.
             nb = min(round(args.blend * fps), n - 1)
@@ -226,6 +251,8 @@ def main():
                 sidx = c1 + (i - 1) * n
                 for t in range(max(0, sidx - nb), sidx):
                     newQ[t] = repin(newQ[t].copy(), newpin[t], newtrack[t])
+            for t in sorted(cont):
+                newQ[t] = repin(newQ[t].copy(), newpin[t], newtrack[t])
             # 4. more rungs (and taller rails; fix_rails rebuilds them from the rungs and the old rail height)
             sp = np.median(np.diff(RP, axis=0), axis=0)
             add = cycles * k
