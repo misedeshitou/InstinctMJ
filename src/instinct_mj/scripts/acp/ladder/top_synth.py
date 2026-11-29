@@ -10,12 +10,19 @@ _R_103, R_102 -> down_start_over_R_102):
    platform (feet at z_P), a rail extension (hands above the platform, off the rungs) or the floor.
 2. Splice: a reference frame t_r before the reference leaves the rungs and a frame t_c of the climb where every limb is in the same state
    (free, or held on a rung, all held limbs k rungs higher in the climb); the best pose match, then the latest t_c.
+   Climb holds (frames <= t_c) on a rung at or above the platform: those rungs are removed with the platform (6.), and v5 left the hands
+   gripping thin air there for up to 3 s. Such a hand hold moves onto the rail extension at the same height (inner side, as a reference
+   rail hold), the reach into / out of it is shifted with it, and the splice window (5.) reaches back over those frames so they are
+   re-solved with the new grips. (``--no-phantom-splice`` instead rejects such splices; that forces early, badly matching reference frames.)
 3. Mapping: reference positions in its ladder frame (lateral, along the ladder, normal) are stretched along the ladder to the climb's rung
    spacing up to the platform, and placed on the climb's ladder frame at rung (r + k). On the ladder (a = 1) that is a rigid map onto the leaned
    ladder; while the robot steps onto the platform the map turns back upright about E (a: 1 -> 0, min-jerk), so it ends up standing on a
    level platform.
 4. Pins: rung holds on the climb's rungs (feet on top, hands on the inner side), platform holds on the platform top (on its side of the edge),
    rail holds on the rail extension (inner side); limbs between holds follow the mapped reference path shifted onto the pins; whole-body IK.
+   Hand coverage: from the splice until both feet stand on the platform (+ ``--hand-settle`` s) at least one hand holds a rung or a rail
+   every frame: where the reference has both hands free, one hand's hold is kept longer (its next hold then starts later, keeping the
+   reach time) or a hand's next hold starts earlier, whichever is feasible and closer to the reference.
 5. Splice into the climb (cut at t_c; the pose mismatch is faded into the 0.4 s before the seam and those frames re-pinned).
 6. Terrain: rungs only below the platform, the rails extended above it, a platform block (top at E, front face just behind the ladder line).
 Writes motions/<clip>.npz + .targets.npz, terrains, metadata.yaml.
@@ -379,6 +386,12 @@ def main():
     ap.add_argument("--reach", type=float, default=0.58, help="max shoulder-to-rail-grip distance during a rail hold [m]")
     ap.add_argument("--limb-speed", type=float, default=2.5, help="max hand / foot target speed of a reach [m/s]")
     ap.add_argument("--own-weight", type=float, default=3.0, help="cost per second of our own climb left out after the splice")
+    ap.add_argument("--grip-inner", type=float, default=-0.25, help="rung grip direction, horizontal towards the climber (as rp1_ladder_pin)")
+    ap.add_argument("--grip-up", type=float, default=1.0, help="rung grip direction, upward component")
+    ap.add_argument("--foot-lift", type=float, default=0.006, help="foot ball this far above the rung top [m] (as rp1_ladder_pin)")
+    ap.add_argument("--grasp-settle", type=int, default=4, help="a hand hold covers only from this many frames after its start")
+    ap.add_argument("--hand-settle", type=float, default=0.5, help="a hand holds until this long after both feet stand on the platform [s]")
+    ap.add_argument("--no-phantom-splice", action="store_true", help="reject splices with a climb hold above the platform (default: move it to the rail)")
     ap.add_argument("--acc-weight", default="2000,500,300", help="trajectory IK: acceleration penalty of pelvis position, pelvis rotation, joints")
     ap.add_argument("--traj-iters", type=int, default=12)
     ap.add_argument("--limit-w", type=float, default=50.0, help="weight of the soft joint-limit rows (0: off)")
@@ -499,6 +512,22 @@ def main():
 
             return map_pos, E_w, O_o, O_r, vEs, local
 
+        # highest rung held so far in the climb (any limb), per frame: a splice at tc must not leave a hold on a rung that the
+        # platform removes (rung centre at or above its top - 4 cm)
+        zh = np.full(T, -9.0)
+        for t in range(T):
+            for kk_ in range(4):
+                if st_o[t, kk_] >= 0:
+                    zh[t] = max(zh[t], RP[st_o[t, kk_], 2])
+        zh = np.maximum.accumulate(zh)
+        ok_c = [c_ for c_ in cands if zh[c_[1]] < mapper(c_[0], c_[2], c_[3])[1][2] - 0.04]
+        n_phantom = len(cands) - len(ok_c)
+        if not args.no_phantom_splice:
+            n_phantom = 0
+        elif ok_c:
+            cands = ok_c
+        else:
+            print(f"{stem}: WARNING every splice leaves a climb hold above the platform", flush=True)
         best = None
         for tr, tc, k, r0 in cands:
             O_r_ = rf["rung_pos"](r0)
@@ -581,6 +610,43 @@ def main():
         edge_w = np.zeros((n_top, 4), bool)  # a free limb crossing the platform edge: tracked as firmly as a hold
         pins_k = [[] for _ in range(4)]
         rail_hand_al = []
+        # climb hand holds on rungs the platform removes -> the rail extension at the same height (see 2.)
+        n_rt, t_rt = 0, tc
+        for kk_ in (2, 3):
+            runs_ = []
+            t_ = 0
+            while t_ <= tc:
+                if np.isnan(pin[t_, kk_, 0]):
+                    t_ += 1
+                    continue
+                i_ = t_
+                while t_ < T and not np.isnan(pin[t_, kk_, 0]) and np.linalg.norm(pin[t_, kk_] - pin[i_, kk_]) < 0.02:
+                    t_ += 1
+                runs_.append((i_, t_, pin[i_, kk_].copy()))
+            nan0 = np.isnan(pin[:, kk_, 0]).copy()
+            for i_, j_, p_ in runs_:
+                if RP[rung_of(p_), 2] < zE - 0.04:
+                    continue
+                rp_, inward = rail_point(p_)
+                g_ = rp_ + 0.045 * inward - 0.045 * Mo[:, 2]
+                off = g_ - p_
+                pin[i_:j_, kk_] = g_
+                track[i_:j_, kk_] = g_
+                a_ = i_ - 1
+                while a_ >= 0 and nan0[a_]:
+                    a_ -= 1
+                ts_ = np.arange(a_ + 1, i_)
+                if len(ts_):
+                    track[ts_, kk_] += min_jerk((ts_ - a_) / (i_ - a_))[:, None] * off
+                b_ = j_
+                while b_ < T and nan0[b_]:
+                    b_ += 1
+                ts_ = np.arange(j_, min(b_, T))
+                if len(ts_):
+                    track[ts_, kk_] += (1 - min_jerk((ts_ - j_ + 1) / (b_ - j_ + 1)))[:, None] * off
+                rail_hand_al.append(float((rp_ - E_w) @ Mo[:, 1]))
+                n_rt += 1
+                t_rt = min(t_rt, a_ + 1)
         for kk_, (kind, _, _) in enumerate(LIMBS):
             for i0, j0, c in rf["holds"][kk_]:
                 if j0 <= tr:
@@ -593,13 +659,13 @@ def main():
                 elif c >= 0:
                     rc, ax = nearest_rung(p)
                     if kind == "foot":
-                        tgt = rc + ((p - rc) @ ax) * ax + np.array([0, 0, R_RUNG])
+                        tgt = rc + ((p - rc) @ ax) * ax + np.array([0, 0, R_RUNG + args.foot_lift])
                     else:
                         inner = Qm[mid, :3] - rc
                         inner -= (inner @ ax) * ax
                         inner[2] = 0.0
                         inner /= max(np.linalg.norm(inner), 1e-6)
-                        side = inner + np.array([0, 0, 0.6])
+                        side = args.grip_inner * inner + np.array([0, 0, args.grip_up])
                         side -= (side @ ax) * ax
                         side /= np.linalg.norm(side)
                         tgt = rc + ((p - rc) @ ax) * ax + (R_RUNG + HAND_OFF) * side
@@ -632,6 +698,97 @@ def main():
                 X[i:j, kk_] = tgt
                 hold[i:j, kk_] = True
                 pins_k[kk_].append((i, j, tgt, PLAT if (c == PLAT and kind == "foot") else c))
+        # hand coverage (4.): >= 1 hand held from the splice until both feet stand on the platform (+ --hand-settle)
+        def need_fr(pa, pb):
+            return int(np.ceil(50 * max(0.25, 1.875 * float(np.linalg.norm(np.asarray(pb) - np.asarray(pa))) / args.limb_speed)))
+
+        plat_start = [min([h[0] for h in pins_k[k_] if h[3] == PLAT], default=n_top) for k_ in (0, 1)]
+        t_hend = min(n_top, max(plat_start) + round(args.hand_settle * 50))
+        hand_fix = 0
+        for _ in range(80):
+            for kk_ in (2, 3):
+                pins_k[kk_] = sorted([list(h) for h in pins_k[kk_]], key=lambda h: h[0])
+            # reach time between consecutive holds of a hand (the speed limit below would take it from the earlier hold): two holds on
+            # the same spot are one; else the earlier hold ends sooner only over frames the other hand holds (or after t_hend), the
+            # rest by letting the hand wait (the later hold starts later; dropped if < 3 frames remain)
+            changed = False
+            for kk_ in (2, 3):
+                hs = pins_k[kk_]
+                hm_o = np.zeros(n_top, bool)
+                for h in pins_k[5 - kk_]:
+                    hm_o[h[0]:h[1]] = True
+                hm_o[t_hend:] = True
+                n_ = 0
+                while n_ + 1 < len(hs):
+                    a, b = hs[n_], hs[n_ + 1]
+                    if np.linalg.norm(np.asarray(a[2]) - np.asarray(b[2])) < 0.03 and b[0] - a[1] < 25:
+                        a[1] = max(a[1], b[1])
+                        del hs[n_ + 1]
+                        changed = True
+                        continue
+                    deficit = need_fr(a[2], b[2]) - (b[0] - a[1])
+                    if deficit <= 0:
+                        n_ += 1
+                        continue
+                    ca = 0
+                    while ca < deficit and a[1] - ca - 1 >= a[0] + 3 and hm_o[a[1] - ca - 1]:
+                        ca += 1
+                    a[1] -= ca
+                    b[0] += deficit - ca
+                    changed = True
+                    if b[1] - b[0] < 3:
+                        del hs[n_ + 1]
+                    else:
+                        n_ += 1
+            hm = np.zeros(n_top, bool)
+            for kk_ in (2, 3):
+                for h in pins_k[kk_]:
+                    hm[min(h[0] + (args.grasp_settle if h[0] > 0 else 0), h[1]):h[1]] = True
+            gaps = runs(~hm[:t_hend])
+            if not gaps:
+                if changed:
+                    continue
+                break
+            g0, g1 = gaps[0]
+            opts = []
+            for kk_ in (2, 3):
+                hs = pins_k[kk_]
+                prev = [h for h in hs if h[1] <= g0]
+                nxt = [h for h in hs if h[0] >= g1]
+                virt = [0, 0, track[tc, kk_].copy(), None]  # where the limb is at the splice
+                if prev:
+                    h, nh = prev[-1], (nxt[0] if nxt else None)
+                    end = min(n_top, g1 + 3)
+                    ok = nh is None or nh[0] - end >= need_fr(h[2], nh[2]) or nh[1] - (end + need_fr(h[2], nh[2])) >= 3
+                    opts.append((not ok, g1 - h[1], "end", kk_, h, end))
+                if nxt:
+                    h, ph = nxt[0], (prev[-1] if prev else virt)
+                    start = max(0, g0 - 3 - args.grasp_settle)
+                    ok = start - ph[1] >= need_fr(ph[2], h[2])
+                    opts.append((not ok, h[0] - g0, "start", kk_, h, start))
+            if not opts:
+                break
+            bad, _, side_, kk_, h, f_ = min(opts, key=lambda o: (o[0], o[1]))
+            if side_ == "end":
+                h[1] = f_
+                hs = pins_k[kk_]
+                i_ = hs.index(h)
+                if i_ + 1 < len(hs):
+                    nh = hs[i_ + 1]
+                    nh[0] = max(nh[0], f_ + need_fr(h[2], nh[2]))
+                    if nh[1] - nh[0] < 3:
+                        del hs[i_ + 1]
+            else:
+                h[0] = f_
+            hand_fix += 1
+        if os.environ.get("TOPDBG"):
+            print("   t_hend", t_hend, "plat_start", plat_start, "hand pins", [[(h[0], h[1], h[3]) for h in pins_k[kk_]] for kk_ in (2, 3)])
+        for kk_ in (2, 3):
+            pins_k[kk_] = [tuple(h) for h in sorted(pins_k[kk_], key=lambda h: h[0])]
+            hold[:, kk_] = False
+            for i, j, tgt, c in pins_k[kk_]:
+                X[i:j, kk_] = tgt
+                hold[i:j, kk_] = True
         # between / around holds: the mapped path shifted onto the pins (offset blend)
         segs_k = [[] for _ in range(4)]  # per limb: the hold list incl. the virtual start / end holds, (i, j, target, class)
         for kk_ in range(4):
@@ -801,7 +958,7 @@ def main():
         # acceleration penalty spreads the pose mismatch at the seam and any targets that do not fit together over time (no jumps).
         newpin = np.concatenate([pin[:tc], np.where(hold[..., None], X, np.nan)], 0)
         newtrack = np.concatenate([track[:tc], X], 0)
-        nb = max(0, min(round(args.blend * 50), tc - t_climb - 3))
+        nb = max(0, min(max(round(args.blend * 50), tc - t_rt + 10), tc - t_climb - 3))  # back over re-gripped climb frames
         w0 = tc - nb
         edge_ = (kin_b.block_id, zE, dirh_o)
         trefs, Q0 = [], []
@@ -820,6 +977,7 @@ def main():
         newQ = np.concatenate([Q[:w0], Qw], 0)
         Qt = Qw[nb:]
         if os.environ.get("TOPDBG"):
+            print("   final hand gaps", runs(~hold[:t_hend, 2:].any(1)))
             np.savez(args.out / f"debug_{stem}.npz", Qm=Qm, Qt=Qt, X=X, Pm=Pm, hold=hold, Wl=Wl, flat_w=flat_w, edge_w=edge_w, tc=tc, tr=tr,
                      alpha=alpha[tr:], Q0=Q0[nb:])
         # terrain
@@ -852,7 +1010,8 @@ def main():
         perr = np.linalg.norm(Po - X, axis=2)[hold]
         print(f"{stem[25:]:15s} ref {rname[27:]:18s} splice climb {tc}/{T} <-> ref {tr} (step-over at {t_m}, +{k} rungs, f {f:.3f}) mismatch root "
               f"{dp * 100:.1f} cm {dr:.1f} deg joints {dj:.0f} deg | platform z {zE:.2f}, {int(keep.sum())} rungs, rails +{ext:.2f} m | top {n_top / 50:.1f} s, "
-              f"pin err p95 {np.quantile(perr, .95) * 100:.1f} max {perr.max() * 100:.1f} cm | {T} -> {len(newQ)} frames", flush=True)
+              f"pin err p95 {np.quantile(perr, .95) * 100:.1f} max {perr.max() * 100:.1f} cm | {T} -> {len(newQ)} frames | climb holds moved to the rails {n_rt} "
+              f"(window {nb} frames), splices dropped {n_phantom}, hand coverage fixes {hand_fix}, frames w/o hand {int((~hold[:t_hend, 2:].any(1)).sum())} / {t_hend}", flush=True)
     with open(args.out / "metadata.yaml", "w") as fh:
         yaml.safe_dump(out_meta, fh, sort_keys=False)
 
