@@ -423,6 +423,7 @@ class ACPRunner:
             rm.compute = lambda *args, **kwargs: zero_reward
         self.read_contact = self.needs_contact or self.wm_contact_loss or c["contact_detect"] != "sdf"
         self.no_contact = torch.zeros(self.N, NUM_CONTACT, device=device)
+        self._family_episodes = torch.zeros(2, len(self.family_names), device=device)  # (ended, terminated) episodes per clip family since the last log
         self.hist_age =self.unwrapped.episode_length_buf.clone() if c["real_ref_inject_eps"] > 0 else None  # steps since the last reset OR injection
         self.writer = SummaryWriter(log_dir=self.log_dir) if self.log_dir is not None else None
         self._build_fns()
@@ -809,6 +810,9 @@ class ACPRunner:
             if len(done_ids) > 0:
                 stats["ep_len"].append((ep_step[done] + 1).float().mean())
                 stats["term"].append(terminated[done].float().sum())
+                fam = self.clip_family[clip[done_ids]]
+                self._family_episodes[0].index_add_(0, fam, torch.ones_like(fam, dtype=torch.float))
+                self._family_episodes[1].index_add_(0, fam, terminated[done_ids].float())
                 stats["done"].append(done.float().sum())
         # Keep sequential updates to preserve existing max-count boundary behavior.
         for obs_real, wm_in_real in pending_norm:
@@ -863,6 +867,8 @@ class ACPRunner:
         # post-injection frame (the other envs keep their timelines) and the finite-difference state of ``contact_acc`` restarts. The commands
         # (contact targets, goal) are functions of the reference time and the current pose, so there is nothing to resample.
         self.unwrapped.reward_manager.get_term_cfg("contact_acc").func.reset(ids)
+        if getattr(self.unwrapped, "grasp", None) is not None:  # a teleported hand holds nothing
+            self.unwrapped.grasp.release(ids)
         self.unwrapped.observation_manager.reset(ids)
         self.unwrapped.observation_manager.compute(update_history=True, env_ids=ids)  # fills the cache ``env.get_observations()`` returns
 
@@ -1458,6 +1464,14 @@ class ACPRunner:
                 for k, v in terms_h.items():
                     row[f"imagination/{'joint_limit/' + k if k.startswith('jl_') else 'termination/' + k if k.startswith('term_') else 'reward_term/' + k}"] = mean(v)
                 row["sim/joint_limit/jl_soft"] = mean(stats_h["jl_soft"])
+                fam_ep = self._family_episodes.tolist()  # failure share of the episodes that ended, per clip family (e.g. the ladder clips)
+                for i, name in enumerate(self.family_names):
+                    if fam_ep[0][i] > 0:
+                        row[f"sim/terminated_fraction/{name}"] = fam_ep[1][i] / fam_ep[0][i]
+                self._family_episodes.zero_()
+                grasp = getattr(self.unwrapped, "grasp", None)
+                if grasp is not None:  # hand grasp of the ladder clips (tasks/acp/grasp.py), means since the last log
+                    row.update({f"grasp/{k[len('grasp_'):]}": float(v) for k, v in grasp.pop_step_stats().items()})
                 planner_msg = ""
                 if self.planner_trainer is not None:
                     row.update({f"planner/{k}": mean(v) for k, v in planner_h.items()})
@@ -1480,6 +1494,11 @@ class ACPRunner:
                       f"ep_len {row['sim/episode_length']:.1f} term {term_frac:.2f} "
                       f"eta {row['stage2/eta_obs']:.2f}/{row['stage2/eta_rew']:.2f} {pen_msg}{planner_msg}| {ips:.2f} it/s mem {row['perf/max_mem_gb']:.1f}G res {row['perf/reserved_gb']:.1f}G"
                       + (f" | skipped {self.num_skipped_iterations}" if self.num_skipped_iterations else ""), flush=True)  # fmt: skip
+                lad = [v for k, v in row.items() if k.startswith("sim/terminated_fraction/") and "ladder" in k]
+                if "grasp/held_of_eligible" in row or lad:  # the ladder clips: failure share of their ended episodes (mean over the ladder families) and the grasp
+                    print(f"  ladder it {self.it}" + (f" term {sum(lad) / len(lad):.3f}" if lad else "") + (
+                        f" | grasp eligible {row['grasp/eligible_frac']:.3f} held_of_eligible {row['grasp/held_of_eligible']:.3f} force {row['grasp/force_mean_N']:.0f} N "
+                        f"at_cap {row['grasp/at_cap_frac']:.3f} slips/held {row['grasp/slips_per_held']:.4f}" if "grasp/held_of_eligible" in row else ""), flush=True)
                 if self.term_head is not None:
                     print(f"  term_head it {self.it} bce {row['term/bce_train']:.6f} positive {row['term/positive_share_in_batch']:.6f} "
                           f"term_learned_mean {row.get('imagination/termination/term_learned_mean', float('nan')):.6f} "
