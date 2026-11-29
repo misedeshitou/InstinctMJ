@@ -1,0 +1,134 @@
+<mujoco model="dh116s_right">
+  <compiler angle="radian" meshdir="."/>
+
+  <asset>
+    <mesh name="R_base_link" file="meshes/dh116s_right/base_link.STL"/>
+    <mesh name="R_finger11_link" file="meshes/dh116s_right/finger11_link.STL"/>
+    <mesh name="R_finger21_link" file="meshes/dh116s_right/finger21_link.STL"/>
+    <mesh name="R_finger31_link" file="meshes/dh116s_right/finger31_link.STL"/>
+    <mesh name="R_finger41_link" file="meshes/dh116s_right/finger41_link.STL"/>
+    <mesh name="R_finger51_link" file="meshes/dh116s_right/finger51_link.STL"/>
+    <mesh name="R_finger12_link" file="meshes/dh116s_right/finger12_link.STL"/>
+    <mesh name="R_finger22_link" file="meshes/dh116s_right/finger22_link.STL"/>
+    <mesh name="R_finger32_link" file="meshes/dh116s_right/finger32_link.STL"/>
+    <mesh name="R_finger42_link" file="meshes/dh116s_right/finger42_link.STL"/>
+    <mesh name="R_finger52_link" file="meshes/dh116s_right/finger52_link.STL"/>
+    <mesh name="R_finger13_link" file="meshes/dh116s_right/finger13_link.STL"/>
+    <mesh name="R_finger23_link" file="meshes/dh116s_right/finger23_link.STL"/>
+    <mesh name="R_finger33_link" file="meshes/dh116s_right/finger33_link.STL"/>
+    <mesh name="R_finger43_link" file="meshes/dh116s_right/finger43_link.STL"/>
+    <mesh name="R_finger53_link" file="meshes/dh116s_right/finger53_link.STL"/>
+    <mesh name="R_finger14_link" file="meshes/dh116s_right/finger14_link.STL"/>
+  </asset>
+
+  <worldbody>
+    <body name="R_base_link">
+      <inertial pos="0.00044529 0.0074122 0.047285" quat="0.707191 -0.0188217 0.0107417 0.706691" mass="0.10795" diaginertia="6.72121e-05 4.63831e-05 2.99668e-05"/>
+      <joint name="R_hand_freejoint" type="free"/>
+      <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_base_link"/>
+      <geom name="R_palm_collision" size="0.0322517 0.0104635 0.0415213" pos="-0.000181166 0.00914263 0.0415207" type="box" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+      <body name="R_finger11_link" pos="0.019011 -0.007805 0.03432" quat="0.707105 1.07615e-05 -1.07614e-05 0.707108">
+        <inertial pos="-0.0014872 -0.0084274 0.00095867" quat="0.644783 0.0234125 -0.0710235 0.760699" mass="0.0027298" diaginertia="3.63076e-07 3.28381e-07 1.03823e-07"/>
+        <joint name="R_finger11" pos="0 0 0" axis="0 0 -1" ref="1.2" range="0 1.75" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger11_link"/>
+        <body name="R_finger12_link" pos="-0.0024172 -0.015 0.0067143" quat="0.818359 0.559689 -0.107739 0.0736846">
+          <inertial pos="0.021017 0.028207 -0.020207" quat="0.578362 0.801109 -0.144519 -0.053251" mass="0.15691" diaginertia="0.000329715 0.000237749 0.000113736"/>
+          <joint name="R_finger12" pos="0 0 0" axis="-1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger12_link"/>
+          <geom name="R_finger12_collision" size="0.00994615 0.0121902" pos="-1.25729e-08 -0.00228132 0.0221364" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="R_finger13_link" pos="0 0 0.040273">
+            <inertial pos="2.0803e-05 -0.0010263 0.0087716" quat="0.704674 -0.00163566 0.010422 0.709453" mass="0.0051235" diaginertia="3.08126e-07 2.40959e-07 1.61315e-07"/>
+            <joint name="R_finger13" pos="0 0 0" axis="-1 0 0" range="0 1.13" armature="0.001" damping="0.02"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger13_link"/>
+            <geom name="R_finger13_collision" size="0.00922317 0.00308678" pos="5.51809e-07 0.000132292 0.0123099" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+            <body name="R_finger14_link">
+              <inertial pos="-3.9568e-06 0.0042569 0.012288" quat="0.701194 0.0530862 -0.0185217 0.71075" mass="0.0024048" diaginertia="9.99831e-08 6.51537e-08 5.49652e-08"/>
+              <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger14_link"/>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="R_finger21_link" pos="0.026269 0.0052799 0.083877" quat="0.995115 -0.0046901 0.0596022 -0.0785558">
+        <inertial pos="-3.1071e-06 -0.00017638 0.014617" quat="0.704281 0.060136 -0.0604783 0.70478" mass="0.0039377" diaginertia="3.46618e-07 3.1595e-07 1.51061e-07"/>
+        <joint name="R_finger21" pos="0 0 0" axis="1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger21_link"/>
+        <geom name="R_finger21_collision" size="0.00758712 0.00849868" pos="-4.39119e-07 0.000365372 0.0160858" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="R_finger22_link" pos="0 -0.0036408 0.027789">
+          <inertial pos="-3.4858e-05 0.00071691 0.010973" quat="0.710624 0.0648778 -0.068512 0.697217" mass="0.0035951" diaginertia="3.79898e-07 3.71482e-07 5.71839e-08"/>
+          <joint name="R_finger22" pos="0 0 0" axis="1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger22_link"/>
+          <geom name="R_finger22_collision" size="0.00594689 0.010272" pos="-1.37498e-05 -0.00243205 0.0162189" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="R_finger23_link">
+            <inertial pos="-7.8448e-05 -0.004936 0.018863" quat="0.697192 0.126045 -0.125754 0.694422" mass="0.0019493" diaginertia="1.01548e-07 9.24779e-08 2.34165e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger23_link"/>
+          </body>
+        </body>
+      </body>
+      <body name="R_finger31_link" pos="0.008744 0.006507 0.088166" quat="0.997924 0.0534647 0.0246705 -0.026092">
+        <inertial pos="-2.463e-06 0.0016883 0.016609" quat="0.706333 0.0132281 -0.0133904 0.707629" mass="0.0046564" diaginertia="4.96672e-07 4.6403e-07 1.77959e-07"/>
+        <joint name="R_finger31" pos="0 0 0" axis="1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger31_link"/>
+        <geom name="R_finger31_collision" size="0.00710837 0.0113565" pos="-3.91854e-07 0.00152015 0.0184649" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="R_finger32_link" pos="0 -0.00026526 0.03253">
+          <inertial pos="-4.2116e-07 0.0013472 0.012495" quat="0.703928 0.0411458 -0.0438433 0.707722" mass="0.0039648" diaginertia="5.24177e-07 5.13605e-07 6.38586e-08"/>
+          <joint name="R_finger32" pos="0 0 0" axis="1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger32_link"/>
+          <geom name="R_finger32_collision" size="0.00598161 0.0126451" pos="1.61622e-05 -0.00183648 0.0186267" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="R_finger33_link">
+            <inertial pos="2.3154e-06 -0.0037373 0.021499" quat="0.701718 0.0917846 -0.0916066 0.700554" mass="0.0022727" diaginertia="1.57125e-07 1.4796e-07 2.70047e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger33_link"/>
+          </body>
+        </body>
+      </body>
+      <body name="R_finger41_link" pos="-0.0088463 0.0073041 0.087413" quat="0.998654 0.0417141 -0.0163168 0.0261579">
+        <inertial pos="-2.0192e-06 0.0018776 0.014821" quat="0.706416 0.0173914 -0.0175828 0.707365" mass="0.0041427" diaginertia="3.93858e-07 3.6211e-07 1.57392e-07"/>
+        <joint name="R_finger41" pos="0 0 0" axis="1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger41_link"/>
+        <geom name="R_finger41_collision" size="0.00711417 0.0098254" pos="1.21305e-07 0.00159639 0.0169396" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="R_finger42_link" pos="0 0 0.029529" quat="0.999111 -0.042162 0 0">
+          <inertial pos="-2.8427e-05 0.0015404 0.011153" quat="0.7143 0.033878 -0.037811 0.697996" mass="0.0038285" diaginertia="4.08134e-07 3.99481e-07 6.14128e-08"/>
+          <joint name="R_finger42" pos="0 0 0" axis="1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger42_link"/>
+          <geom name="R_finger42_collision" size="0.00594696 0.0109246" pos="-8.48738e-06 -0.001334 0.0168716" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="R_finger43_link">
+            <inertial pos="-8.2684e-05 -0.0033924 0.020019" quat="0.702895 0.0959158 -0.0957821 0.698258" mass="0.0019493" diaginertia="1.01548e-07 9.24776e-08 2.3417e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger43_link"/>
+          </body>
+        </body>
+      </body>
+      <body name="R_finger51_link" pos="-0.026313 0.0056254 0.083042" quat="0.994616 0.0426202 -0.0552344 0.0766242">
+        <inertial pos="-2.2824e-06 0.0018149 0.013139" quat="0.706881 0.0187481 -0.0193365 0.70682" mass="0.0034504" diaginertia="2.695e-07 2.3794e-07 1.34799e-07"/>
+        <joint name="R_finger51" pos="0 0 0" axis="1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger51_link"/>
+        <geom name="R_finger51_collision" size="0.00710715 0.00757988" pos="-4.65661e-10 0.00158937 0.014687" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="R_finger52_link" pos="0 0 0.025024">
+          <inertial pos="-3.1534e-05 0.001792 0.0083594" quat="0.713926 0.0118678 -0.0155285 0.699949" mass="0.0034587" diaginertia="2.57215e-07 2.53194e-07 6.11777e-08"/>
+          <joint name="R_finger52" pos="0 0 0" axis="1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger52_link"/>
+          <geom name="R_finger52_collision" size="0.00604285 0.00803516" pos="-3.17211e-05 -0.000600116 0.014078" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="R_finger53_link">
+            <inertial pos="-0.0001026 -0.0027756 0.017057" quat="0.697651 0.0983649 -0.0926008 0.703585" mass="0.0014968" diaginertia="4.95468e-08 4.3986e-08 1.72293e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="R_finger53_link"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint name="R_finger13_coupling" joint1="R_finger13" joint2="R_finger12" polycoef="-0.015082 0.929 0 0 0" solref="0.01"/>
+    <joint name="R_finger22_coupling" joint1="R_finger22" joint2="R_finger21" polycoef="0.038265 0.8847 0 0 0" solref="0.01"/>
+    <joint name="R_finger32_coupling" joint1="R_finger32" joint2="R_finger31" polycoef="0.035946 0.8485 0 0 0" solref="0.01"/>
+    <joint name="R_finger42_coupling" joint1="R_finger42" joint2="R_finger41" polycoef="0.04317 0.8321 0 0 0" solref="0.01"/>
+    <joint name="R_finger52_coupling" joint1="R_finger52" joint2="R_finger51" polycoef="0.035218 0.7349 0 0 0" solref="0.01"/>
+    <joint name="R_finger11_coupling" joint1="R_finger11" polycoef="1.2 0 0 0 0" solref="0.01"/>
+  </equality>
+
+  <actuator>
+    <general name="right_grip_finger31" joint="R_finger31" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="right_grip_finger21" joint="R_finger21" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="right_grip_finger41" joint="R_finger41" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="right_grip_finger51" joint="R_finger51" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="right_grip_finger12" joint="R_finger12" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+  </actuator>
+</mujoco>

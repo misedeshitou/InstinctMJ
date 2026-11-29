@@ -1,0 +1,134 @@
+<mujoco model="dh116s_left">
+  <compiler angle="radian" meshdir="."/>
+
+  <asset>
+    <mesh name="L_base_link" file="meshes/dh116s_left/base_link.STL"/>
+    <mesh name="L_finger11_link" file="meshes/dh116s_left/finger11_link.STL"/>
+    <mesh name="L_finger21_link" file="meshes/dh116s_left/finger21_link.STL"/>
+    <mesh name="L_finger31_link" file="meshes/dh116s_left/finger31_link.STL"/>
+    <mesh name="L_finger41_link" file="meshes/dh116s_left/finger41_link.STL"/>
+    <mesh name="L_finger51_link" file="meshes/dh116s_left/finger51_link.STL"/>
+    <mesh name="L_finger12_link" file="meshes/dh116s_left/finger12_link.STL"/>
+    <mesh name="L_finger22_link" file="meshes/dh116s_left/finger22_link.STL"/>
+    <mesh name="L_finger32_link" file="meshes/dh116s_left/finger32_link.STL"/>
+    <mesh name="L_finger42_link" file="meshes/dh116s_left/finger42_link.STL"/>
+    <mesh name="L_finger52_link" file="meshes/dh116s_left/finger52_link.STL"/>
+    <mesh name="L_finger13_link" file="meshes/dh116s_left/finger13_link.STL"/>
+    <mesh name="L_finger23_link" file="meshes/dh116s_left/finger23_link.STL"/>
+    <mesh name="L_finger33_link" file="meshes/dh116s_left/finger33_link.STL"/>
+    <mesh name="L_finger43_link" file="meshes/dh116s_left/finger43_link.STL"/>
+    <mesh name="L_finger53_link" file="meshes/dh116s_left/finger53_link.STL"/>
+    <mesh name="L_finger14_link" file="meshes/dh116s_left/finger14_link.STL"/>
+  </asset>
+
+  <worldbody>
+    <body name="L_base_link">
+      <inertial pos="0.00074258 -0.0074101 0.047286" quat="0.706615 0.0105655 -0.0189597 0.707265" mass="0.10796" diaginertia="6.72149e-05 4.63853e-05 2.99668e-05"/>
+      <joint name="L_hand_freejoint" type="free"/>
+      <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_base_link"/>
+      <geom name="L_palm_collision" size="0.032205 0.010465 0.04149" pos="0.000115594 -0.00913764 0.04149" type="box" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+      <body name="L_finger11_link" pos="0.019352 0.0078052 0.03432" quat="1 0 2.8309e-05 0">
+        <inertial pos="0.0084275 0.0014873 0.00095853" quat="0.993826 -0.0336681 0.0667801 -0.0819579" mass="0.0027298" diaginertia="3.63076e-07 3.28381e-07 1.03823e-07"/>
+        <joint name="L_finger11" pos="0 0 0" axis="0 0 1" ref="1.2" range="0 1.75" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger11_link"/>
+        <body name="L_finger12_link" pos="0.015 0.0024172 0.0067143" quat="0.634058 0.312999 0.466442 0.531445">
+          <inertial pos="-0.021058 0.028795 -0.019946" quat="0.576479 0.80318 0.137878 0.0596865" mass="0.15692" diaginertia="0.000325727 0.000237026 0.000109397"/>
+          <joint name="L_finger12" pos="0 0 0" axis="-1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger12_link"/>
+          <geom name="L_finger12_collision" size="0.00994615 0.0121902" pos="-1.25729e-08 -0.00228132 0.0221364" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="L_finger13_link" pos="0 0 0.040273">
+            <inertial pos="2.0798e-05 -0.0010263 0.0087715" quat="0.704673 -0.0016383 0.0104203 0.709453" mass="0.0051235" diaginertia="3.08126e-07 2.40959e-07 1.61315e-07"/>
+            <joint name="L_finger13" pos="0 0 0" axis="-1 0 0" range="0 1.13" armature="0.001" damping="0.02"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger13_link"/>
+            <geom name="L_finger13_collision" size="0.00922317 0.00308678" pos="5.51809e-07 0.000132292 0.0123099" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+            <body name="L_finger14_link">
+              <inertial pos="-3.8304e-06 0.0042573 0.012288" quat="0.701182 0.0529325 -0.0186499 0.71077" mass="0.0024051" diaginertia="9.99788e-08 6.51653e-08 5.49588e-08"/>
+              <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger14_link"/>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="L_finger21_link" pos="0.026322 -0.0053264 0.083909" quat="0.995622 0.00392657 0.0492797 0.0793302">
+        <inertial pos="3.7099e-06 -0.00011919 0.014618" quat="0.704738 -0.0530215 0.0533401 0.70547" mass="0.003938" diaginertia="3.46609e-07 3.1596e-07 1.51061e-07"/>
+        <joint name="L_finger21" pos="0 0 0" axis="-1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger21_link"/>
+        <geom name="L_finger21_collision" size="0.00758712 0.00853304" pos="4.39119e-07 -0.000699066 0.0161202" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="L_finger22_link" pos="0 0.0030778 0.027857" quat="0.998487 -0.0549922 0 0">
+          <inertial pos="3.4856e-05 -0.0023817 0.010735" quat="0.71349 -0.0103468 0.0149968 0.700428" mass="0.0035951" diaginertia="3.79906e-07 3.71482e-07 5.71849e-08"/>
+          <joint name="L_finger22" pos="0 0 0" axis="-1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger22_link"/>
+          <geom name="L_finger22_collision" size="0.00594689 0.0106455" pos="1.375e-05 0.000406155 0.0165924" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="L_finger23_link">
+            <inertial pos="7.8368e-05 0.0020018 0.019395" quat="0.704781 -0.0723623 0.0722902 0.702012" mass="0.0019493" diaginertia="1.01549e-07 9.24789e-08 2.34164e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger23_link"/>
+          </body>
+        </body>
+      </body>
+      <body name="L_finger31_link" pos="0.0085306 -0.006534 0.088185" quat="0.999625 0.00017828 0.00671105 0.0265569">
+        <inertial pos="2.5591e-06 8.5087e-05 0.016695" quat="0.70464 -0.0507548 0.0509778 0.705909" mass="0.0046564" diaginertia="4.96673e-07 4.6404e-07 1.77957e-07"/>
+        <joint name="L_finger31" pos="0 0 0" axis="-1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger31_link"/>
+        <geom name="L_finger31_collision" size="0.00759752 0.0107622" pos="3.91854e-07 -0.000394298 0.0183597" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="L_finger32_link" pos="0 0.0037175 0.032318">
+          <inertial pos="5.3761e-07 -1.2538e-05 0.012568" quat="0.700754 -0.078512 0.0814167 0.70438" mass="0.0039652" diaginertia="5.24263e-07 5.13685e-07 6.38591e-08"/>
+          <joint name="L_finger32" pos="0 0 0" axis="-1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger32_link"/>
+          <geom name="L_finger32_collision" size="0.00598161 0.0122327" pos="-1.61622e-05 0.00348283 0.0182143" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="L_finger33_link">
+            <inertial pos="-2.1786e-06 0.0059988 0.02098" quat="0.695847 -0.128957 0.128713 0.694694" mass="0.0022728" diaginertia="1.57136e-07 1.4797e-07 2.7006e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger33_link"/>
+          </body>
+        </body>
+      </body>
+      <body name="L_finger41_link" pos="-0.0088876 -0.0072813 0.087396" quat="0.999224 0.000755793 -0.0308 -0.0245203">
+        <inertial pos="2.0328e-06 -0.00060204 0.014928" quat="0.705048 -0.0476607 0.0478847 0.705934" mass="0.0041427" diaginertia="3.93868e-07 3.621e-07 1.57392e-07"/>
+        <joint name="L_finger41" pos="0 0 0" axis="-1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger41_link"/>
+        <geom name="L_finger41_collision" size="0.00741828 0.00946925" pos="-1.21305e-07 -0.00107628 0.0168875" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="L_finger42_link" pos="0 0.0025283 0.02942">
+          <inertial pos="2.8428e-05 -0.001525 0.011155" quat="0.714272 -0.0343686 0.0382903 0.697974" mass="0.0038285" diaginertia="4.08141e-07 3.99481e-07 6.14132e-08"/>
+          <joint name="L_finger42" pos="0 0 0" axis="-1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger42_link"/>
+          <geom name="L_finger42_collision" size="0.00594696 0.0109214" pos="8.48738e-06 0.00135281 0.0168683" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="L_finger43_link">
+            <inertial pos="8.2647e-05 0.0034199 0.020014" quat="0.702829 -0.0964 0.0962584 0.698193" mass="0.0019493" diaginertia="1.01546e-07 9.24756e-08 2.34166e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger43_link"/>
+          </body>
+        </body>
+      </body>
+      <body name="L_finger51_link" pos="-0.026448 -0.0055489 0.08298" quat="0.993571 -0.0427329 -0.0722174 -0.0760012">
+        <inertial pos="0.0005971 -0.0018425 0.013171" quat="0.706247 -0.00816632 0.0315794 0.707214" mass="0.0034504" diaginertia="2.69505e-07 2.37943e-07 1.34802e-07"/>
+        <joint name="L_finger51" pos="0 0 0" axis="-1 0 0" range="0 1.4" armature="0.001" damping="0.02"/>
+        <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger51_link"/>
+        <geom name="L_finger51_collision" size="0.00710715 0.00757988" pos="4.65661e-10 -0.00158937 0.014687" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+        <body name="L_finger52_link" pos="0 0 0.025024" quat="0.998822 0.0485149 0 0">
+          <inertial pos="3.1581e-05 -0.0009964 0.0084913" quat="0.712511 -0.0455355 0.0485422 0.698497" mass="0.0034586" diaginertia="2.57214e-07 2.53184e-07 6.11759e-08"/>
+          <joint name="L_finger52" pos="0 0 0" axis="-1 0 0" range="0 1.75" armature="0.001" damping="0.02"/>
+          <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger52_link"/>
+          <geom name="L_finger52_collision" size="0.00604285 0.00784445" pos="3.17211e-05 0.00159529 0.0138873" quat="0 1 0 0" type="capsule" contype="2" condim="4" group="3" friction="0.9 0.2 0.2" solref="0.01" density="0"/>
+          <body name="L_finger53_link">
+            <inertial pos="0.00010532 0.0043692 0.016718" quat="0.692191 -0.130757 0.125632 0.698563" mass="0.0014962" diaginertia="4.95091e-08 4.39417e-08 1.72272e-08"/>
+            <geom type="mesh" contype="0" conaffinity="0" group="2" density="0" rgba="0.75 0.75 0.78 1" mesh="L_finger53_link"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint name="L_finger13_coupling" joint1="L_finger13" joint2="L_finger12" polycoef="-0.015082 0.929 0 0 0" solref="0.01"/>
+    <joint name="L_finger22_coupling" joint1="L_finger22" joint2="L_finger21" polycoef="0.038265 0.8847 0 0 0" solref="0.01"/>
+    <joint name="L_finger32_coupling" joint1="L_finger32" joint2="L_finger31" polycoef="0.035946 0.8485 0 0 0" solref="0.01"/>
+    <joint name="L_finger42_coupling" joint1="L_finger42" joint2="L_finger41" polycoef="0.04317 0.8321 0 0 0" solref="0.01"/>
+    <joint name="L_finger52_coupling" joint1="L_finger52" joint2="L_finger51" polycoef="0.035218 0.7349 0 0 0" solref="0.01"/>
+    <joint name="L_finger11_coupling" joint1="L_finger11" polycoef="1.2 0 0 0 0" solref="0.01"/>
+  </equality>
+
+  <actuator>
+    <general name="left_grip_finger31" joint="L_finger31" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="left_grip_finger21" joint="L_finger21" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="left_grip_finger41" joint="L_finger41" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="left_grip_finger51" joint="L_finger51" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+    <general name="left_grip_finger12" joint="L_finger12" ctrlrange="0 1.4" forcelimited="true" forcerange="-0.6 0.6" biastype="affine" gainprm="5" biasprm="0 -5 -0.1"/>
+  </actuator>
+</mujoco>

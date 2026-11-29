@@ -100,15 +100,25 @@ def stl_extent(path: str) -> np.ndarray:
     return trimesh.load(path).bounds
 
 
-def build(args) -> tuple[mujoco.MjSpec, dict]:
+def build(args, only: str | None = None) -> tuple[mujoco.MjSpec, dict]:
+    """The 24-DoF model with both hands (``only`` None), or the hand of side ``only`` alone with a free joint on its base (the simulation attaches it to the
+    wrist with a weld: ``tasks/acp/grasp.py``)."""
     links, joints = parse_urdf(args.urdf)
     mesh_root = Path(args.urdf).resolve().parent.parent / "meshes"
-    spec = mujoco.MjSpec.from_file(str(ACP_RP1_XML))
+    spec = mujoco.MjSpec.from_file(str(ACP_RP1_XML)) if only is None else mujoco.MjSpec()
+    if only is not None:
+        spec.modelname = f"dh116s_{only}"
+        spec.compiler.degree = False
     info = {"sides": {}}
-    collision_tpl = spec.geom("left_wrist_collision")
+    collision_tpl = mujoco.MjSpec.from_file(str(ACP_RP1_XML)).geom("left_wrist_collision")
     for side, P, hand_dir in (("left", "L", "dh116s_left"), ("right", "R", "dh116s_right")):
-        wrist = spec.body(f"{side}_wrist_link")
+        if only is not None and side != only:
+            continue
+        wrist = spec.body(f"{side}_wrist_link") if only is None else spec.worldbody
         pos, quat = mount_transform(joints, side)
+        mount = (pos, quat)
+        if only is not None:
+            pos, quat = np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0])
         hand_mesh_dir = f"meshes/{hand_dir}"
         made: dict[str, mujoco.MjsBody] = {}
 
@@ -127,12 +137,18 @@ def build(args) -> tuple[mujoco.MjSpec, dict]:
                 g.rgba = [0.75, 0.75, 0.78, 1]
             if joint is not None:
                 j = joints[joint]
-                b.add_joint(name=joint, type=mujoco.mjtJoint.mjJNT_HINGE, axis=list(j["axis"]), range=list(j["range"]), armature=args.finger_armature,
+                # the thumb rotation (finger11) has no flexion actuator: it is held at --thumb-rot by a fixed-value equality (below) only once the
+                # solver runs, so qpos0 must start there too (ref) -- left at 0 it begins deep inside a bar at the grip centre and the first physics
+                # step explodes trying to satisfy the equality and the contact at once.
+                ref = args.thumb_rot if joint == f"{P}_finger11" else 0.0
+                b.add_joint(name=joint, type=mujoco.mjtJoint.mjJNT_HINGE, axis=list(j["axis"]), range=list(j["range"]), ref=ref, armature=args.finger_armature,
                             damping=args.finger_damping, frictionloss=0.0)
             made[link] = b
             return b
 
         base = add_link(wrist, f"{P}_base_link", pos, quat)
+        if only is not None:
+            base.add_freejoint(name=f"{P}_hand_freejoint")
         # the URDF tree below the base, in order
         pending = [f"{P}_base_link"]
         while pending:
@@ -192,7 +208,7 @@ def build(args) -> tuple[mujoco.MjSpec, dict]:
             a.ctrlrange = [0.0, 1.40]
             a.forcerange = [-args.grip_torque, args.grip_torque]
             a.forcelimited = True
-        info["sides"][side] = dict(prefix=P, mount_pos=pos.tolist(), mount_quat=quat.tolist(), palm=dict(center=palm_c.tolist(), half=palm_h.tolist()), capsules=caps, curl=curl)
+        info["sides"][side] = dict(prefix=P, mount_pos=mount[0].tolist(), mount_quat=mount[1].tolist(), palm=dict(center=palm_c.tolist(), half=palm_h.tolist()), capsules=caps, curl=curl)
     spec.meshdir = "."
     return spec, info
 
@@ -352,6 +368,14 @@ def main() -> None:
         (cd / "robot_24dof_dh116s.xml").write_text(xml)
         mujoco.MjModel.from_xml_path(str(cd / "robot_24dof_dh116s.xml"))
         print(f"copy: {cd}")
+    for side in ("left", "right"):  # the hands alone (free base), for the simulation (welded to the wrist links)
+        hspec, _ = build(args, only=side)
+        hspec.meshdir = str(out)
+        hxml = hspec.to_xml().replace(f'meshdir="{out}/"', 'meshdir="."').replace(f'meshdir="{out}"', 'meshdir="."')
+        for d_ in [out] + ([Path(os.path.expanduser(args.copy_dir))] if args.copy_dir else []):
+            (d_ / f"dh116s_{side}.xml").write_text(hxml)
+        hm = mujoco.MjModel.from_xml_path(str(out / f"dh116s_{side}.xml"))
+        print(f"dh116s_{side}.xml: nq {hm.nq} nv {hm.nv} neq {hm.neq} nu {hm.nu} mass {hm.body_subtreemass[1]:.3f} kg")
     gs = grip_spec(model, info, args)
     if args.spec:
         closed_on = {f"closed_on_r{k}": vals["master_angle_at_contact"] for k, vals in gs["left"]["by_bar_radius"].items()}
