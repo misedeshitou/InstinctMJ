@@ -168,7 +168,10 @@ def main() -> None:
             fired[d_ids] = torch.stack([tm.get_term(n)[d_ids] for n in term_names] + [bad[d_ids], fall[d_ids]], -1)
             last[d_ids] = steps
             active[d_ids] = False
-            # finished envs keep stepping (no reset): their recording past ``last`` is ignored
+        ended_now = (tm.dones | bad | fall).nonzero().squeeze(-1)
+        if len(ended_now) > 0:  # (auto_reset is off: a finished env must be reset before the next step; it runs along, its recording past ``last`` is ignored)
+            env.reset(env_ids=ended_now)
+            obs, _ = vec.get_observations()
     last[active] = steps
     out = os.path.expanduser(args.out)
     os.makedirs(out, exist_ok=True)
