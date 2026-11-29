@@ -85,7 +85,7 @@ CEIL_TOL = 0.02  # a box may rise this much above the lowest passing point (reta
 H_SLACK = 0.015  # m, the discs of the free-space map are this much smaller than the spheres (a toe may touch a riser)
 YAW_STEP = 3.0  # deg
 GROW = 0.4  # m, growth of a box beyond its footprint per side
-MIN_SIDE = 0.3  # m, reported when a box is narrower
+MIN_SIDE = 0.1  # m, a box narrower than this is not made (its events are reported as unfit; a wider box may still be narrow, see the report)
 AIR_S = 0.5
 
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
@@ -412,6 +412,8 @@ def infer_take(args_tuple) -> dict:
             sup[u0 - i0 : u1 - i0, v0 - j0 : v1 - j0] |= events[i]["fp_cells"][u0 - a0 : u1 - a0, v0 - b0 : v1 - b0]
         cent = grid.centres(i0, i1, j0, j1)
         fit = fit_box(cent, free, sup, yaws_try or yaws, main_yaw)
+        if fit is not None and 2 * min(fit["half"]) < MIN_SIDE - 1e-6:
+            fit = None
         if fit is not None:
             fit["top"] = top
             cov = {i: float(in_box(events[i]["fp_pts"], fit).mean()) for i in idx}
