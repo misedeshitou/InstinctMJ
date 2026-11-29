@@ -1,0 +1,134 @@
+"""Mount / climb acceptance of ladder clips from mount_feasibility.py output + a legal-start check, one markdown table per call.
+
+    python feas_report.py <label> <group>=<dataset dir>:<feas out dir> ... [--json out.json]
+
+Per clip (events from mount_feasibility summary.yaml):
+  phases     walk (0.5 s .. 1 s before the first of lead lift / first grab), lead swing (lift .. lead on rung), foot on rung + second foot
+             on the floor (lead settled .. second off), second foot off (first 1 s), climbing (1-2 s after); per phase the share of frames whose
+             root wrench the labelled contacts can give (residual < 0.05 mg and < 5 N m): push-only contacts / hands that may pull;
+  clearance  mount_feasibility min_clearance_before_touchdown (lead foot / shank vs every rung before it lands) and the min leg (thigh, knee,
+             shank) distance to the rungs from 0.5 s before the lift to 0.2 s after the second foot leaves the floor (mount window);
+  limits     frames of the mount window with a joint beyond 0.9 of its range (the task's soft limit);
+  legal      the legal-start rule of training (``legal_start_max_penetration`` 1 cm): deepest robot-geom vs terrain penetration
+             (mj_geomDistance against every terrain geom: floor, rungs, rails, platform) <= 1 cm; share of legal frames per phase and over
+             the whole clip.
+"""
+import argparse
+import json
+from pathlib import Path
+
+import mujoco
+import numpy as np
+import yaml
+
+from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
+
+ap = argparse.ArgumentParser()
+ap.add_argument("label")
+ap.add_argument("groups", nargs="+")
+ap.add_argument("--json", type=Path)
+ap.add_argument("--legal-tol", type=float, default=0.01)
+args = ap.parse_args()
+TYPES = {"box": mujoco.mjtGeom.mjGEOM_BOX, "cylinder": mujoco.mjtGeom.mjGEOM_CYLINDER}
+LEG = ("hip_pitch_link", "hip_roll_link", "hip_yaw_link", "knee_link", "ankle_pitch_link")
+
+
+def legal_depth(root, e):
+    geoms = yaml.safe_load(open(root / yaml.safe_load(open(root / "metadata.yaml"))["terrains"][e["terrain_id"]]["terrain_geoms"]))
+    spec = get_acp_rp1_spec()
+    for i, g in enumerate(geoms):
+        spec.worldbody.add_geom(name=f"ter{i}", type=TYPES[g["type"]], pos=g["pos"], quat=g["quat"], size=list(g["size"]) + [0] * (3 - len(g["size"])),
+                                contype=0, conaffinity=0)
+    m = spec.compile()
+    d = mujoco.MjData(m)
+    ter = [m.geom(f"ter{i}").id for i in range(len(geoms))]
+    rungs = [m.geom(f"ter{i}").id for i, g in enumerate(geoms) if g["type"] == "cylinder"]
+    rob = [g for g in range(m.ngeom) if m.geom_contype[g] and m.geom_bodyid[g] != 0]
+    leg = [g for g in rob if m.body(m.geom_bodyid[g]).name.endswith(LEG)]
+    mo = np.load(root / e["motion_file"])
+    names = [m.joint(j).name for j in range(1, m.njnt)]
+    cols = [list(mo["joint_names"]).index(n) for n in names]
+    T = len(mo["base_pos_w"])
+    depth, legd = np.zeros(T), np.full(T, 9.0)
+    ft = np.zeros(6)
+    for f in range(T):
+        d.qpos[:3], d.qpos[3:7], d.qpos[7:] = mo["base_pos_w"][f], mo["base_quat_w"][f], mo["joint_pos"][f, cols]
+        mujoco.mj_kinematics(m, d)
+        best = 0.0
+        for g in rob:
+            for t in ter:
+                best = min(best, mujoco.mj_geomDistance(m, d, g, t, 0.02, ft))
+        depth[f] = -best
+        for g in leg:
+            for t in rungs:
+                legd[f] = min(legd[f], mujoco.mj_geomDistance(m, d, g, t, 0.2, ft))
+    return depth, legd
+
+
+rows, allres = [], {}
+for arg in args.groups:
+    g, rest = arg.split("=", 1)
+    root, fdir = (Path(x) for x in rest.split(":"))
+    meta = yaml.safe_load(open(root / "metadata.yaml"))
+    summ = yaml.safe_load(open(fdir / "summary.yaml"))
+    acc = {}
+    per = {}
+    for e in meta["motion_files"]:
+        stem = Path(e["motion_file"]).stem
+        if stem not in summ:
+            continue
+        s = summ[stem]
+        ev = s["events"]
+        dd = np.load(fdir / f"{stem}.npz")
+        t = dd["t"]
+        grabs = [v for v in ev["hand_grab_s"].values() if v is not None]
+        g0 = min(grabs) if grabs else ev["second_off_s"]
+        first = min(ev["lead_lift_s"], g0)
+        ph = {"walk": (0.5, first - 1.0), "swing": (ev["lead_lift_s"], ev["lead_on_rung_s"]),
+              "rung_floor": (ev["lead_settled_s"], ev["second_off_s"]), "off1": (ev["second_off_s"], ev["second_off_s"] + 1.0),
+              "off2": (ev["second_off_s"] + 1.0, ev["second_off_s"] + 2.0)}
+        depth, legd = legal_depth(root, e)
+        fps = 1.0 / (t[1] - t[0])
+        r = dict(lead_on=ev["lead_on_rung_s"], grab=g0, order="hands first" if g0 < ev["lead_lift_s"] else "foot first",
+                 first_rung_top=s["ladder"]["first_rung_top"], clear_td=s["swing"]["min_clearance_before_touchdown"],
+                 beyond_soft=s["limits"].get("_frames_beyond_soft_0.9"))
+        w0, w1 = int((ev["lead_lift_s"] - 0.5) * fps), int((ev["second_off_s"] + 0.2) * fps)
+        r["leg_clear_mount"] = float(legd[max(0, w0):w1].min())
+        r["legal_all"] = float((depth <= args.legal_tol).mean())
+        for name, (a, b) in ph.items():
+            msk = (t >= a) & (t < b)
+            fin = msk & np.isfinite(dd["res_force_push"])
+            okp = (dd["res_force_push"] < 0.05) & (dd["res_torque_push"] < 5)
+            okg = (dd["res_force_grasp"] < 0.05) & (dd["res_torque_grasp"] < 5)
+            fr = np.arange(len(depth)) / fps
+            lm = (fr >= a) & (fr < b)
+            r[f"{name}_n"] = int(fin.sum())
+            r[f"{name}_push"] = float(okp[fin].mean()) if fin.any() else float("nan")
+            r[f"{name}_grasp"] = float(okg[fin].mean()) if fin.any() else float("nan")
+            r[f"{name}_legal"] = float((depth[lm] <= args.legal_tol).mean()) if lm.any() else float("nan")
+            for k in ("push", "grasp", "legal"):
+                acc.setdefault(f"{name}_{k}", []).append((r[f"{name}_{k}"], r[f"{name}_n"] if k != "legal" else int(lm.sum())))
+        per[stem] = r
+        print(f"  {g} {stem[25:]}: {r['order']}, rung1 {r['first_rung_top']:.2f} m, clear td {r['clear_td'] * 100:.1f} cm, leg clear mount "
+              f"{r['leg_clear_mount'] * 100:.1f} cm, beyond soft {r['beyond_soft']} | push/grasp swing {r['swing_push']:.2f}/{r['swing_grasp']:.2f} "
+              f"off1 {r['off1_push']:.2f}/{r['off1_grasp']:.2f} | legal rung_floor {r['rung_floor_legal']:.2f} all {r['legal_all']:.2f}", flush=True)
+
+    def wmean(key):
+        v = [(x, n) for x, n in acc.get(key, []) if np.isfinite(x) and n > 0]
+        return sum(x * n for x, n in v) / max(sum(n for _, n in v), 1) if v else float("nan")
+
+    P = list(per.values())
+    rows.append(f"| {g} | {len(P)} | {min(r['first_rung_top'] for r in P):.2f}-{max(r['first_rung_top'] for r in P):.2f} | "
+                f"{min(r['clear_td'] for r in P) * 100:.1f} | {min(r['leg_clear_mount'] for r in P) * 100:.1f} | {sum(r['beyond_soft'] or 0 for r in P)} | "
+                f"{wmean('walk_push'):.2f} | {wmean('swing_push'):.2f} | {wmean('rung_floor_push'):.2f} | {wmean('off1_push'):.2f} / {wmean('off1_grasp'):.2f} | "
+                f"{wmean('off2_push'):.2f} / {wmean('off2_grasp'):.2f} | {wmean('rung_floor_legal'):.2f} | {wmean('off1_legal'):.2f} | "
+                f"{np.mean([r['legal_all'] for r in P]):.2f} |")
+    allres[g] = per
+print(f"\n### {args.label}\n")
+print("| group | clips | first rung top [m] | lead foot/shank min clearance before touchdown [cm] | leg-rung min clearance, mount window [cm] | "
+      "mount frames beyond 0.9 soft limit | dyn. feasible: walk (push) | lead swing (push) | foot on rung, 2nd foot on floor (push) | "
+      "2nd foot off, 1st s (push / pull) | next 1 s (push / pull) | legal start: foot on rung, 2nd on floor | legal: 2nd foot off 1st s | legal: whole clip |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+print("\n".join(rows))
+if args.json:
+    json.dump(allres, open(args.json, "w"), indent=1)

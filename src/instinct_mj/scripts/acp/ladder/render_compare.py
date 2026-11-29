@@ -1,0 +1,182 @@
+"""Before / after comparison video of one ladder clip: a 2 x 2 grid (rows: before, after; columns: side view, back-oblique view), camera
+following the pelvis, with the per-frame QA of ladder_qa.py --frames-dir drawn on each panel.
+
+    python render_compare.py --before <dataset dir> --after <dataset dir> --qa-before <frames dir> --qa-after <frames dir> \
+        --clip <clip stem> --out <out.mp4> [--az-side 60] [--az-back 160] [--size 480]
+
+Per panel: hand markers (green = on the ladder by the ladder_qa rule, red = off), text: L/R hand ON/off, hip yaw L/R, foot-vs-rung angle
+L/R (90 = straight on); a red bar when both hands are off during the climb; the phase (walk / mount / climb / platform). The two
+versions are aligned at the frame the first foot steps onto the first rung (the shorter one is held at its ends).
+"""
+import argparse
+import os
+
+os.environ.setdefault("MUJOCO_GL", "egl")
+import imageio_ffmpeg
+import mediapy
+import mujoco
+import numpy as np
+import yaml
+from PIL import Image, ImageDraw, ImageFont
+
+from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
+
+mediapy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())
+ap = argparse.ArgumentParser()
+ap.add_argument("--before", required=True)
+ap.add_argument("--after", required=True)
+ap.add_argument("--qa-before", required=True)
+ap.add_argument("--qa-after", required=True)
+ap.add_argument("--clip", required=True)
+ap.add_argument("--out", required=True)
+ap.add_argument("--az-side", type=float, default=15.0, help="side view: azimuth off the rung axis [deg]")
+ap.add_argument("--az-back", type=float, default=30.0, help="back-oblique view: azimuth off straight behind the climber [deg]")
+ap.add_argument("--size", type=int, default=480)
+ap.add_argument("--label-before", default="before (v5 = ladder_v2)")
+ap.add_argument("--label-after", default="after (v6)")
+ap.add_argument("--max-frames", type=int, default=0, help="test: render only this many frames")
+ap.add_argument("--gpu", type=int, default=None, help="physical GPU (must be in CUDA_VISIBLE_DEVICES); picks the matching EGL device")
+args = ap.parse_args()
+
+
+def egl_device_of_gpu(gpu):
+    """EGL device index whose EGL_CUDA_DEVICE_NV is this GPU (the CUDA ordinal, counted within CUDA_VISIBLE_DEVICES when set)."""
+    import ctypes
+
+    from mujoco.egl import egl_ext
+    from OpenGL import EGL
+
+    query = ctypes.CFUNCTYPE(ctypes.c_uint, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_long))(
+        ctypes.cast(EGL.eglGetProcAddress(b"eglQueryDeviceAttribEXT"), ctypes.c_void_p).value)
+    visible = [x.strip() for x in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if x.strip()]
+    if visible and str(gpu) not in visible:
+        raise SystemExit(f"GPU {gpu} is not in CUDA_VISIBLE_DEVICES={visible}")
+    ordinal = visible.index(str(gpu)) if visible else gpu
+    for i, dev in enumerate(egl_ext.eglQueryDevicesEXT()):
+        v = ctypes.c_long(-1)
+        if query(ctypes.cast(dev, ctypes.c_void_p).value, 0x323A, ctypes.byref(v)) and v.value == ordinal:
+            return i
+    raise SystemExit(f"no EGL device for GPU {gpu}")
+
+
+if args.gpu is not None:
+    os.environ["MUJOCO_EGL_DEVICE_ID"] = str(egl_device_of_gpu(args.gpu))
+    print("EGL device", os.environ["MUJOCO_EGL_DEVICE_ID"], "for GPU", args.gpu, flush=True)
+TYPES = {"box": mujoco.mjtGeom.mjGEOM_BOX, "cylinder": mujoco.mjtGeom.mjGEOM_CYLINDER}
+S = args.size
+HAND_LP = np.array([0.10, 0, 0])
+try:
+    FONT = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 15)
+    FONT_B = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 17)
+except OSError:
+    FONT = FONT_B = ImageFont.load_default()
+
+
+class Clip:
+    def __init__(self, root, qa_dir, label):
+        meta = yaml.safe_load(open(os.path.join(root, "metadata.yaml")))
+        e = next(x for x in meta["motion_files"] if args.clip in x["motion_file"])
+        stem = os.path.basename(e["motion_file"])[:-4]
+        geoms = yaml.safe_load(open(os.path.join(root, meta["terrains"][e["terrain_id"]]["terrain_geoms"])))
+        spec = get_acp_rp1_spec()
+        spec.worldbody.add_light(pos=[3, 2, 5], dir=[-0.4, -0.3, -0.8], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL)
+        for g in geoms[1:]:
+            size = list(g["size"]) + [0] * (3 - len(g["size"]))
+            plat = g["type"] == "box" and 0.05 < g["size"][0] < 5
+            spec.worldbody.add_geom(type=TYPES[g["type"]], pos=g["pos"], size=size, quat=g["quat"],
+                                    rgba=[0.55, 0.6, 0.68, 0.75] if plat else [0.8, 0.55, 0.25, 1], contype=0, conaffinity=0)
+        spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[8, 8, 0.1], rgba=[0.42, 0.44, 0.47, 1], contype=0, conaffinity=0)
+        self.m = spec.compile()
+        self.m.vis.global_.offwidth, self.m.vis.global_.offheight = S, S
+        self.m.vis.headlight.ambient[:] = [0.45, 0.45, 0.45]
+        self.m.vis.headlight.diffuse[:] = [0.55, 0.55, 0.55]
+        self.d = mujoco.MjData(self.m)
+        self.r = mujoco.Renderer(self.m, S, S)
+        mo = np.load(os.path.join(root, e["motion_file"]))
+        names = [self.m.joint(j).name for j in range(1, self.m.njnt)]
+        cols = [list(mo["joint_names"]).index(n) for n in names]
+        self.bp, self.bq, self.jp = mo["base_pos_w"], mo["base_quat_w"], mo["joint_pos"][:, cols]
+        self.T = len(self.bp)
+        self.qa = np.load(os.path.join(qa_dir, f"{stem}.npz"))
+        self.label = label
+        self.hands = [self.m.body(b).id for b in ("left_wrist_link", "right_wrist_link")]
+        # camera target: pelvis, smoothed (1 s), so the camera glides along the climb
+        k = np.ones(51) / 51
+        pad = np.pad(self.bp, ((25, 25), (0, 0)), mode="edge")
+        self.look = np.stack([np.convolve(pad[:, i], k, "valid") for i in range(3)], 1)
+        # view azimuths relative to the ladder (camera forward = (cos az, sin az)): side = along the rungs, back = from the climber
+        # towards the ladder, so every clip gets the same views
+        rung = next(g for g in geoms if g["type"] == "cylinder")
+        m9 = np.zeros(9)
+        mujoco.mju_quat2Mat(m9, np.array(rung["quat"], float))
+        lat = m9.reshape(3, 3)[:, 2]
+        n_c = self.bp[int(self.qa["tm"])] - np.array(rung["pos"], float)
+        n_c -= (n_c @ lat) * lat
+        n_c[2] = 0.0
+        n_c /= np.linalg.norm(n_c)
+        self.az_side = np.degrees(np.arctan2(lat[1], lat[0])) + args.az_side
+        self.az_back = np.degrees(np.arctan2(-n_c[1], -n_c[0])) + args.az_back
+
+    def render(self, f, az):
+        f = int(np.clip(f, 0, self.T - 1))
+        d = self.d
+        d.qpos[:3], d.qpos[3:7], d.qpos[7:] = self.bp[f], self.bq[f], self.jp[f]
+        mujoco.mj_kinematics(self.m, d)
+        cam = mujoco.MjvCamera()
+        cam.azimuth, cam.elevation, cam.distance = (self.az_side if az == "side" else self.az_back), -12.0, 2.9
+        cam.lookat[:] = self.look[f] + np.array([0, 0, 0.05])
+        self.r.update_scene(d, cam)
+        sc = self.r.scene
+        on = self.qa["on_lad"][f]
+        for k in range(2):
+            p = d.xpos[self.hands[k]] + d.xmat[self.hands[k]].reshape(3, 3) @ HAND_LP
+            if sc.ngeom < sc.maxgeom:
+                rgba = np.array([0.1, 0.9, 0.2, 1] if on[k] else [1, 0.1, 0.1, 1], np.float32)
+                mujoco.mjv_initGeom(sc.geoms[sc.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, [0.035, 0, 0], p, np.eye(3).ravel(), rgba)
+                sc.ngeom += 1
+        img = Image.fromarray(self.r.render())
+        dr = ImageDraw.Draw(img)
+        q = self.qa
+        tm, t0, t1 = int(q["tm"]), int(q["t0"]), int(q["t1"])
+        phase = "walk" if f < tm else "mount" if f < t0 else "climb" if f < t1 else "platform"
+        climb = bool(q["climb"][f])
+        both_off = climb and not on.any()
+        if both_off:
+            dr.rectangle([0, 0, S, 26], fill=(200, 20, 20))
+            dr.text((8, 4), "BOTH HANDS OFF THE LADDER", fill=(255, 255, 255), font=FONT_B)
+        else:
+            dr.rectangle([0, 0, S, 26], fill=(30, 30, 30))
+            dr.text((8, 4), f"{self.label}", fill=(255, 255, 255), font=FONT_B)
+        yaw, ang, fr = q["hip_yaw"][f], q["foot_ang"][f], q["foot_rung"][f]
+        lines = [f"f {f:4d}  {phase}",
+                 f"hand L {'ON ' if on[0] else 'off'}  R {'ON ' if on[1] else 'off'}",
+                 f"hip yaw L {yaw[0]:4.0f}  R {yaw[1]:4.0f} deg",
+                 f"foot-rung L {ang[0]:3.0f}{'*' if fr[0] else ' '} R {ang[1]:3.0f}{'*' if fr[1] else ' '}"]
+        dr.rectangle([0, S - 4 - 19 * len(lines), 300, S], fill=(0, 0, 0))
+        for i, ln in enumerate(lines):
+            col = (255, 255, 255)
+            if i == 2 and climb and yaw.max() > 25:
+                col = (255, 90, 90)
+            if i == 3 and climb and ((ang < 60) & fr).any():
+                col = (255, 90, 90)
+            if i == 1 and both_off:
+                col = (255, 90, 90)
+            dr.text((6, S - 2 - 19 * (len(lines) - i)), ln, fill=col, font=FONT)
+        return np.asarray(img)
+
+
+A = Clip(args.before, args.qa_before, args.label_before)
+B = Clip(args.after, args.qa_after, args.label_after)
+off_a, off_b = int(A.qa["tm"]), int(B.qa["tm"])
+lead = max(off_a, off_b)
+n = lead + max(A.T - off_a, B.T - off_b)
+if args.max_frames:
+    n = min(n, args.max_frames)
+frames = []
+for i in range(n):
+    fa, fb = i - (lead - off_a), i - (lead - off_b)
+    row_a = np.concatenate([A.render(fa, "side"), A.render(fa, "back")], 1)
+    row_b = np.concatenate([B.render(fb, "side"), B.render(fb, "back")], 1)
+    frames.append(np.concatenate([row_a, np.full((4, 2 * S, 3), 255, np.uint8), row_b], 0))
+mediapy.write_video(args.out, frames, fps=50)
+print(args.out, len(frames), "frames")

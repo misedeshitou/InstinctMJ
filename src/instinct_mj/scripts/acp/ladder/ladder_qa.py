@@ -35,6 +35,7 @@ ap.add_argument("--yaw-thr", type=float, default=25.0, help="hip yaw (deg) count
 ap.add_argument("--foot-thr", type=float, default=60.0, help="foot-vs-rung angle (deg) below which a foot on a rung counts as turned")
 ap.add_argument("--spike", type=float, default=0.10)
 ap.add_argument("--dbg", default="", help="a:b, print per-frame hand / foot state every 4 frames")
+ap.add_argument("--frames-dir", type=Path, help="write the per-frame arrays (hand on ladder, hip yaw, foot angle, phases) to <dir>/<clip>.npz")
 args = ap.parse_args()
 
 meta = yaml.safe_load(open(args.root / "metadata.yaml"))
@@ -194,6 +195,11 @@ for e in meta["motion_files"]:
     spk_j = [names[j].replace("_joint", "") for j in dq2[spk - 1].argmax(1)] if len(spk) else []
     vmax = np.degrees(np.abs(np.diff(qj, axis=0)).max()) * fps
     mount_nohand = int((~on_lad[tm:t0].any(1)).sum())
+    # rung phase: climb frames before the first foot touches the platform (the step-over itself follows the reference, which may
+    # turn the body / feet on the platform; the rung-avoidance question is about the rung phase)
+    tp = next((t for t in range(t0, t1) if foot_plat[t].any()), t1)
+    rung = np.zeros(T, bool); rung[t0:tp] = True
+    stance_r = foot_rung & rung[:, None]
     r = dict(clip=stem, T=T, tm=tm, t0=t0, t1=t1, climb_frames=int(climb.sum()), mount_nohand=mount_nohand,
              off_frames=int(off.sum()), off_max=max((j - i for i, j in off_runs), default=0) / fps, off_runs=off_runs,
              off_noplat_frames=int(off_np.sum()), off_noplat_max=max((j - i for i, j in off_np_runs), default=0) / fps,
@@ -206,14 +212,27 @@ for e in meta["motion_files"]:
              ang_stance_min=float(ang[stance].min()) if stance.any() else float("nan"),
              ang_climb_min=float(ang[climb].min()),
              ang_turned=int(((ang < args.foot_thr) & stance).any(1).sum()),
+             tp=tp, rung_frames=int(rung.sum()),
+             yaw_rung_p95=float(np.percentile(yaw[rung], 95)) if rung.any() else float("nan"),
+             yaw_rung_max=float(yaw[rung].max()) if rung.any() else float("nan"),
+             yaw_rung_over=int((yaw[rung] > args.yaw_thr).any(1).sum()),
+             ang_rung_p5=float(np.percentile(ang[stance_r], 5)) if stance_r.any() else float("nan"),
+             ang_rung_min=float(ang[stance_r].min()) if stance_r.any() else float("nan"),
+             ang_rung_turned=int(((ang < args.foot_thr) & stance_r).any(1).sum()),
              spikes=len(spk), spike_list=[(int(f), j, float(np.degrees(dq2[f - 1].max()))) for f, j in zip(spk, spk_j)],
              vmax_deg_s=float(vmax))
     results.append(r)
+    if args.frames_dir:
+        args.frames_dir.mkdir(parents=True, exist_ok=True)
+        np.savez(args.frames_dir / f"{stem}.npz", on_lad=on_lad, on_plat_h=on_plat_h, hip_yaw=yaw, foot_ang=ang, foot_rung=foot_rung,
+                 foot_plat=foot_plat, climb=climb, tm=tm, t0=t0, t1=t1, tp=tp)
     print(f"{stem.replace('ladder_climbing_up_start_', ''):40s} mount {tm} ({mount_nohand}f no hand yet) climb [{t0}-{t1}) {r['climb_frames']:4d}f | hands off ladder "
           f"{r['off_frames']:3d}f max {r['off_max']:.2f}s (excl. platform {r['off_noplat_frames']}f {r['off_noplat_max']:.2f}s; label "
           f"{r['lab_off_frames']}f) | hip yaw walk p95 {r['yaw_walk_p95']:.0f} climb p50/p95/max {r['yaw_climb_p50']:.0f}/{r['yaw_climb_p95']:.0f}/"
           f"{r['yaw_climb_max']:.0f} deg, >{args.yaw_thr:.0f}: {r['yaw_over']}f | foot-rung walk p5 {r['ang_walk_p5']:.0f}, on rung p5/min "
-          f"{r['ang_stance_p5']:.0f}/{r['ang_stance_min']:.0f}, <{args.foot_thr:.0f}: {r['ang_turned']}f | spikes {len(spk)} vmax {vmax:.0f} deg/s",
+          f"{r['ang_stance_p5']:.0f}/{r['ang_stance_min']:.0f}, <{args.foot_thr:.0f}: {r['ang_turned']}f | rung phase [{t0}-{tp}): yaw p95/max "
+          f"{r['yaw_rung_p95']:.0f}/{r['yaw_rung_max']:.0f} >{args.yaw_thr:.0f}: {r['yaw_rung_over']}f, foot p5/min {r['ang_rung_p5']:.0f}/"
+          f"{r['ang_rung_min']:.0f} <{args.foot_thr:.0f}: {r['ang_rung_turned']}f | spikes {len(spk)} vmax {vmax:.0f} deg/s",
           flush=True)
     if args.dbg:
         a, b = (int(x) for x in args.dbg.split(":"))
