@@ -11,7 +11,7 @@ centred laterally on the pelvis (so the climber straddles it); rungs are 2 * ``-
 First rung (``--first-rung lo,hi,target``, default 0.15,0.22,0.19): if the lowest rung top is outside [lo, hi] the whole ladder is moved
 down (or up) by D so that it sits at ``target`` (at the upper bound the A300 clips had it at knee height, 0.31-0.35 m); the rungs keep their
 spacing and stay on the same leaned line (their horizontal position is the one of their old height), and the motion is moved by the same D
-from 0.1 s before both feet are off the floor, ramped in (min-jerk) over 0.6 s, so the climb itself keeps every contact while the robot
+from the frame both feet are off the floor, ramped in (min-jerk) over 0.6 s, so the climb itself keeps every contact while the robot
 still stands on the floor before it. The shift per frame (``rung_shift``) and D (``rung_shift_total``) go into the motion npz:
 rp1_ladder_pin uses them to tell which rung a hand / foot of the not yet shifted frames holds.
 """
@@ -175,7 +175,7 @@ def main():
                 mfz_ = foot_low[:, :, 2].min(1)
                 off_ = mfz_ > 0.12
                 tcl = next((t for t in range(T) if off_[t] and off_[t:min(T, t + 5)].all()), T)
-                t_a = tcl - round(0.1 * fps)
+                t_a = tcl  # only once both feet are off the floor (earlier, the lowered body pushed the last floor foot into the floor)
                 shift = D * min_jerk((np.arange(T) - t_a) / round(0.6 * fps))
                 qpos[:, 2] -= shift
         yaw = np.arctan2(dirh[1], dirh[0])

@@ -3,7 +3,7 @@
 #   rp1_ladder_fit -> rp1_ladder_pin -> extend_climb -> top_synth -> mount_synth -> prepend_walk -> fix_rails -> depen -> check_pen
 #   -> label_contacts -> ladder_qa
 # usage: bash build_group.sh <name> <lean deg> [spacing scale]   e.g.  bash build_group.sh lean25 25   /  bash build_group.sh lean25_s08 25 0.8
-# writes $WORK/ladder_<name>_$VER (default v6); the fit is shared ($WORK/ladder_<name>/fit, made once), the pinned clips go to
+# EXT_ARGS: extra extend_climb options (v7 lean20: --max-rot 18). writes $WORK/ladder_<name>_$VER (default v6); the fit is shared ($WORK/ladder_<name>/fit, made once), the pinned clips go to
 # $WORK/ladder_<name>_pin_$VER and the intermediate stages (ext / top / mount / walk) to $WORK/ladder_<name>_${VER}_stages.
 set -e
 NAME=$1
@@ -32,7 +32,7 @@ fi
 test ! -e $W || mv $W $W.old.$$
 mkdir -p $W
 echo "== [$NAME] extend_climb (repeat gait cycles: +${RUNGS:-6} rungs)"
-python $S/extend_climb.py --data $PIN --out $W/ext --rungs ${RUNGS:-6}
+python $S/extend_climb.py --data $PIN --out $W/ext --rungs ${RUNGS:-6} $EXT_ARGS
 # clips without a whole gait cycle under the overlapping hand-offs (--grasp-settle): pinned again with --grasp-settle 0 and extended
 MISS=$(python - $PIN $W/ext <<'EOF2'
 import sys, yaml
@@ -45,7 +45,7 @@ EOF2
 if [ -n "$MISS" ]; then
   echo "== [$NAME] no gait cycle with --grasp-settle 4: $MISS -> rp1_ladder_pin --grasp-settle 0 + extend_climb"
   test -e $PIN.gs0/metadata.yaml || python $S/rp1_ladder_pin.py --data $FIT --out $PIN.gs0 --grasp-settle 0 $MISS
-  python $S/extend_climb.py --data $PIN.gs0 --out $W/ext_gs0 --rungs ${RUNGS:-6}
+  python $S/extend_climb.py --data $PIN.gs0 --out $W/ext_gs0 --rungs ${RUNGS:-6} $EXT_ARGS
   python - $W/ext $W/ext_gs0 <<'EOF2'
 import sys, shutil, yaml
 from pathlib import Path

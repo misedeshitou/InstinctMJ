@@ -130,7 +130,7 @@ def main():
     ap.add_argument("--max-speed", type=float, default=1000.0, help="joint speed above which a frame step is an IK branch flip [deg/s]")
     ap.add_argument("--max-jump", type=float, default=8.0, help="a joint correction deviating more than this from its neighbours' "
                     "mean is a one-frame IK branch flip and is re-solved [deg]")
-    ap.add_argument("--traj-rounds", type=int, default=2, help="pass 8 rounds (0: off)")
+    ap.add_argument("--traj-rounds", type=int, default=5, help="pass 8 rounds (0: off)")
     ap.add_argument("--limit-w", type=float, default=200.0, help="weight of the soft joint-limit rows (0: off)")
     ap.add_argument("--acc-pelvis", type=float, default=0.004, help="pass 8: pelvis second difference threshold [m / frame^2] (10 m/s^2)")
     ap.add_argument("--acc-joint", type=float, default=2.5, help="pass 8: joint second difference threshold [deg / frame^2]")
