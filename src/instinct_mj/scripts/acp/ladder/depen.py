@@ -157,6 +157,8 @@ def main():
     ap.add_argument("--w-foot-yaw", type=float, default=30.0, help="weight of the clip's foot yaw (a foot on a hold; free: a third)")
     ap.add_argument("--hands", default="dh116s", choices=("dh116s", "capsule"), help="dh116s: v8 hand (hand_grip.py); capsule: v1-v7 wrist capsule")
     ap.add_argument("--regrip-root", type=float, default=5.0, help="pass 0 (dh116s): pelvis weight of the regrip IK (0: no pass 0)")
+    ap.add_argument("--w-hand-pin", type=float, default=400.0, help="weight of a held hand's grip centre on the bar axis (dh116s; feet / v7: 100): "
+                    "the hand label needs the axis within 1 cm")
     ap.add_argument("--w-palm", type=float, default=2.0, help="weight of the palm facing the bar from the climber side (dh116s)")
     ap.add_argument("--w-grip-rot", type=float, default=40.0, help="weight of the grip orientation of a held hand (dh116s)")
     args = ap.parse_args()
@@ -500,7 +502,8 @@ def main():
                         bid = bids[k]
                         p = d.xpos[bid] + d.xmat[bid].reshape(3, 3) @ lp
                         mujoco.mj_jac(m, d, jp0, jr0, p, bid)
-                        Js.append(jp0.copy()); rs.append(X[t, k] - p); ws.append(np.full(3, 100.0 if hold[t, k] else 30.0))
+                        Js.append(jp0.copy()); rs.append(X[t, k] - p)
+                        ws.append(np.full(3, (args.w_hand_pin if k >= 2 else 100.0) if hold[t, k] else 30.0))
                         if k >= 2 and hold[t, k] and not np.isnan(bar_ax[t, k - 2, 0]) and args.w_grip_rot > 0:
                             Rc = d.xmat[bid].reshape(3, 3)
                             mujoco.mj_jacBody(m, d, jp0, jr0, bid)
@@ -592,7 +595,8 @@ def main():
                 bid = bids[k]
                 p = d.xpos[bid] + d.xmat[bid].reshape(3, 3) @ lp
                 mujoco.mj_jac(m, d, jp, jr, p, bid)
-                Js.append(jp.copy()); rs.append(X[t, k] - p); ws.append(np.full(3, 100.0 if hold[t, k] else w_free))
+                w_h = (args.w_hand_pin if (k >= 2 and args.hands == "dh116s") else 100.0) if hold[t, k] else w_free
+                Js.append(jp.copy()); rs.append(X[t, k] - p); ws.append(np.full(3, w_h))
                 if k >= 2 and hold[t, k] and args.hands == "dh116s" and not np.isnan(bar_ax[t, k - 2, 0]) and args.w_grip_rot > 0:
                     Rc = d.xmat[bid].reshape(3, 3)
                     mujoco.mj_jacBody(m, d, jp, jr, bid)
