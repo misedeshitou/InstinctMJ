@@ -18,7 +18,7 @@ from instinct_mj.motion_reference.motion_reference_cfg import MotionReferenceMan
 from instinct_mj.rl.acp.robot_profile import RP1
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as _G1TerrainMotionCfg
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _pd, _set_motion_terrain
-from instinct_mj.tasks.acp.grasp import GraspCfg
+from instinct_mj.tasks.acp.grasp import FingerGraspCfg, GraspCfg, apply_finger_grasp
 from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
@@ -80,10 +80,14 @@ def motion_folder() -> str:
 
 
 def rp1_grasp_cfg() -> GraspCfg | None:
-    """The external-force hand grasp (``grasp.GraspCfg``: capped spring on xfrc_applied, the ladder clips, 250 N per hand). Off by default (superseded
-    by the finger grasp of the RP1 + DH116S hand model, see videos/grasp_constraint/DESIGN.md); ``ACP_GRASP=1`` (for this process only) turns it on.
-    Read when the config is built."""
-    if os.environ.get("ACP_GRASP", "0").strip().lower() in ("1", "on", "true", "yes"):
+    """The hand grasp of the ladder clips, ``ACP_GRASP`` (for this process only; read when the config is built), default off:
+    ``finger``: the DH116S hands welded to the wrists, closing on the bar on contact, opening with the reference (``grasp.FingerGraspCfg``; adds the hand
+    entities and 4 policy observations); ``1`` / ``force``: the external-force grasp (``grasp.GraspCfg``: a capped spring on xfrc_applied, 250 N per hand,
+    no hand model); ``0`` / unset: the hands push only (the capsule of the 24-DoF wrist)."""
+    mode = os.environ.get("ACP_GRASP", "0").strip().lower()
+    if mode == "finger":
+        return FingerGraspCfg()
+    if mode in ("1", "on", "true", "yes", "force"):
         return GraspCfg()
     return None
 
@@ -208,6 +212,8 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     def __post_init__(self):
         apply_rp1_terms(self)
         _set_motion_terrain(self)
+        if isinstance(self.grasp, FingerGraspCfg):
+            apply_finger_grasp(self)
 
 
 @dataclass(kw_only=True)

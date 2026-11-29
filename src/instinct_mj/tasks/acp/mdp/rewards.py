@@ -29,7 +29,12 @@ def measured_contact_flags(env: ManagerBasedRlEnv, command_name: str, force_thre
 
         return get_sdf_contact(env).flags(env_contact_distance(env, term.contact_body_ids))
     force_z = term.contact_sensor.data.force_history[:, term.contact_sensor_ids, :, 2]  # (N, 9, H)
-    return force_z.abs().amax(dim=-1) > force_threshold
+    flags = force_z.abs().amax(dim=-1) > force_threshold
+    grasp = getattr(env, "grasp", None)
+    if grasp is not None and hasattr(grasp, "contact_flags"):  # the DH116S hands (finger grasp): their terrain contact is the hand's contact
+        flags = flags.clone()
+        flags[:, list(grasp.cfg.hand_contact_index)] |= grasp.contact_flags(force_threshold)
+    return flags
 
 
 def track_base_pos(

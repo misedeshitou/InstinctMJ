@@ -15,7 +15,8 @@ class AcpRlEnv(InstinctRlEnv):
     step logic changes (nothing between the physics loop and the terminations writes state; the actuator forces ``qfrc_actuator`` come from the
     control the last substep used, which the refresh keeps).
 
-    ``cfg.grasp`` (a ``grasp.GraspCfg``, None = off): the hands can hold the ladder bars (``grasp.HandGrasp``). The hold of the current reference
+    ``cfg.grasp`` (None = off): the hands can hold the ladder bars, ``grasp.GraspCfg`` the external-force grasp (``grasp.HandGrasp``), ``grasp.FingerGraspCfg``
+    the DH116S finger grasp (``grasp.FingerGrasp``: hand entities welded to the wrists, ``grasp.apply_finger_grasp`` adds them to the cfg). The hold of the current reference
     frame is looked up once per step (with ``process_action``), the grip wrench is written to ``xfrc_applied`` before every physics substep (with
     ``apply_action``), the holds are dropped at a reset. ``self.grasp`` is the live object (None without a grasp or without a grippable clip)."""
 
@@ -30,9 +31,9 @@ class AcpRlEnv(InstinctRlEnv):
         self.termination_manager.compute = compute_with_fresh_kinematics
         self.grasp = None
         if getattr(self.cfg, "grasp", None) is not None:
-            from instinct_mj.tasks.acp.grasp import HandGrasp
+            from instinct_mj.tasks.acp.grasp import FingerGrasp, FingerGraspCfg, HandGrasp
 
-            grasp = HandGrasp(self.cfg.grasp, self)
+            grasp = (FingerGrasp if isinstance(self.cfg.grasp, FingerGraspCfg) else HandGrasp)(self.cfg.grasp, self)
             if grasp.num_clips > 0 and grasp.num_bars > 0:
                 self.grasp = grasp
                 am = self.action_manager

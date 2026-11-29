@@ -29,7 +29,7 @@ import instinct_mj.envs.mdp as instinct_mdp
 import instinct_mj.tasks.acp.mdp as acp_mdp
 from instinct_mj.envs.manager_based_rl_env_cfg import InstinctRlEnvCfg
 from instinct_mj.managers import MultiRewardCfg
-from instinct_mj.tasks.acp.grasp import GraspCfg
+from instinct_mj.tasks.acp.grasp import FingerGraspCfg, GraspCfg
 from instinct_mj.tasks.acp.robot_limits import ACP_G1_JOINT_VELOCITY_LIMITS
 from instinct_mj.tasks.acp.scene_cfg import AcpSceneCfg
 
@@ -498,7 +498,7 @@ class AcpTrackEnvCfg(InstinctRlEnvCfg):
     robot_profile: str = "g1"
     """Link names of the robot (``rl/acp/robot_profile.py``: "g1", "rp1"), read by the command / reward / termination terms. The robot cfg sets it
     together with the robot entity."""
-    grasp: GraspCfg | None = None
+    grasp: GraspCfg | FingerGraspCfg | None = None
     """Hand grasp of the ladder bars (``grasp.py``: a capped spring between the grip point of a hand and the bar its reference contact label holds,
     applied by ``AcpRlEnv`` before every physics substep). None (default, the G1): the hands can only push. The RP1 tasks read ``ACP_GRASP`` (default off)."""
     contact_detect: str = "force_head"

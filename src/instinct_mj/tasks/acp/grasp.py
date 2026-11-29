@@ -384,3 +384,259 @@ class HandGrasp:
         for v in a.values():
             v.zero_()
         return out
+
+
+# ------------------------------------------------------------------------------------------------
+# finger grasp: the DH116S hands (RP1 + DH116S, scripts/acp/build_rp1_dh116s.py) welded to the wrist links, one open / close command per hand
+
+HAND_MOUNT = {  # pose of the DH116S base in the 24-DoF ``*_wrist_link`` frame (URDF chain wrist yaw = pitch = 0 -> hand_attach), pos + quat (w, x, y, z)
+    "left": ((0.18114, 0.0016, -0.00537), (0.0, 0.707107, 0.0, 0.707107)),
+    "right": ((0.18114, -0.0016, -0.00537), (0.0, 0.707107, 0.0, 0.707107)),
+}
+GRIP_CENTER_BASE = {"left": (0.0, 0.02133, 0.0725), "right": (0.0, -0.02132, 0.0725)}
+"""Grip centre in the hand-base frame for a 2 cm bar (grip_spec_dh116s.yaml; = [0.2536, -+0.0197, -0.0054] in the wrist_link frame)."""
+
+
+@dataclass(kw_only=True)
+class FingerGraspCfg(GraspCfg):
+    """The finger grasp (``FingerGrasp``): the DH116S hands as entities ``left_hand`` / ``right_hand`` welded to the wrist links at ``HAND_MOUNT``; every hand
+    closes (u: 0 -> 1, the five flexion joints to 1.40 u rad) when it touches the bar its reference label holds near the grip centre and opens when the
+    reference releases. The fields of ``GraspCfg`` used: the hand label columns, clip pattern, bar / label tolerances, command names, ``hand_links`` (the
+    wrist links the hands are welded to)."""
+
+    hand_entities: tuple[str, str] = ("left_hand", "right_hand")
+    flexion_joints: tuple[str, ...] = (r".*_finger(12|21|31|41|51)$",)
+    closed_angle: float = 1.40
+    trigger_dist: float = 0.01
+    """Close only when the grip centre is within this of the bar axis [m] (the label's "on" distance of the grip spec) ..."""
+    trigger_force: float = 5.0
+    """... and the hand (palm / fingers) presses the terrain with more than this [N] ..."""
+    trigger_substeps: int = 2
+    """... for this many consecutive physics substeps."""
+    close_time: float = 0.5
+    """Time of a full close (u 0 -> 1) [s]."""
+    open_time: float = 0.3
+    open_lead_s: float = 0.0
+    """Open this long before the reference label turns off [s] (>= 0)."""
+    hold_when_loaded: bool = False
+    """Optional (default off): postpone the opening while the hand carries more than ``hold_force`` [N], at most ``hold_max_s``."""
+    hold_force: float = 100.0
+    hold_max_s: float = 0.3
+    finger_kp: float = 50.0
+    finger_kd: float = 0.1
+    finger_torque: float = 5.0
+    """Torque limit of every flexion actuator [N m]. High-gain / near-rigid on purpose (not the DH116S hardware limit of ~0.6 N m, README of the
+    grip spec): once closed the grip is meant to hold regardless of load (binary grasp), not to reproduce the real hand's grip-force ceiling."""
+    weld_solref: tuple[float, float] = (0.01, 1.0)
+    obs_release_horizon: float = 1.5
+    """The observed time to the reference release is capped at this [s]."""
+
+
+def grasp_state_table(cfg, cmd, hold_table: torch.Tensor, clip_row: torch.Tensor) -> torch.Tensor:
+    """(motions, frames, 2, 2) per sidecar frame and hand: [reference holds a bar (0 / 1), time until it releases [s] (0 when not holding, capped)]."""
+    M, T = cmd.table_flag.shape[:2]
+    out = torch.zeros(M, T, 2, 2)
+    hold_all = (hold_table >= 0).cpu()
+    for m in range(M):
+        r = int(clip_row[m])
+        if r < 0:
+            continue
+        n = int(cmd.table_num_frames[m])
+        hold = hold_all[r, :n].float()  # (n, 2)
+        fps = float(cmd.table_fps[m])
+        left = torch.zeros(n, 2)
+        run = torch.zeros(2)
+        for t in range(n - 1, -1, -1):  # frames until the hold ends
+            run = (run + 1) * hold[t]
+            left[t] = run
+        out[m, :n, :, 0] = hold
+        out[m, :n, :, 1] = torch.clamp(left / fps, max=cfg.obs_release_horizon)
+    return out.to(cmd.device)
+
+
+class FingerGrasp(HandGrasp):
+    """The finger grasp of a live ACP env (``cfg.grasp`` a ``FingerGraspCfg``). Per physics substep (before the actuators are written): the grip centre of
+    every hand, the close trigger / release, the command u ramp and the flexion joint targets 1.40 u of the hand entities. ``core.held`` = closed (logs /
+    replay), ``core.force`` = the hand's terrain contact force, ``core.anchor`` = the point of the held bar's axis next to the grip centre."""
+
+    def __init__(self, cfg: FingerGraspCfg, env):
+        super().__init__(cfg, env)  # the hold tables, bars, statistics, ``core`` (its state is overwritten here)
+        self.hands = [env.scene[n] for n in cfg.hand_entities]
+        self.finger_ids = [h.find_joints(list(cfg.flexion_joints))[0] for h in self.hands]
+        dev = self.device
+        N = env.num_envs
+        self.mount_pos = torch.tensor([HAND_MOUNT[s][0] for s in ("left", "right")], device=dev)
+        self.mount_quat = torch.tensor([HAND_MOUNT[s][1] for s in ("left", "right")], device=dev)
+        self.grip_center = torch.tensor([GRIP_CENTER_BASE[s] for s in ("left", "right")], device=dev)
+        self.sensors = [env.scene[f"acp_{s}_hand_contact"] for s in ("left", "right")]
+        self.u = torch.zeros(N, 2, device=dev)
+        self.closed = torch.zeros(N, 2, dtype=torch.bool, device=dev)
+        self.count = torch.zeros(N, 2, dtype=torch.long, device=dev)
+        self.hold_t = torch.zeros(N, 2, device=dev)
+        self.release_s = torch.zeros(N, 2, device=dev)
+        self.hand_force = torch.zeros(N, 2, 3, device=dev)
+        self.axis_dist = torch.full((N, 2), 9.0, device=dev)
+        self.finger_q = torch.zeros(N, 2, device=dev)
+        self.cmd.table_grasp = grasp_state_table(cfg, self.cmd, self.table, self.clip_row)  # the policy observation (env term and imagination)
+        self.step_acc.update({k: torch.zeros((), device=dev) for k in ("closed", "triggers", "u")})
+        self.ep.update({k: torch.zeros(N, 2, device=dev) for k in ("closed", "triggers")})
+
+    def prepare(self) -> None:
+        super().prepare()
+        cmd = self.cmd
+        self.release_s = cmd.table_grasp[cmd.motion_ids, cmd.frame_index][..., 1]
+
+    @torch.no_grad()
+    def apply(self) -> None:
+        from mjlab.utils.lab_api.math import quat_apply
+
+        cfg, dt = self.cfg, self.env.physics_dt
+        pos = torch.stack([h.data.root_link_pos_w for h in self.hands], 1)  # (N, 2, 3)
+        quat = torch.stack([h.data.root_link_quat_w for h in self.hands], 1)
+        p = pos + quat_apply(quat, self.grip_center.expand_as(pos))
+        idx = self.bar_id.clamp(min=0)
+        c, R, half = self.bar_center[idx] + self.origin.unsqueeze(1), self.bar_rot[idx], self.bar_half[idx]
+        pl = torch.einsum("...ji,...j->...i", R, p - c)
+        dist = torch.where(pl[..., 2].abs() <= half[..., 2], pl[..., :2].norm(dim=-1), torch.full_like(pl[..., 0], 9.0))
+        force = torch.stack([s.data.force[:, 0] for s in self.sensors], 1)  # (N, 2, 3) net terrain force on the hand
+        fn = force.norm(dim=-1)
+        elig = self.bar_id >= 0
+        near = elig & (dist <= cfg.trigger_dist) & (fn > cfg.trigger_force)
+        self.count = torch.where(near, self.count + 1, torch.zeros_like(self.count))
+        trig = ~self.closed & (self.count >= cfg.trigger_substeps)
+        release = self.closed & (~elig | (self.release_s <= max(cfg.open_lead_s, 0.0)) | (self.bar_id != self.core.bar))
+        if cfg.hold_when_loaded:
+            keep = release & elig & (fn > cfg.hold_force) & (self.hold_t < cfg.hold_max_s)
+            self.hold_t = torch.where(keep, self.hold_t + dt, torch.zeros_like(self.hold_t))
+            release = release & ~keep
+        self.closed = (self.closed | trig) & ~release
+        self.core.bar = torch.where(trig, self.bar_id, torch.where(self.closed, self.core.bar, torch.full_like(self.core.bar, -1)))
+        self.u = self.u + torch.clamp(self.closed.float() - self.u, -dt / cfg.open_time, dt / cfg.close_time)
+        for k, h in enumerate(self.hands):
+            h.set_joint_position_target((cfg.closed_angle * self.u[:, k]).unsqueeze(-1).expand(-1, len(self.finger_ids[k])), joint_ids=self.finger_ids[k])
+            self.finger_q[:, k] = h.data.joint_pos[:, self.finger_ids[k]].mean(-1) / cfg.closed_angle
+        # logs / replay
+        self.core.held, self.core.force, self.core.engaged = self.closed, force, trig
+        self.core.anchor = c + torch.einsum("...ij,...j->...i", R, torch.cat((torch.zeros_like(pl[..., :2]), pl[..., 2:3].clamp(-half[..., 2:3], half[..., 2:3])), -1))
+        self.grip_pos, self.hand_force, self.axis_dist = p, force, dist
+        ep, acc = self.ep, self.step_acc
+        ef, cl = elig.float(), self.closed.float()
+        ep["eligible"] += ef
+        ep["held"] += cl * ef
+        ep["closed"] += cl
+        ep["force"] += fn * cl
+        ep["triggers"] += trig.float()
+        ep["engages"] += trig.float()
+        acc["eligible"] += ef.sum()
+        acc["held"] += (cl * ef).sum()
+        acc["closed"] += cl.sum()
+        acc["force"] += (fn * cl).sum()
+        acc["triggers"] += trig.float().sum()
+        acc["u"] += self.u.sum()
+        acc["n"] += ef.numel()
+
+    @torch.no_grad()
+    def snap_hands(self, env_ids: torch.Tensor) -> None:
+        """Put the hands of ``env_ids`` on their wrists (the weld pose), open, at the wrist velocity (needs fresh kinematics of the robot)."""
+        from mjlab.utils.lab_api.math import quat_apply, quat_mul
+
+        data = self.robot.data
+        for k, h in enumerate(self.hands):
+            b = self.body_ids[k]
+            wp, wq = data.body_link_pos_w[env_ids, b], data.body_link_quat_w[env_ids, b]
+            wv, ww = data.body_link_lin_vel_w[env_ids, b], data.body_link_ang_vel_w[env_ids, b]
+            off = quat_apply(wq, self.mount_pos[k].expand_as(wp))
+            hq = quat_mul(wq, self.mount_quat[k].expand_as(wq))
+            h.write_root_link_pose_to_sim(torch.cat((wp + off, hq), -1), env_ids=env_ids)
+            h.write_root_link_velocity_to_sim(torch.cat((wv + torch.cross(ww, off, dim=-1), ww), -1), env_ids=env_ids)
+            q0 = h.data.default_joint_pos[env_ids]
+            h.write_joint_state_to_sim(q0, torch.zeros_like(q0), env_ids=env_ids)
+            h.set_joint_position_target(torch.zeros(len(env_ids), len(self.finger_ids[k]), device=self.device), joint_ids=self.finger_ids[k], env_ids=env_ids)
+
+    def _clear(self, env_ids: torch.Tensor) -> None:
+        self.u[env_ids] = 0.0
+        self.closed[env_ids] = False
+        self.count[env_ids] = 0
+        self.hold_t[env_ids] = 0.0
+        self.core.reset(env_ids)
+
+    @torch.no_grad()
+    def reset(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+        ep = self.ep
+        log = {}
+        if len(env_ids) > 0:
+            log = {"Grasp/closed_of_eligible": ep["held"][env_ids].sum() / ep["eligible"][env_ids].sum().clamp(min=1.0),
+                   "Grasp/mean_force_closed": ep["force"][env_ids].sum() / ep["closed"][env_ids].sum().clamp(min=1.0),
+                   "Grasp/closes_per_episode": ep["triggers"][env_ids].sum(-1).mean()}
+        for v in ep.values():
+            v[env_ids] = 0.0
+        self._clear(env_ids)
+        self.env.sim.forward()
+        self.snap_hands(env_ids)
+        self.env.sim.forward()
+        return log
+
+    def release(self, env_ids: torch.Tensor) -> None:
+        self._clear(env_ids)
+        self.snap_hands(env_ids)
+        self.env.sim.forward()
+
+    def pop_step_stats(self) -> dict[str, torch.Tensor]:
+        a = self.step_acc
+        out = {"grasp_eligible_frac": a["eligible"] / a["n"].clamp(min=1.0), "grasp_held_of_eligible": a["held"] / a["eligible"].clamp(min=1.0),
+               "grasp_closed_frac": a["closed"] / a["n"].clamp(min=1.0), "grasp_force_mean_N": a["force"] / a["closed"].clamp(min=1.0),
+               "grasp_closes_per_1k_substeps": 1000 * a["triggers"] / a["n"].clamp(min=1.0), "grasp_u_mean": a["u"] / a["n"].clamp(min=1.0),
+               "grasp_at_cap_frac": torch.zeros((), device=self.device), "grasp_slips_per_held": torch.zeros((), device=self.device)}
+        for v in a.values():
+            v.zero_()
+        return out
+
+    def contact_flags(self, threshold: float) -> torch.Tensor:
+        """(N, 2) the hand entities touch the terrain with |F_z| > threshold over the sensor history (the hand columns of the measured contact)."""
+        return torch.stack([s.data.force_history[:, 0, :, 2].abs().amax(-1) > threshold for s in self.sensors], -1)
+
+
+def apply_finger_grasp(cfg) -> None:
+    """Add the DH116S hands to an RP1 ACP env cfg whose ``grasp`` is a ``FingerGraspCfg``: the hand entities (``assets.acp_rp1.get_dh116s_hand_spec``), their
+    flexion actuators, the welds to the wrist links (scene spec edit), a terrain contact sensor per hand and the policy observation ``grasp_state``."""
+    from functools import partial
+
+    import mujoco
+    from mjlab.actuator import BuiltinPdActuatorCfg
+    from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
+    from mjlab.managers import ObservationTermCfg
+    from mjlab.sensor import ContactMatch, ContactSensorCfg
+
+    import instinct_mj.tasks.acp.mdp as acp_mdp
+    from instinct_mj.assets.acp_rp1 import get_dh116s_hand_spec
+
+    g: FingerGraspCfg = cfg.grasp
+    scene = cfg.scene
+    for side, ent, P in (("left", g.hand_entities[0], "L"), ("right", g.hand_entities[1], "R")):
+        scene.entities[ent] = EntityCfg(
+            init_state=EntityCfg.InitialStateCfg(pos=(0.0, 0.0, 0.5), joint_pos={".*": 0.0}, joint_vel={".*": 0.0}),
+            spec_fn=partial(get_dh116s_hand_spec, side),
+            articulation=EntityArticulationInfoCfg(
+                actuators=(BuiltinPdActuatorCfg(target_names_expr=tuple(g.flexion_joints), stiffness=g.finger_kp, damping=g.finger_kd, effort_limit=g.finger_torque),),
+                soft_joint_pos_limit_factor=1.0,
+            ),
+        )
+        scene.sensors = tuple(scene.sensors) + (ContactSensorCfg(
+            name=f"acp_{side}_hand_contact",
+            primary=ContactMatch(mode="subtree", pattern=f"{P}_base_link", entity=ent),
+            secondary=ContactMatch(mode="body", pattern="terrain"),
+            fields=("force",), reduce="netforce", history_length=4,
+        ),)  # fmt: skip
+    edit = scene.spec_fn
+
+    def spec_fn(spec: mujoco.MjSpec) -> None:
+        if edit is not None:
+            edit(spec)
+        for side, ent, P, wrist in (("left", g.hand_entities[0], "L", g.hand_links[0]), ("right", g.hand_entities[1], "R", g.hand_links[1])):
+            e = spec.add_equality(type=mujoco.mjtEq.mjEQ_WELD, name1=f"robot/{wrist}", name2=f"{ent}/{P}_base_link", objtype=mujoco.mjtObj.mjOBJ_BODY)
+            e.name = f"{side}_hand_weld"
+            e.data[:11] = [0.0, 0.0, 0.0, *HAND_MOUNT[side][0], *HAND_MOUNT[side][1], 1.0]
+            e.solref = list(g.weld_solref)
+
+    scene.spec_fn = spec_fn
+    cfg.observations["policy"].terms["grasp_state"] = ObservationTermCfg(func=acp_mdp.grasp_state, params={"command_name": g.contacts_command})

@@ -50,7 +50,7 @@ from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
 from .buffer import ACPReplayBuffer
 from .geo_contact import GeometricContact
 from .sdf_contact import get_sdf_contact
-from .mdp import ODO_HIST, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, AcpDims, planned_contact_error, targets_to_world
+from .mdp import ODO_HIST, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, AcpDims, acp_dims, planned_contact_error, targets_to_world
 from .motion import NUM_CONTACT, PELVIS
 from .rays import ScanFloorRunningNorm
 from .robot_profile import G1, env_profile
@@ -172,6 +172,27 @@ def to_host(groups: dict[str, dict[str, list]]) -> dict[str, dict[str, list[floa
     return {g: {k: [next(host) if torch.is_tensor(v) else float(v) for v in xs] for k, xs in lists.items()} for g, lists in groups.items()}
 
 
+def pad_state_dict(state: dict, current: dict, pad: int, what: str) -> dict:
+    """``state`` with every tensor that is ``pad`` shorter than the current one along one dimension (the policy input of a checkpoint from before
+    the finger-grasp observation, appended last) extended at the end: weights / means with 0, variances / standard deviations with 1."""
+    out, padded = {}, []
+    for k, v in state.items():
+        cur = current.get(k)
+        if torch.is_tensor(v) and cur is not None and v.dim() == cur.dim() and v.shape != cur.shape:
+            diff = [i for i in range(v.dim()) if v.shape[i] != cur.shape[i]]
+            if len(diff) == 1 and cur.shape[diff[0]] - v.shape[diff[0]] == pad:
+                new = torch.full_like(cur, 1.0 if ("var" in k.lower() or "std" in k.lower()) else 0.0)
+                idx = [slice(None)] * v.dim()
+                idx[diff[0]] = slice(0, v.shape[diff[0]])
+                new[tuple(idx)] = v.to(new)
+                v = new
+                padded.append(k)
+        out[k] = v
+    if padded:
+        print(f"[load] {what}: padded the finger-grasp observation entries ({pad}) of {padded}", flush=True)
+    return out
+
+
 class ACPRunner:
     """Trainer / play-time policy holder of the task (registered as the task's ``runner_entry_point``).
 
@@ -192,7 +213,7 @@ class ACPRunner:
         c = self.cfg
         self.unwrapped = env.unwrapped
         # the joint-count dependent sizes (G1 23, RP1 24) and the slices of the policy observation
-        self.dims = AcpDims(len(self.unwrapped.scene["robot"].joint_names))
+        self.dims = acp_dims(self.unwrapped)
         self.planner_proprio = self.dims.planner_proprio
         self.targets_slice, self.goal_slice = policy_obs_slices(self.dims)
         policy_cfg = c["policy"]
@@ -619,11 +640,11 @@ class ACPRunner:
             bp, bR, _, bw = mdp.base_of(fk)
             return torch.cat((o_hist[:, 1:], mdp.add_noise(mdp.proprio(bR, bw, S[4], S[5], a_prev, xi)).unsqueeze(1)), 1)
 
-        def _assemble(o_hist, scan, tgt, valid, goal_noisy, use_planner_tgt):
+        def _assemble(o_hist, scan, tgt, valid, goal_noisy, use_planner_tgt, grasp=None):
             t27 = mdp.noisy_targets(tgt, valid)
             if use_planner_tgt is not None:  # per env: the planner's targets (no noise) or the reference ones
                 t27 = torch.where(use_planner_tgt[0].unsqueeze(-1), use_planner_tgt[1].flatten(1), t27)
-            return mdp.policy_obs(o_hist, mdp.noisy_tracker_scan(mdp.tracker_scan(scan)), t27, goal_noisy)
+            return mdp.policy_obs(o_hist, mdp.noisy_tracker_scan(mdp.tracker_scan(scan)), t27, goal_noisy, grasp)
 
         def _step_wm(S, fk, a, a_prev, xi_n, cmd=None, contact0=None):
             """One world-model step from ``S`` (``fk``: its ``kin.forward_all``) on the raw policy action. Returns the action, the predicted state, ITS ``kin.forward_all``
@@ -1081,7 +1102,7 @@ class ACPRunner:
                 ptgt, pvalid, use = self._plan(o_hist, scan, goal_noisy, eta_obs, observation_only=not plan_rew and graph_eta is None)  # (the captured path: always the full batch)
                 Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
                 choice = (use, ptgt)
-            obs = self.assemble(o_hist, scan, tgt, valid, goal_noisy, choice)
+            obs = self.assemble(o_hist, scan, tgt, valid, goal_noisy, choice, mdp.grasp_obs(f, phase))
             a = self.ac.actor(self.pol_norm(obs))
             if c["imagine_action_noise"] > 0:
                 a = a + c["imagine_action_noise"] * torch.randn_like(a)
@@ -1569,6 +1590,11 @@ class ACPRunner:
         """Load the policy (actor-critic, its optimizer, the normalizers, the iteration): all that play needs. The sidecar is read by
         ``setup_training`` (``learn``)."""
         loaded_dict = torch.load(path, weights_only=True)
+        if self.dims.grasp_dims:  # a checkpoint of the observation without the finger-grasp entries (appended last): their input weights / statistics are padded
+            loaded_dict["model_state_dict"] = pad_state_dict(loaded_dict["model_state_dict"], self.ac.state_dict(), self.dims.grasp_dims, "actor-critic")
+            key = "policy_normalizer_state_dict"
+            if key in loaded_dict:
+                loaded_dict[key] = pad_state_dict(loaded_dict[key], self.normalizers["policy"].state_dict(), self.dims.grasp_dims, "policy normalizer")
         self.ac.load_state_dict(loaded_dict["model_state_dict"])
         opt_state = loaded_dict["optimizer_state_dict"]
         if opt_state.get("muon_adam", False):

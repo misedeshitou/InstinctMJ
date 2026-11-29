@@ -72,6 +72,23 @@ def get_acp_rp1_spec(simplified_collision: bool = False) -> mujoco.MjSpec:
     return spec
 
 
+def get_dh116s_hand_spec(side: str) -> mujoco.MjSpec:
+    """The DH116S hand of ``side`` alone (``dh116s_<side>.xml`` of ``scripts/acp/build_rp1_dh116s.py``, generated next to ``robot_24dof.xml``): free base
+    ``<L|R>_base_link``, 11 finger joints (distal / thumb rotation through joint equalities), palm box + phalanx capsules. The actuators are stripped
+    (mjlab adds the flexion actuators of the task); collision as the robot (contype 2 / conaffinity 1: no self-collision, the terrain collides)."""
+    path = ACP_RP1_DIR / f"dh116s_{side}.xml"
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} is missing: run `python -m instinct_mj.scripts.acp.build_rp1_dh116s --urdf <rp1_dh116s.urdf>`.")
+    spec = mujoco.MjSpec.from_file(str(path))
+    spec.meshdir = str(ACP_RP1_DIR)
+    for actuator in list(spec.actuators):
+        spec.delete(actuator)
+    for g in spec.geoms:
+        if g.contype or g.conaffinity:
+            g.contype, g.conaffinity = 2, 1
+    return spec
+
+
 def write_acp_rp1_mjcf(simplified_collision: bool = False) -> str:
     """The stripped model as a flat MJCF file (``~/.cache/instinct_mj``, content-addressed) for the kinematics of the motion reference
     (``robot_model_path``: absolute mesh directory)."""

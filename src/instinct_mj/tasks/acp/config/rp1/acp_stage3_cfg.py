@@ -10,7 +10,7 @@ from instinct_mj.rl.acp.robot_profile import RP1
 from instinct_mj.tasks.acp.acp_stage3_env_cfg import AcpStage3EnvCfg, AcpStage3SceneCfg
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _set_motion_terrain
 
-from instinct_mj.tasks.acp.grasp import GraspCfg
+from instinct_mj.tasks.acp.grasp import FingerGraspCfg, GraspCfg, apply_finger_grasp
 
 from .acp_tracking_cfg import apply_rp1_terms, make_scene_cfg, rp1_grasp_cfg
 
@@ -30,6 +30,8 @@ class RP1AcpStage3V1EnvCfg(AcpStage3EnvCfg):
     def __post_init__(self):
         apply_rp1_terms(self)
         _set_motion_terrain(self)
+        if isinstance(self.grasp, FingerGraspCfg):
+            apply_finger_grasp(self)
 
 
 @dataclass(kw_only=True)

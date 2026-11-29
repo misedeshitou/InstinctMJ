@@ -34,6 +34,7 @@ class ACPMotion(MotionLib):
         self.table_fps, self.table_num_frames, self.table_age = contacts.table_fps, contacts.table_num_frames, contacts.table_age
         self.table_flag, self.table_valid, self.table_pos = contacts.table_flag, contacts.table_valid, contacts.table_pos_w
         self.footprint_x, self.footprint_y = contacts.cfg.footprint_x, contacts.cfg.footprint_y
+        self.table_grasp = getattr(contacts, "table_grasp", None)  # the finger-grasp observation table (``grasp.FingerGrasp``), None without it
 
     def table_index(self, f: torch.Tensor, phase: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """(motion id, sidecar frame) of the reference time ``(f - clip_start + phase) / framerate`` (``frame_index`` of the env)."""

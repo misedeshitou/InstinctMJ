@@ -9,7 +9,7 @@ from instinct_mj.rl.supermimic.terrain import HeightScanner, load_or_build_heigh
 from instinct_mj.tasks.acp.mdp.rewards import measured_contact_flags
 
 from .kinematics import ACPKinematics
-from .mdp import NUM_MASS, ACPMDP, AcpDims
+from .mdp import NUM_MASS, ACPMDP, AcpDims, acp_dims
 from .motion import ACPMotion
 from .rays import ExactHeightScanner
 from .robot_profile import CONTACT_BODIES, env_profile
@@ -39,7 +39,7 @@ class ACPSimReader(SimReader):
         self.goal_term = env.command_manager.get_term(GOAL_COMMAND)
         self.contact_threshold = env.reward_manager.get_term_cfg("track_contact_label").params["force_threshold"]
         self.has_delay = all(actuator._delay_buffer is not None for actuator in self.robot.actuators)
-        self.dims = AcpDims(len(self.robot.joint_names))
+        self.dims = acp_dims(env)
         self.torso_link = env_profile(env).torso_link
 
     def mass_bodies(self) -> tuple[list[int], list[str]]:

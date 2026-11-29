@@ -38,11 +38,20 @@ OBS_TERMS = ("base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "las
 NUM_MASS = 13  # bodies of the mass context: the torso and the 12 leg links (hip pitch / roll / yaw, knee, ankle pitch / roll)
 
 
+def acp_dims(env) -> "AcpDims":
+    """The sizes of a live env: its robot joints and the finger-grasp observation (the ``grasp_state`` term of the policy group)."""
+    env = env.unwrapped if hasattr(env, "unwrapped") else env
+    grasp = 4 if "grasp_state" in env.cfg.observations["policy"].terms else 0
+    return AcpDims(len(env.scene["robot"].joint_names), grasp_dims=grasp)
+
+
 @dataclass(frozen=True)
 class AcpDims:
     """Sizes of the task for a robot of ``num_j`` joints (G1: 23, the wrists of the playground G1 are welded; RP1: 24); all joints are action joints."""
 
     num_j: int
+    grasp_dims: int = 0
+    """Finger-grasp observation (``grasp_state``: 2 per hand) appended after the goal command (0: none, the observation of the earlier runs)."""
 
     @property
     def act_dim(self) -> int:
@@ -66,7 +75,7 @@ class AcpDims:
 
     @property
     def policy_obs_dim(self) -> int:
-        return self.planner_proprio + 63 + 3 * NUM_CONTACT + 3
+        return self.planner_proprio + 63 + 3 * NUM_CONTACT + 3 + self.grasp_dims
 
     @property
     def state_dim(self) -> int:
@@ -200,7 +209,7 @@ class ACPMDP:
         self.soft_lo, self.soft_hi = limits[:, 0].to(device), limits[:, 1].to(device)
         action_term = env.action_manager.get_term("joint_pos")
         self.act_ids = action_term.target_ids.to(device)
-        self.dims = d = AcpDims(len(robot.joint_names))
+        self.dims = d = acp_dims(env)
         assert len(self.act_ids) == d.act_dim, "every joint of the robot is an action joint"
         self.sel = torch.zeros(d.num_j, d.act_dim, device=device)  # action index -> joint index
         self.sel[self.act_ids, torch.arange(d.act_dim, device=device)] = 1.0
@@ -341,11 +350,23 @@ class ACPMDP:
     def noisy_tracker_scan(self, scan63: torch.Tensor) -> torch.Tensor:
         return scan63 + self.scan_noise * (2 * torch.rand_like(scan63) - 1)
 
-    def policy_obs(self, o_hist: torch.Tensor, scan63: torch.Tensor, targets27: torch.Tensor, goal3: torch.Tensor) -> torch.Tensor:
+    def grasp_obs(self, f: torch.Tensor, phase: torch.Tensor) -> torch.Tensor | None:
+        """The ``grasp_state`` observation of the reference frame (the env term's table, ``FingerGrasp``), (B, grasp_dims); None without it."""
+        if not self.dims.grasp_dims:
+            return None
+        table = getattr(self.motion, "table_grasp", None)
+        if table is None:
+            return torch.zeros(f.shape[0], self.dims.grasp_dims, device=f.device)
+        return table[self.motion.table_index(f, phase)].flatten(1)
+
+    def policy_obs(self, o_hist: torch.Tensor, scan63: torch.Tensor, targets27: torch.Tensor, goal3: torch.Tensor, grasp: torch.Tensor | None = None) -> torch.Tensor:
         """Flat ``policy`` observation group (policy_obs_dim; 468 for the G1) in the env's term order and flattening: the 5-step histories (oldest
         first, time major) of base_ang_vel, projected_gravity, joint_pos, joint_vel, last_action (from ``o_hist`` (B, 5, proprio_dim)), then the
         tracker height scan, the contact targets and the goal command."""
         hist = [o_hist[..., a:b].flatten(1) for a, b in self.dims.proprio_blocks]
+        if self.dims.grasp_dims:  # the finger-grasp observation after the goal (zeros where it is not given, e.g. the goal envs of Stage 3)
+            g = grasp if grasp is not None else torch.zeros(goal3.shape[0], self.dims.grasp_dims, device=goal3.device, dtype=goal3.dtype)
+            return torch.cat((*hist, scan63, targets27, goal3, g), -1)
         return torch.cat((*hist, scan63, targets27, goal3), -1)
 
     # ---------------- odometry (actor-side pelvis pose) ----------------

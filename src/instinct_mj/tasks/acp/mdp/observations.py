@@ -146,3 +146,13 @@ def reference_contact_flags(env: ManagerBasedRlEnv, command_name: str) -> torch.
     """Instantaneous reference contact flags, (N, 9)."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     return term.ref_contact_flag.float()
+
+
+def grasp_state(env, command_name: str) -> torch.Tensor:
+    """Finger grasp (``grasp.FingerGrasp``), per hand (left, right): [the reference holds a ladder bar (0 / 1), time until the reference releases it [s]
+    (capped, 0 when not holding)], (N, 4); zeros without the table (no finger grasp)."""
+    term = env.command_manager.get_term(command_name)
+    table = getattr(term, "table_grasp", None)
+    if table is None:
+        return torch.zeros(env.num_envs, 4, device=env.device)
+    return table[term.motion_ids, term.frame_index].flatten(1)
