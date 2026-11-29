@@ -3,7 +3,9 @@
 Episode mode (``--episode <clip>__<mode>_e<k>.npz``): the robot of the episode (opaque) with the reference at the same time as a translucent green ghost on the clip
 terrain, two views (side, perpendicular to the clip heading; oblique from behind), the reference feet / hands (green spheres) and the robot's (red) joined by a
 line, the pelvis / foot errors next to the thresholds of the failure terminations, a strip chart of the errors over the episode and, at the end, the terminations
-that fired (the last frame is held for 1.5 s). Played at half speed.
+that fired (the last frame is held for 1.5 s). Played at half speed. ``--top`` swaps the oblique view for a top-down one with the pelvis paths (robot red,
+reference green, the reference ahead faint); ``--decomp`` charts the foot error split into global drift / local pose / height (``foot_error.decompose``) and
+marks the moment ``foot_pos_too_far`` fires or, in a ``--free`` replay, would fire (red frame, held for 1 s, banner).
 
 Reference mode (``--clip <name>``, ``--marks repair.yaml`` marks the frames a repair changed, ``--title`` adds a line): the reference clip alone (kinematic, no policy) on its terrain with per-frame data checks: signed distance of each foot (and
 hand) collision capsule to the terrain (negative = inside), the contact flag of the sidecar, whether the foot stands on a raised block or on the ground, the
@@ -36,6 +38,11 @@ parser.add_argument("--marks", default=None, help="reference mode: frames to mar
 parser.add_argument("--side-only", action="store_true", help="reference mode: only the side view (one panel; for compare_videos)")
 parser.add_argument("--title", default=None, help="reference mode: extra line under the clip name (e.g. the dataset version)")
 parser.add_argument("--close", action="store_true", help="episode mode: close-up side view on the legs (distance 1.7 m) instead of the oblique view")
+parser.add_argument("--top", action="store_true", help="episode mode: top-down view (with the pelvis paths of robot and reference) instead of the oblique view, "
+                    "to see the global drift")
+parser.add_argument("--decomp", action="store_true", help="episode mode: the strip chart shows the foot_pos_too_far error of the worse foot split into global drift "
+                    "(pelvis xy + yaw), local pose (foot relative to the pelvis) and height (foot_error.decompose), with the threshold; and the frame turns red "
+                    "where foot_pos_too_far fires / would fire (a --free replay), the moment is held for 1 s")
 args = parser.parse_args()
 os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
 
@@ -104,6 +111,7 @@ def build(with_terrain: bool) -> mujoco.MjModel:
     m = spec.compile()
     m.vis.global_.offwidth, m.vis.global_.offheight = PW, PH
     m.vis.quality.shadowsize = 2048
+    m.vis.headlight.ambient[:], m.vis.headlight.diffuse[:] = 0.35, 0.45  # the low side view sees the floor lit
     return m
 
 
@@ -150,6 +158,8 @@ cams[1].distance, cams[1].azimuth, cams[1].elevation = 3.0, heading + (150.0 if 
 if args.close:  # left: close side view at leg height; right: the usual side view
     cams[1].distance, cams[1].azimuth, cams[1].elevation = 3.2, heading + 90.0, -12.0
     cams[0].distance, cams[0].azimuth, cams[0].elevation = 1.7, heading + 90.0, -4.0
+if args.top:  # right: from above, the clip heading pointing up
+    cams[1].distance, cams[1].azimuth, cams[1].elevation = 5.0, heading, -89.0
 renderer = mujoco.Renderer(m, PH, PW)
 opt = mujoco.MjvOption()
 pert = mujoco.MjvPerturb()
@@ -177,12 +187,15 @@ def add_ghost(scene) -> None:
         scene.geoms[i].matid = -1
 
 
-def panels(lookat, extra, lookat_close=None) -> np.ndarray:
+def panels(lookat, extra, lookat_close=None, extra_top=None) -> np.ndarray:
+    """The two views; ``extra(scene)`` adds geoms to both, ``extra_top(scene)`` only to the top-down view (``--top``)."""
     imgs = []
     for k, cam in enumerate(cams[:1] if args.side_only else cams):
         cam.lookat[:] = lookat_close if (k == 0 and lookat_close is not None) else lookat
         renderer.update_scene(d, cam, opt)
         extra(renderer.scene)
+        if k == 1 and args.top and extra_top is not None:
+            extra_top(renderer.scene)
         imgs.append(renderer.render())
     return np.concatenate(imgs, axis=1)
 
@@ -196,12 +209,17 @@ def text_box(draw: ImageDraw.ImageDraw, xy, lines, font=FONT) -> None:
         draw.text((x + 6, y + 3 + k * h), s, fill=color, font=font)
 
 
-def chart(series, thresholds, cursor, length, labels) -> Image.Image:
-    """Strip chart of the error series (list of (values, rgb)) over the episode, threshold lines, the current step."""
+def chart(series, thresholds, cursor, length, labels, marks=(), height=CH) -> Image.Image:
+    """Strip chart of the error series (list of (values, rgb)) over the episode, threshold lines, the current step; ``marks``: (step, rgb, label)
+    vertical lines (e.g. where a termination fires)."""
     W = 2 * PW
-    img = Image.new("RGB", (W, CH), (24, 24, 28))
+    img = Image.new("RGB", (W, height), (24, 24, 28))
     dr = ImageDraw.Draw(img)
-    x0, x1, y0, y1, vmax = 50, W - 10, 8, CH - 18, 0.8
+    x0, x1, y0, y1, vmax = 50, W - 10, 8, height - 18, 0.8
+    for i, rgb, lab in marks:
+        xm = x0 + (x1 - x0) * i / max(length - 1, 1)
+        dr.line([(xm, y0), (xm, y1)], fill=rgb, width=2)
+        dr.text((xm + 3, y0), lab, fill=rgb, font=FONT)
     X = lambda i: x0 + (x1 - x0) * i / max(length - 1, 1)  # noqa: E731
     Y = lambda v: y1 - (y1 - y0) * min(v, vmax) / vmax  # noqa: E731
     for v in (0.0, 0.25, 0.5, 0.75):
@@ -216,7 +234,7 @@ def chart(series, thresholds, cursor, length, labels) -> Image.Image:
     dr.line([(X(cursor), y0), (X(cursor), y1)], fill=(255, 255, 255), width=1)
     x = x0
     for (_, rgb), lab in zip(series, labels):
-        dr.text((x, CH - 17), lab, fill=rgb, font=FONT)
+        dr.text((x, height - 17), lab, fill=rgb, font=FONT)
         x += dr.textlength(lab, font=FONT) + 24
     return img
 
@@ -245,6 +263,32 @@ def render_episode() -> None:
     reached = info.get("reached_end", False)
     limbs = (*FEET, *HANDS) if is_ladder else FEET
     e_foot_max = e["e_foot"].max(-1)
+    # ankle velocity spike of the reference per step (as in reference mode, from the recorded reference ankles)
+    ank = e["ref_link_pos"][:, list(FEET)]
+    vel = np.diff(ank, axis=0) / dt
+    frame_spike = np.zeros((L, 2))
+    if L > 3:
+        a_, b_ = vel[1:-1] - vel[:-2], vel[1:-1] - vel[2:]
+        sp = np.where((a_ * b_).sum(-1) > 0, np.minimum(np.linalg.norm(a_, axis=-1), np.linalg.norm(b_, axis=-1)), 0.0)
+        frame_spike[1:-2] = np.maximum(frame_spike[1:-2], sp)
+        frame_spike[2:-1] = np.maximum(frame_spike[2:-1], sp)
+    trig, dec, rel, marks = None, None, None, []
+    if args.decomp:
+        from instinct_mj.scripts.acp.foot_error import decompose
+
+        D = decompose(e["base_pos"], e["base_quat"], e["link_pos"][:, list(FEET)], e["ref_base_pos"], e["ref_base_quat"], e["ref_link_pos"][:, list(FEET)])
+        worst = D["n_e"].argmax(-1)
+        dec = {k: D["n_" + k][np.arange(L), worst] for k in ("e", "a", "b", "c")}
+        rel = D["rel"].max(-1)
+        hit = np.nonzero(e_foot_max[1:] > t_foot)[0]  # (step 0 is the reset state, before the first termination check)
+        trig = int(hit[0] + 1) if len(hit) else None
+        for series_, t_, rgb, lab in ((e["e_xy"], t_xy, (152, 135, 239), "base_xy"), (e["e_z"], t_z, (226, 77, 139), "base_z")):
+            h = np.nonzero(series_[1:] > t_)[0]
+            if len(h):
+                marks.append((int(h[0] + 1), rgb, lab))
+        if trig is not None:
+            marks.append((trig, (255, 70, 70), "foot_pos_too_far"))
+    held = False
     frames = []
     steps = list(range(0, L, stride)) + ([L - 1] if (L - 1) % stride else [])
     has_force = "contact_force" in e
@@ -271,9 +315,16 @@ def render_episode() -> None:
             add_sphere(scene, e["ref_base_pos"][s], 0.04, [0.1, 0.9, 0.2, 0.6])
             add_sphere(scene, e["base_pos"][s], 0.035, [0.95, 0.15, 0.1, 0.8])
 
+        def extra_top(scene, s=s):  # pelvis paths: robot (red) and reference (green) so far, the reference ahead faint
+            pts = list(range(0, L, 4))
+            for i, j in zip(pts[:-1], pts[1:]):
+                if j <= s:
+                    add_line(scene, e["base_pos"][i], e["base_pos"][j], 0.012, [0.95, 0.15, 0.1, 0.9])
+                add_line(scene, e["ref_base_pos"][i], e["ref_base_pos"][j], 0.012, [0.1, 0.9, 0.2, 0.9 if j <= s else 0.3])
+
         lookat = 0.5 * (e["ref_base_pos"][s] + e["base_pos"][s]) - np.array([0, 0, 0.25])
         lookat_close = 0.5 * (e["base_pos"][s] + e["link_pos"][s, FEET[lead if lead is not None else 0]]) if args.close else None
-        img = Image.fromarray(panels(lookat, extra, lookat_close)).convert("RGBA")
+        img = Image.fromarray(panels(lookat, extra, lookat_close, extra_top)).convert("RGBA")
         over = Image.new("RGBA", img.size, (0, 0, 0, 0))
         dr = ImageDraw.Draw(over)
         red, white, green = (255, 90, 80), (235, 235, 235), (120, 230, 120)
@@ -299,16 +350,36 @@ def render_episode() -> None:
         for n, ts in first.items():
             if ts is not None and e["ref_time"][s] >= ts:
                 lines.append((f"{n} exceeded at t={ts:.2f}s", red))
-        fs_ = frame_spike[f]
-        lines.append((f"ankle velocity spike L {fs_[0]:.2f}  R {fs_[1]:.2f} m/s", red if fs_.max() > 0.8 else white))
-        text_box(dr, (8, 8), lines)
-        if marked[f]:
-            x1 = img.size[0]
-            dr.rectangle((x1 - 250, 8 if args.side_only else 34, x1 - 8, 38 if args.side_only else 64), fill=(200, 40, 200, 220))
-            dr.text((x1 - 242, 14 if args.side_only else 40), "MODIFIED FRAME (repair)", fill=(255, 255, 255), font=FONT)
+        fs_ = frame_spike[s]
+        lines.append((f"ref ankle velocity spike L {fs_[0]:.2f}  R {fs_[1]:.2f} m/s", red if fs_.max() > 0.8 else white))
+        if dec is not None:
+            lines.append((f"foot err {dec['e'][s]:.2f} = global {dec['a'][s]:.2f} + local {dec['b'][s]:.2f} + height {dec['c'][s]:.2f} (vector sum)", white))
+            lines.append((f"foot err in the pelvis frame {rel[s]:.2f} m", col(rel[s], t_foot)))
+        strip = None
+        if dec is not None:  # the numbers in a strip under the views (two columns), the views stay clear
+            half = (len(lines) + 1) // 2
+            hi = half * (FONT.size + 4) + 10
+            strip = Image.new("RGB", (2 * PW, hi + hi % 2), (16, 16, 20))  # (even: h264)
+            di = ImageDraw.Draw(strip)
+            for k, (txt, c) in enumerate(lines):
+                di.text((8 + (k // half) * PW, 5 + (k % half) * (FONT.size + 4)), txt, fill=c, font=FONT)
+        else:
+            text_box(dr, (8, 8), lines)
         dr.text((PW + 8, 8), "green ghost / spheres = reference, red = robot", fill=green, font=FONT)
+        if args.top:
+            dr.text((PW + 8, 28), "top view: pelvis path robot (red) / reference (green)", fill=green, font=FONT)
         if args.close:
             dr.text((8, PH - 24), "close-up side view", fill=green, font=FONT)
+        if trig is not None and s >= trig:  # foot_pos_too_far fired / would have fired: red frame, a banner for the first second
+            dr.rectangle([0, 0, 2 * PW - 1, PH - 1], outline=(255, 40, 40, 255), width=7)
+            t_trig = float(e["ref_time"][trig])
+            if e["ref_time"][s] - t_trig < 1.0:
+                msg = f"foot_pos_too_far would terminate here (t={t_trig:.2f}s)" if summ.get("_meta", {}).get("free") else f"foot_pos_too_far fires (t={t_trig:.2f}s)"
+                w = dr.textlength(msg, font=FONT_BIG) + 24
+                dr.rectangle([PW - w / 2, PH - 100, PW + w / 2, PH - 64], fill=(190, 0, 0, 225))
+                dr.text((PW - w / 2 + 12, PH - 95), msg, fill=(255, 255, 255), font=FONT_BIG)
+            else:
+                dr.text((2 * PW - 330, PH - 26), f"(past foot_pos_too_far at t={t_trig:.2f}s)", fill=(255, 120, 120), font=FONT)
         if s == L - 1:
             msg = f"REACHED CLIP END, final xy err {e['e_xy'][s]:.2f} m" if reached else f"TERMINATED: {', '.join(ended) or 'step limit'}  @ t={e['ref_time'][s]:.2f}s"
             dr.rectangle([PW - 330, PH - 52, PW + 330, PH - 12], fill=(0, 120, 0, 200) if reached else (170, 0, 0, 210))
@@ -320,11 +391,17 @@ def render_episode() -> None:
             ch = chart([(e["link_pos"][sl, FEET[lead], 2], (90, 160, 255)), (e["ref_link_pos"][sl, FEET[lead], 2], (120, 230, 120)), (e["e_z"][sl], (255, 160, 60)),
                         (e["e_xy"][sl], (200, 120, 255))], [(t_z, (255, 160, 60))], s - i0, steps[-1] - i0 + 1,
                        ["lead ankle z robot [m]", "lead ankle z ref", f"pelvis z err (thr {t_z})", "pelvis xy err"])
+        elif dec is not None:  # the worse foot: |e| and its parts (dark-surface steps of the categorical slots blue / orange / aqua)
+            ch = chart([(dec["e"], (235, 235, 235)), (dec["a"], (51, 140, 237)), (dec["b"], (231, 102, 36)), (dec["c"], (0, 168, 136))], [(t_foot, (255, 70, 70))], s, L,
+                       [f"foot err |e| (thr {t_foot})", "global drift |a| (pelvis xy + yaw)", "local pose |b| (foot vs pelvis)", "height |c|"], marks=marks, height=CH + 20)
         else:
             ch = chart([(e_foot_max, (255, 160, 60)), (e["e_z"], (90, 160, 255)), (e["e_xy"], (200, 120, 255))], [(t_foot, (255, 160, 60)), (t_z, (90, 160, 255))], s, L,
                        [f"max foot err (thr {t_foot})", f"pelvis z err (thr {t_z})", f"pelvis xy err (thr {t_xy})"])
-        frame = np.concatenate([np.asarray(img), np.asarray(ch)], axis=0)
+        frame = np.concatenate([np.asarray(img)] + ([np.asarray(strip)] if strip is not None else []) + [np.asarray(ch)], axis=0)
         frames.append(frame)
+        if trig is not None and s >= trig and not held:  # hold the moment for 1 s
+            frames += [frame] * 25
+            held = True
     frames += [frames[-1]] * int(1.5 * 25)
     write(frames, args.out)
 
