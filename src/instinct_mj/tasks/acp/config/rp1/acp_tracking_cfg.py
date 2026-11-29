@@ -80,11 +80,12 @@ def motion_folder() -> str:
 
 
 def rp1_grasp_cfg() -> GraspCfg | None:
-    """The hand grasp of the RP1 tasks (``grasp.GraspCfg`` defaults: the ladder clips, 250 N per hand); ``ACP_GRASP=0`` (for this process only) turns it off.
+    """The external-force hand grasp (``grasp.GraspCfg``: capped spring on xfrc_applied, the ladder clips, 250 N per hand). Off by default (superseded
+    by the finger grasp of the RP1 + DH116S hand model, see videos/grasp_constraint/DESIGN.md); ``ACP_GRASP=1`` (for this process only) turns it on.
     Read when the config is built."""
-    if os.environ.get("ACP_GRASP", "1").strip().lower() in ("0", "off", "false", "no"):
-        return None
-    return GraspCfg()
+    if os.environ.get("ACP_GRASP", "0").strip().lower() in ("1", "on", "true", "yes"):
+        return GraspCfg()
+    return None
 
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
@@ -195,7 +196,7 @@ def apply_rp1_terms(cfg: acp_cfg.AcpTrackEnvCfg) -> None:
 @dataclass(kw_only=True)
 class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     """Stage 1 on RP1 (``Instinct-ACP-Track-RP1-v1``): ``G1AcpTrackV1EnvCfg`` with the RP1 robot. The RP1 collision geometry is capsules only, so
-    there is no simplified-collision switch. The hands can hold the ladder bars (``grasp``, ``rp1_grasp_cfg``; Stage 2 and the play cfg inherit it)."""
+    there is no simplified-collision switch. ``grasp``: the external-force hand grasp, off unless ``ACP_GRASP=1`` (``rp1_grasp_cfg``; Stage 2 and the play cfg inherit it)."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=4096))
     robot_profile: str = RP1.name
