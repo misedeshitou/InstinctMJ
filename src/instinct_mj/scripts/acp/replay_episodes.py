@@ -46,6 +46,11 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=1500)
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0.1 robust, 0 paper)")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--free", action="store_true", help="only a FALL ends an episode: the tracking terminations (pelvis height / xy, foot, tilt to the reference, contact "
+                        "violation) get unreachable thresholds; fall = pelvis below --fall-z (terrain frame) or tilted more than --fall-tilt deg from upright. The summary lists when "
+                        "each tracking termination WOULD have fired (its training threshold).")
+    parser.add_argument("--fall-z", type=float, default=0.4)
+    parser.add_argument("--fall-tilt", type=float, default=70.0)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     paper = args.mode == "paper"
@@ -63,6 +68,13 @@ def main() -> None:
         for actuator in cfg.scene.entities["robot"].articulation.actuators:
             actuator.delay_max_lag = 0
         cfg.events["reset_robot"].params["randomize_velocity_range"] = {}
+    train_thresholds = {n: {k: v for k, v in cfg.terminations[n].params.items() if isinstance(v, (int, float, bool))}
+                        for n in ("base_pos_too_far", "base_pg_too_far", "base_xy_too_far", "foot_pos_too_far") if cfg.terminations.get(n) is not None}
+    if args.free:  # (the terms stay registered: the runner reads their parameters)
+        for n, key in (("base_pos_too_far", "distance_threshold"), ("base_xy_too_far", "distance_threshold"), ("foot_pos_too_far", "distance_threshold"),
+                       ("base_pg_too_far", "projected_gravity_threshold"), ("contact_violation", "threshold")):
+            if cfg.terminations.get(n) is not None:
+                cfg.terminations[n].params[key] = 1e9
     env = load_env_cls(args.task)(cfg=cfg, device=device)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
@@ -86,8 +98,8 @@ def main() -> None:
     cmd = env.command_manager.get_term(CONTACTS_COMMAND)
     tm = env.termination_manager
     term_names = [n for n in tm.active_terms if n not in ("time_out", "dataset_exhausted")]
-    thresholds = {n: dict(tm.get_term_cfg(n).params) for n in ("base_pos_too_far", "base_pg_too_far", "base_xy_too_far", "foot_pos_too_far") if n in term_names}
-    thresholds = {n: {k: v for k, v in p.items() if isinstance(v, (int, float, bool))} for n, p in thresholds.items()}
+    thresholds = train_thresholds  # the training thresholds (also in --free mode, for the would-have-fired analysis)
+    mode_tag = args.mode + ("_free" if args.free else "")
     joint_names = list(env.scene["robot"].joint_names)
     free_q, joint_q = reader.free_q, reader.joint_q
     weights0 = mb._motion_weights.clone()
@@ -133,7 +145,7 @@ def main() -> None:
     record()
     active = torch.ones(N, dtype=torch.bool, device=device)
     last = torch.full((N,), -1, dtype=torch.long, device=device)
-    fired = torch.zeros(N, len(term_names) + 1, dtype=torch.bool, device=device)
+    fired = torch.zeros(N, len(term_names) + 2, dtype=torch.bool, device=device)
     reached = torch.zeros(N, dtype=torch.bool, device=device)
     steps = 0
     while steps < args.max_steps and bool(active.any()):
@@ -144,12 +156,16 @@ def main() -> None:
         S1 = reader.state()
         bad = ~torch.stack([torch.isfinite(x).flatten(1).all(-1) for x in S1]).all(0)
         record()
-        done = (tm.dones | bad) & active
+        fall = torch.zeros(N, dtype=torch.bool, device=device)
+        if args.free:
+            up = quat_apply_inverse(cmd.base_quat_w, gravity)[:, 2]  # -cos(tilt from upright)
+            fall = ((cmd.base_pos_w[:, 2] - origin[:, 2]) < args.fall_z) | (up > -np.cos(np.radians(args.fall_tilt)))
+        done = (tm.dones | bad | fall) & active
         if done.any():
             d_ids = done.nonzero().squeeze(-1)
-            failed = env.reset_terminated[d_ids] | bad[d_ids]
+            failed = env.reset_terminated[d_ids] | bad[d_ids] | fall[d_ids]
             reached[d_ids] = (tm.get_term("dataset_exhausted")[d_ids] | tm.get_term("time_out")[d_ids]) & ~failed
-            fired[d_ids] = torch.stack([tm.get_term(n)[d_ids] for n in term_names] + [bad[d_ids]], -1)
+            fired[d_ids] = torch.stack([tm.get_term(n)[d_ids] for n in term_names] + [bad[d_ids], fall[d_ids]], -1)
             last[d_ids] = steps
             active[d_ids] = False
             # finished envs keep stepping (no reset): their recording past ``last`` is ignored
@@ -157,21 +173,31 @@ def main() -> None:
     out = os.path.expanduser(args.out)
     os.makedirs(out, exist_ok=True)
     arrays = {key: torch.stack(v, 1).cpu().numpy() for key, v in rec.items()}
-    summary_path = os.path.join(out, f"summary_{args.mode}.yaml")
+    summary_path = os.path.join(out, f"summary_{mode_tag}.yaml")
     summary = yaml.safe_load(open(summary_path)) if os.path.exists(summary_path) else {}
-    summary["_meta"] = dict(checkpoint=args.checkpoint, task=args.task, dataset=dataset, mode=args.mode, noise=noise, thresholds=thresholds, control_dt=float(env.step_dt))
+    summary["_meta"] = dict(checkpoint=args.checkpoint, task=args.task, dataset=dataset, mode=mode_tag, noise=noise, thresholds=thresholds, control_dt=float(env.step_dt),
+                            free=args.free, fall_z=args.fall_z, fall_tilt=args.fall_tilt)
     for i in range(N):
         k, e = int(env_clip[i]), i % E
         L = int(last[i]) + 1
-        tag = f"{names[k]}__{args.mode}_e{e}"
+        tag = f"{names[k]}__{mode_tag}_e{e}"
         np.savez_compressed(os.path.join(out, tag + ".npz"), joint_names=np.array(joint_names), contact_bodies=np.array(CONTACT_BODIES), control_dt=env.step_dt,
                             **{key: v[i, :L] for key, v in arrays.items()})
-        ended = [n for n, f in zip([*term_names, "nonfinite"], fired[i].tolist()) if f]
+        ended = [n for n, f in zip([*term_names, "nonfinite", "fall"], fired[i].tolist()) if f]
         ef = arrays["e_foot"][i, :L]
-        summary[tag] = dict(clip=names[k], mode=args.mode, episode=e, steps=L - 1, clip_seconds=float(motion.clip_len[k] - 1) / float(motion.framerate), reached_end=bool(reached[i]),
+        summary[tag] = dict(clip=names[k], mode=mode_tag, episode=e, steps=L - 1, clip_seconds=float(motion.clip_len[k] - 1) / float(motion.framerate), reached_end=bool(reached[i]),
                             unfinished=bool(active[i]), ended_by=ended, end_time=float(arrays["ref_time"][i, L - 1]), end_e_z=float(arrays["e_z"][i, L - 1]),
                             end_e_xy=float(arrays["e_xy"][i, L - 1]), end_e_foot=[float(x) for x in ef[-1]], max_e_foot=float(ef.max()), max_e_z=float(arrays["e_z"][i, :L].max()),
                             max_e_xy=float(arrays["e_xy"][i, :L].max()))
+        series = {"base_pos_too_far": arrays["e_z"][i, :L], "base_xy_too_far": arrays["e_xy"][i, :L], "foot_pos_too_far": ef.max(-1), "base_pg_too_far": arrays["e_pg"][i, :L]}
+        first = {}
+        for n, v in series.items():
+            if n in thresholds:
+                t = thresholds[n].get("distance_threshold", thresholds[n].get("projected_gravity_threshold"))
+                hit = np.nonzero(v[1:] > t)[0]  # (step 0 is the reset state, before the first termination check)
+                first[n] = float(arrays["ref_time"][i, hit[0] + 1]) if len(hit) else None
+        summary[tag]["first_exceeded_s"] = first  # reference time at which every tracking termination fires / would fire (training thresholds)
+        summary[tag]["end_final_xy_ok"] = bool(arrays["e_xy"][i, L - 1] < 0.5)
         print(f"{tag:70s} steps {L - 1:4d} end {'reached' if reached[i] else ','.join(ended) or 'unfinished'}  e_z {summary[tag]['end_e_z']:.2f} e_xy {summary[tag]['end_e_xy']:.2f} "
               f"e_foot {ef[-1][0]:.2f}/{ef[-1][1]:.2f}", flush=True)
     yaml.safe_dump(summary, open(summary_path, "w"), sort_keys=False)

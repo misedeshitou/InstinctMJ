@@ -271,10 +271,16 @@ def render_episode() -> None:
             hp = [float(np.linalg.norm(e["link_pos"][s, k] - e["ref_link_pos"][s, k])) for k in HANDS]
             lines.append((f"hand err L {hp[0]:.2f}  R {hp[1]:.2f} m  (no termination)", white))
         lines.append(("contacts robot/ref  " + "  ".join(f"{LIMB_NAMES[k]} {int(e['contact'][s, k] > 0.5)}/{int(e['ref_contact'][s, k] > 0.5)}" for k in limbs), white))
+        first = info.get("first_exceeded_s") or {}
+        if summ.get("_meta", {}).get("free"):
+            lines.append(("FREE replay: only a fall ends the episode", (255, 200, 80)))
+        for n, ts in first.items():
+            if ts is not None and e["ref_time"][s] >= ts:
+                lines.append((f"{n} exceeded at t={ts:.2f}s", red))
         text_box(dr, (8, 8), lines)
         dr.text((PW + 8, 8), "green ghost / spheres = reference, red = robot", fill=green, font=FONT)
         if s == L - 1:
-            msg = "REACHED CLIP END" if reached else f"TERMINATED: {', '.join(ended) or 'step limit'}  @ t={e['ref_time'][s]:.2f}s"
+            msg = f"REACHED CLIP END, final xy err {e['e_xy'][s]:.2f} m" if reached else f"TERMINATED: {', '.join(ended) or 'step limit'}  @ t={e['ref_time'][s]:.2f}s"
             dr.rectangle([PW - 330, PH - 52, PW + 330, PH - 12], fill=(0, 120, 0, 200) if reached else (170, 0, 0, 210))
             dr.text((PW - 320, PH - 46), msg, fill=(255, 255, 255), font=FONT_BIG)
         img = Image.alpha_composite(img, over).convert("RGB")
