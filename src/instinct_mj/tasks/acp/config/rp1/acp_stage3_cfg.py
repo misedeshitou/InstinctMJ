@@ -10,7 +10,9 @@ from instinct_mj.rl.acp.robot_profile import RP1
 from instinct_mj.tasks.acp.acp_stage3_env_cfg import AcpStage3EnvCfg, AcpStage3SceneCfg
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _set_motion_terrain
 
-from .acp_tracking_cfg import apply_rp1_terms, make_scene_cfg
+from instinct_mj.tasks.acp.grasp import GraspCfg
+
+from .acp_tracking_cfg import apply_rp1_terms, make_scene_cfg, rp1_grasp_cfg
 
 
 @dataclass(kw_only=True)
@@ -21,6 +23,8 @@ class RP1AcpStage3V1EnvCfg(AcpStage3EnvCfg):
 
     scene: AcpStage3SceneCfg = field(default_factory=lambda: make_scene_cfg(AcpStage3SceneCfg, num_envs=2048))
     robot_profile: str = RP1.name
+    grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
+    """The hand grasp of the reference envs' ladder clips (the goal-reaching envs never grasp)."""
     run_name: str = "rp1AcpStage3V1"
 
     def __post_init__(self):

@@ -18,6 +18,7 @@ from instinct_mj.motion_reference.motion_reference_cfg import MotionReferenceMan
 from instinct_mj.rl.acp.robot_profile import RP1
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as _G1TerrainMotionCfg
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _pd, _set_motion_terrain
+from instinct_mj.tasks.acp.grasp import GraspCfg
 from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
@@ -76,6 +77,14 @@ def motion_folder() -> str:
     """The motion dataset of the task: ``ACP_DATASET`` if set (for this process only, e.g. a split of ``scripts/acp/split_holdout.py``),
     else ``MOTION_FOLDER``. Read when the config is built (the module-level ``motion_reference_cfg`` at import)."""
     return os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER)
+
+
+def rp1_grasp_cfg() -> GraspCfg | None:
+    """The hand grasp of the RP1 tasks (``grasp.GraspCfg`` defaults: the ladder clips, 250 N per hand); ``ACP_GRASP=0`` (for this process only) turns it off.
+    Read when the config is built."""
+    if os.environ.get("ACP_GRASP", "1").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    return GraspCfg()
 
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
@@ -186,12 +195,13 @@ def apply_rp1_terms(cfg: acp_cfg.AcpTrackEnvCfg) -> None:
 @dataclass(kw_only=True)
 class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     """Stage 1 on RP1 (``Instinct-ACP-Track-RP1-v1``): ``G1AcpTrackV1EnvCfg`` with the RP1 robot. The RP1 collision geometry is capsules only, so
-    there is no simplified-collision switch."""
+    there is no simplified-collision switch. The hands can hold the ladder bars (``grasp``, ``rp1_grasp_cfg``; Stage 2 and the play cfg inherit it)."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=4096))
     robot_profile: str = RP1.name
     episode_length_s: float = 10.0
     commands: dict = field(default_factory=lambda: acp_cfg.make_commands(require_full_clip=False))
+    grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
     run_name: str = "rp1AcpTrackV1"
 
     def __post_init__(self):
