@@ -10,13 +10,16 @@ on a rung (or, before the second foot has left it, on the floor); a limb never j
    joined first, so one still limb gets one rung), near a rung (foot: ball <= 8 cm from a rung top, or <= 5 cm above / below
    and <= 14 cm horizontally off it, or on the floor;
    hand: grip <= 30 cm from a rung axis) -> hold on that rung (the nearest). Consecutive holds of a limb on the same spot are merged.
-   A hand is pinned with its grip point on the rung (rung axis + 6 cm towards the source side, at least half upwards), a foot with its
-   ball on the rung top (floor: the floor) at the source lateral position.
+   A hand is pinned with its grip point on the rung (rung axis + 6 cm in the direction ``--grip-inner`` x (horizontal, towards the
+   climber) + ``--grip-up`` x up; default: on top, a little over to the far side, so a hand that can only push carries the body), a foot with its
+   ball ``--foot-lift`` above the rung top (floor: the floor) at the source lateral position (the sole is level with the ball; a foot
+   rolled or pitched a little sank 0.3-1.8 cm into the rung with the ball exactly on top).
 1b. A hand that lets go of a rung and grasps the SAME rung again within ``--regrasp`` s (a lateral shuffle along the rung in the
    source) keeps holding it instead: the two holds become one, pinned at their duration-weighted mean position along the rung. A shuffle
    leaves the hand free while the other hand is often reaching too (both hands off the ladder), and it adds nothing to the climb.
 2. Coverage: for every frame of the ladder phase without a held hand (foot), one hold of that pair is stretched over the gap
-   (+ ``--overlap`` frames, both held): the previous hold of a limb is kept longer or the next hold of a limb starts earlier. Only options
+   (+ ``--overlap`` frames, both held; a hand hold covers only from ``--grasp-settle`` frames after its start, so a hand-off always
+   overlaps by that much): the previous hold of a limb is kept longer or the next hold of a limb starts earlier. Only options
    that leave the limb its reach time (below; for a kept-longer hold: also if the next hold can start later and keep >= 3 frames) are taken; among them the one whose stretched frames stay closest to the source limb point.
 3. Reach time: between two holds of a limb on different spots the limb gets >= max(``--reach-min`` s, distance / ``--reach-speed``);
    a too short gap is opened by ending the earlier hold sooner where the other limb of the pair holds, else by letting the limb wait
@@ -85,6 +88,10 @@ def main():
     ap.add_argument("--reach-speed", type=float, default=1.2)
     ap.add_argument("--iters", type=int, default=30)
     ap.add_argument("--w-smooth", type=float, default=1.0, help="weight pulling each frame's joints to the previous frame's")
+    ap.add_argument("--grip-inner", type=float, default=-0.25, help="grip direction, horizontal component towards the climber (v5: 1.0)")
+    ap.add_argument("--grip-up", type=float, default=1.0, help="grip direction, upward component (v5: 0.6)")
+    ap.add_argument("--foot-lift", type=float, default=0.006, help="foot ball this far above the rung top [m]")
+    ap.add_argument("--grasp-settle", type=int, default=4, help="a hand hold covers the hand pair only from this many frames after its start")
     ap.add_argument("--regrasp", type=float, default=0.8, help="a hand re-grasping the same rung within this many s keeps holding it")
     args = ap.parse_args()
     meta = yaml.safe_load(open(args.data / "metadata.yaml"))
@@ -150,7 +157,7 @@ def main():
                     top = c + (p - c) @ ax * ax + np.array([0, 0, r])
                     dd = p - top  # the source foot often rests at rung-top height but a few cm before / behind the rung
                     if np.linalg.norm(dd) <= 0.08 or (abs(dd[2]) <= 0.05 and np.linalg.norm(dd[:2]) <= 0.14):
-                        holds[k].append([i, j, "rung", top])
+                        holds[k].append([i, j, "rung", top + np.array([0, 0, args.foot_lift])])
                 else:
                     dist, c, ax, r, perp = nearest_rung(p)
                     if dist <= 0.30:
@@ -163,7 +170,7 @@ def main():
                         if np.linalg.norm(inner) < 1e-6:
                             inner = np.array([0.0, 1.0, 0.0])
                         inner /= np.linalg.norm(inner)
-                        side = inner + np.array([0.0, 0.0, 0.6])  # over the top from the inside
+                        side = args.grip_inner * inner + np.array([0.0, 0.0, args.grip_up])  # see --grip-inner / --grip-up
                         side -= (side @ ax) * ax
                         side /= np.linalg.norm(side)
                         holds[k].append([i, j, "rung", c + (p - c) @ ax * ax + (r + HAND_OFF) * side])
@@ -221,11 +228,11 @@ def main():
             d = np.linalg.norm(a[3] - b[3])
             return 0 if d < SAME else int(math.ceil(fps * max(args.reach_min, d / args.reach_speed)))
 
-        def held(ks):
+        def held(ks, settle=0):
             m = np.zeros(T, bool)
             for k in ks:
                 for i, j, *_ in holds[k]:
-                    m[i:j] = True
+                    m[min(i + settle, j):j] = True
             return m
 
         def cost(k, h, a, b):
@@ -236,8 +243,9 @@ def main():
 
         def cover(ks):
             nonlocal fixes, forced
+            settle = args.grasp_settle if ks == (2, 3) else 0
             for _ in range(300):
-                gaps = [g for g in runs(~held(ks)) if g[1] > t0]
+                gaps = [g for g in runs(~held(ks, settle)) if g[1] > t0]
                 if not gaps:
                     return
                 g0, g1 = max(gaps[0][0], t0), gaps[0][1]
@@ -253,7 +261,7 @@ def main():
                         opts.append((not ok, cost(k, h, h[1], end), "end", k, h, end))
                     if nxt:
                         h, ph = nxt[0], (prev[-1] if prev else None)
-                        start = max(0, g0 - args.overlap)
+                        start = max(0, g0 - args.overlap - settle)
                         ok = ph is None or start - ph[1] >= need(ph, h)
                         opts.append((not ok, cost(k, h, start, h[0]), "start", k, h, start))
                 if not opts:
