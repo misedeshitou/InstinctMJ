@@ -132,7 +132,7 @@ def main():
         f"| `{x['stem']}` | {x['T']} | {x['T'] / 50:.1f} | {x['tilt']:.1f} | {x['n_rungs']} | {x['spacing']:.3f} | {x['zt']:.2f} | "
         f"`{x['ref']}` | {x['split'][0]:.1f} / {x['split'][1]:.1f} / {x['split'][2]:.1f} / {x['split'][3]:.1f} |" for x in S)
     qrows = "\n".join(
-        f"| `{x['stem'][25:]}` | {-x['body_min'] * 100:.1f} | {-x['limb_plat_min'] * 100:.1f} | {np.quantile(x['perr'], .95) * 100:.1f} / "
+        f"| `{x['stem'][25:]}` | {max(0.0, -x['body_min']) * 100:.1f} | {max(0.0, -x['limb_plat_min']) * 100:.1f} | {np.quantile(x['perr'], .95) * 100:.1f} / "
         f"{x['perr'].max() * 100:.1f} | {x['vmax']:.2f} | {x['amax']:.1f} | {x['mjerk']:.0f} | {x['jv']:.0f} |" for x in S)
     skipped = ""
     if args.skipped:
@@ -274,7 +274,7 @@ def main():
 """ if others else "")
     (root / "README.md").write_text(text, encoding="utf-8")
     print(f"{name}: {n} clips, {Tt / 50:.1f} s, tilt {tilts.mean():.1f}, platform {zts.min():.2f}-{zts.max():.2f} m, split {np.round(sh).astype(int).tolist()} %, "
-          f"body pen max {max(-x['body_min'] for x in S) * 100:.1f} cm, platform {max(-x['limb_plat_min'] for x in S) * 100:.1f} cm, "
+          f"body pen max {max(0.0, max(-x['body_min'] for x in S)) * 100:.1f} cm, platform {max(0.0, max(-x['limb_plat_min'] for x in S)) * 100:.1f} cm, "
           f"pin p95 {np.quantile(perr, .95) * 100:.1f} max {perr.max() * 100:.1f} cm, pelvis v max {max(x['vmax'] for x in S):.2f}, joint v max {max(x['jv'] for x in S):.0f}")
 
 
