@@ -76,7 +76,7 @@ entries = {os.path.splitext(os.path.basename(e["motion_file"]))[0]: e for e in m
 episode = dict(np.load(args.episode)) if args.episode else None
 if episode is not None:
     tag = os.path.splitext(os.path.basename(args.episode))[0]
-    clip = tag.split("__")[0]
+    clip = tag.rsplit("__", 1)[0]  # (clip names may contain "__")
 else:
     tag = clip = args.clip
 entry = entries[clip]
