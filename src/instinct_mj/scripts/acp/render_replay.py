@@ -357,7 +357,8 @@ def render_episode() -> None:
             lines.append((f"foot err in the pelvis frame {rel[s]:.2f} m", col(rel[s], t_foot)))
         strip = None
         if dec is not None:  # the numbers in a strip under the views (two columns), the views stay clear
-            half = (len(lines) + 1) // 2
+            half = 8  # fixed rows per column: every frame has the same height (16 lines at most)
+            lines = lines[:2 * half]
             hi = half * (FONT.size + 4) + 10
             strip = Image.new("RGB", (2 * PW, hi + hi % 2), (16, 16, 20))  # (even: h264)
             di = ImageDraw.Draw(strip)

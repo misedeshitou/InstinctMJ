@@ -79,3 +79,83 @@ def best_time_shift(foot_pos, ref_foot_pos, t: int, max_shift: int) -> tuple[int
             if v < best:
                 best_k, best = k, v
     return best_k, best
+
+
+def first_exceed(v: np.ndarray, thr, persist: int = 1) -> int | None:
+    """First step >= 1 (step 0 is the reset state) from which ``v > thr`` holds for ``persist`` steps in a row."""
+    run = 0
+    over = v > thr
+    for i in range(1, len(v)):
+        run = run + 1 if over[i] else 0
+        if run >= persist:
+            return i - persist + 1
+    return None
+
+
+RULES = {
+    "world": "current: max world foot error > 0.5 m (feet_far_from_ref)",
+    "persist0.5s": "world foot error > 0.5 m for 0.5 s in a row",
+    "speed": "world foot error > 0.5 m + 0.25 s * reference pelvis speed",
+    "pelvis_frame": "foot error in the pelvis yaw frame > 0.5 m",
+    "pelvis_frame_xy1": "pelvis-frame foot error > 0.5 m, base_xy_too_far at 1.0 m",
+    "no_foot": "no foot termination (the other tracking terminations kept)",
+    "fall_only": "only a fall ends the episode",
+}
+
+
+def counterfactual(ep: dict, info: dict, thresholds: dict) -> dict[str, bool]:
+    """Success of a ``replay_episodes --free`` episode under the termination rules of ``RULES`` (success = no rule fires, the clip end is reached
+    without a fall and the final pelvis xy error is < 0.5 m)."""
+    feet = [3, 4]
+    dt = float(ep["control_dt"])
+    D = decompose(ep["base_pos"], ep["base_quat"], ep["link_pos"][:, feet], ep["ref_base_pos"], ep["ref_base_quat"], ep["ref_link_pos"][:, feet])
+    ef, rel = D["n_e"].max(-1), D["rel"].max(-1)
+    sp = np.linalg.norm(np.gradient(ep["ref_base_pos"][:, :2], dt, axis=0), axis=-1) if len(ef) > 2 else np.zeros(len(ef))
+    tf = thresholds.get("foot_pos_too_far", {}).get("distance_threshold", 0.5)
+    tz = thresholds.get("base_pos_too_far", {}).get("distance_threshold", 0.25)
+    txy = thresholds.get("base_xy_too_far", {}).get("distance_threshold", 0.5)
+    tpg = thresholds.get("base_pg_too_far", {}).get("projected_gravity_threshold", 0.8)
+    z, pg = first_exceed(ep["e_z"], tz), first_exceed(ep["e_pg"], tpg)
+    xy, xy1 = first_exceed(ep["e_xy"], txy), first_exceed(ep["e_xy"], 1.0)
+    ok = bool(info["reached_end"] and info["end_e_xy"] < 0.5)
+    rule_fires = {
+        "world": (first_exceed(ef, tf), xy), "persist0.5s": (first_exceed(ef, tf, int(round(0.5 / dt))), xy), "speed": (first_exceed(ef - 0.25 * sp, tf), xy),
+        "pelvis_frame": (first_exceed(rel, tf), xy), "pelvis_frame_xy1": (first_exceed(rel, tf), xy1), "no_foot": (None, xy),
+    }
+    out = {k: ok and foot is None and pxy is None and z is None and pg is None for k, (foot, pxy) in rule_fires.items()}
+    out["fall_only"] = ok
+    return out
+
+
+def main() -> None:
+    """Counterfactual success rates of a directory of ``replay_episodes --free`` episodes, per clip-name prefix group."""
+    import argparse, os, re, collections
+    import yaml
+    p = argparse.ArgumentParser(description=main.__doc__)
+    p.add_argument("replay_dir")
+    p.add_argument("--mode", default="robust_free", help="mode tag of the summary (summary_<mode>.yaml)")
+    p.add_argument("--group", default=r"^(lafan_[A-Za-z]+|[a-z]+)", help="regex on the clip name: its first match is the group")
+    a = p.parse_args()
+    S = yaml.safe_load(open(os.path.join(a.replay_dir, f"summary_{a.mode}.yaml")))
+    meta = S.pop("_meta")
+    assert meta.get("free"), "needs a --free replay (the episodes must run past the tracking terminations)"
+    agg = collections.defaultdict(collections.Counter)
+    for tag, info in S.items():
+        f = os.path.join(a.replay_dir, tag + ".npz")
+        if not os.path.exists(f):
+            continue
+        res = counterfactual(dict(np.load(f)), info, meta["thresholds"])
+        m = re.match(a.group, info["clip"])
+        for g in (m.group(0) if m else "other", "ALL"):
+            agg[g]["n"] += 1
+            agg[g].update({k: int(v) for k, v in res.items()})
+    print(f"{'group':22s} {'n':>5s} " + " ".join(f"{k:>16s}" for k in RULES))
+    for g in sorted(agg, key=lambda x: (x == "ALL", x)):
+        c = agg[g]
+        print(f"{g:22s} {c['n']:5d} " + " ".join(f"{c[k] / c['n']:16.2f}" for k in RULES))
+    for k, v in RULES.items():
+        print(f"  {k}: {v}")
+
+
+if __name__ == "__main__":
+    main()
