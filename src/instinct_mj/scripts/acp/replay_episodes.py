@@ -17,6 +17,11 @@ diagnostics of the contact / perception analysis as well: ``contact_force`` (T, 
 observation (estimated pelvis yaw frame, before the observation noise), ``ref_target`` (T, 9, 3) their world position, ``scan`` (T, 63) the
 tracker height scan of the observation, ``scan_hit`` (T, 187, 3) the hit points of the 17 x 11 critic scan (true pose; NaN for a miss).
 
+With the hand grasp of the ladder clips (``tasks/acp/grasp.py``; ``--grasp cfg`` keeps the task's setting, ``on`` / ``off`` force it) every episode also has
+``grasp_eligible`` (T, 2) (the reference label of the hand holds a bar), ``grasp_held`` (T, 2), ``grasp_force`` (T, 2, 3) world grip force [N] of the last
+substep, ``grasp_anchor`` (T, 2, 3) and ``grip_pos`` (T, 2, 3) (terrain frame), hands in the order left / right; the summary adds the hold share, the force and
+the slips (``render_replay`` draws them).
+
     ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.replay_episodes <checkpoint> --task Instinct-ACP-Track-RP1-v1 --mode robust --clips a,b,c --episodes 2 --out <dir>
 """
 
@@ -64,6 +69,7 @@ def main() -> None:
     parser.add_argument("--extra", action="store_true", help="also record the contact forces / points, torques, actions, contact targets and scans (see the docstring)")
     parser.add_argument("--tag", default="", help="suffix of the mode tag of the output files (e.g. the start time)")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--grasp", default="cfg", choices=("cfg", "on", "off"), help="hand grasp of the ladder clips: the task's setting (RP1: on), on or off")
     args = parser.parse_args()
     paper = args.mode == "paper"
     device = "cuda:0"
@@ -89,7 +95,14 @@ def main() -> None:
                        ("base_pg_too_far", "projected_gravity_threshold"), ("contact_violation", "threshold")):
             if cfg.terminations.get(n) is not None:
                 cfg.terminations[n].params[key] = 1e9
+    if args.grasp == "off":
+        cfg.grasp = None
+    elif args.grasp == "on" and getattr(cfg, "grasp", None) is None:
+        from instinct_mj.tasks.acp.grasp import GraspCfg
+
+        cfg.grasp = GraspCfg()
     env = load_env_cls(args.task)(cfg=cfg, device=device)
+    grasp = getattr(env, "grasp", None)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
     saved = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "params", "agent.yaml")
@@ -147,6 +160,8 @@ def main() -> None:
         critic_scanner = env.scene["critic_height_scanner"]
         joint_v = reader.joint_v
         last_action = [torch.zeros(N, len(joint_names), device=device)]
+    if grasp is not None:
+        rec.update({key: [] for key in ("grasp_eligible", "grasp_held", "grasp_force", "grasp_anchor", "grip_pos")})
     gravity = torch.tensor([0.0, 0.0, -1.0], device=device).expand(N, 3)
 
     def record() -> None:
@@ -173,6 +188,12 @@ def main() -> None:
         pg = quat_apply_inverse(cmd.base_quat_w, gravity)
         ref_pg = quat_apply_inverse(cmd.ref_base_quat_w, gravity)
         rec["e_pg"].append((pg - ref_pg)[:, 2].abs())
+        if grasp is not None:
+            rec["grasp_eligible"].append((grasp.bar_id >= 0).float())
+            rec["grasp_held"].append(grasp.core.held.float())
+            rec["grasp_force"].append(grasp.core.force.clone())
+            rec["grasp_anchor"].append(grasp.core.anchor - origin[:, None])
+            rec["grip_pos"].append(grasp.grip_pos - origin[:, None])
         if args.extra:
             rec["contact_force"].append(force_sensor.data.force[:, cmd.contact_sensor_ids].clone())
             pdata = point_sensor.data
@@ -227,7 +248,8 @@ def main() -> None:
     summary_path = os.path.join(out, f"summary_{mode_tag}.yaml")
     summary = yaml.safe_load(open(summary_path)) if os.path.exists(summary_path) else {}
     summary["_meta"] = dict(checkpoint=args.checkpoint, task=args.task, dataset=dataset, mode=mode_tag, noise=noise, thresholds=thresholds, control_dt=float(env.step_dt),
-                            free=args.free, fall_z=args.fall_z, fall_tilt=args.fall_tilt, start_times=dict(zip(clips, start_times)))
+                            free=args.free, fall_z=args.fall_z, fall_tilt=args.fall_tilt, start_times=dict(zip(clips, start_times)),
+                            grasp=None if grasp is None else {k: v for k, v in vars(grasp.cfg).items() if isinstance(v, (int, float, str))})
     for i in range(N):
         k, e = int(env_clip[i]), i % E
         L = int(last[i]) + 1
@@ -249,6 +271,12 @@ def main() -> None:
                 first[n] = float(arrays["ref_time"][i, hit[0] + 1]) if len(hit) else None
         summary[tag]["first_exceeded_s"] = first  # reference time at which every tracking termination fires / would fire (training thresholds)
         summary[tag]["end_final_xy_ok"] = bool(arrays["e_xy"][i, L - 1] < 0.5)
+        if grasp is not None:  # hold share of the steps whose reference label holds a bar, force of the holding hand, holds started / lost (per hand)
+            el, he, fn = arrays["grasp_eligible"][i, :L], arrays["grasp_held"][i, :L], np.linalg.norm(arrays["grasp_force"][i, :L], axis=-1)
+            starts = ((he[1:] > 0.5) & (he[:-1] < 0.5)).sum(0)
+            summary[tag]["grasp"] = dict(eligible_steps=[int(x) for x in el.sum(0)], held_of_eligible=[float(x) for x in (he * el).sum(0) / np.maximum(el.sum(0), 1)],
+                                         held_steps=[int(x) for x in he.sum(0)], mean_force_N=[float(x) for x in (fn * he).sum(0) / np.maximum(he.sum(0), 1)],
+                                         max_force_N=[float(x) for x in fn.max(0)], holds=[int(x) for x in starts])
         print(f"{tag:70s} steps {L - 1:4d} end {'reached' if reached[i] else ','.join(ended) or 'unfinished'}  e_z {summary[tag]['end_e_z']:.2f} e_xy {summary[tag]['end_e_xy']:.2f} "
               f"e_foot {ef[-1][0]:.2f}/{ef[-1][1]:.2f}", flush=True)
     yaml.safe_dump(summary, open(summary_path, "w"), sort_keys=False)
