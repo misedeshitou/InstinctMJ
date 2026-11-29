@@ -18,7 +18,11 @@ Per clip, with the forward steps of the reference at 50 Hz (index t = the step f
 2026-11-29 (1307 clips of ..._amassstairs_v3): at the clip start the sources without the glitch stay below 0.5 m/s / 21 rad/s (LAFAN segments
 cut inside fast dances, the walk-in of beam_v2), the glitched clips reach 0.33-1.8 m/s / 3-42 rad/s (EKUT stepstones are the weakest), so
 the error level has no false positive and the warning level catches every glitched clip plus a few fast natural starts. A pelvis / joint
-*speed* threshold does not work: beam_v2 starts walking at ~0.9 m/s and LAFAN segments in the middle of a motion. Exit status 1 if a clip fails.
+*speed* threshold does not work: beam_v2 starts walking at ~0.9 m/s and LAFAN segments in the middle of a motion.
+Whole clip (unless ``--start-only``): the velocity spike of every step (``repair_glitch_frames.spike``: the step velocity differs from both
+neighbouring steps in the same direction; a landing does not count, a frame that is off or a foot that teleports does) of the ankles and of
+the pelvis; a clip fails at an ankle spike > ``BODY_FOOT_FAIL`` (1.2 m/s) or a pelvis spike > ``BODY_PELVIS_FAIL`` (0.5 m/s), the steps above
+0.8 / 0.25 m/s are listed. ``--only REGEX`` (on ``<source>/<clip>``) restricts the check. Exit status 1 if a clip fails.
 
 ``fix``: a copy of a source dataset where every flagged clip starts at frame ``N``: the first frame from which ``KEEP`` (3) steps in a row have
 ``dv <= WARN_DV``, ``jdv <= WARN_JDV``, ``qd <= max(SETTLE_QD, p99 of the clip's own qd from frame 20 on)`` and, while the pelvis is slower than
@@ -48,6 +52,7 @@ import argparse
 import collections
 import datetime
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +63,9 @@ import yaml
 
 ERROR_DV, ERROR_JDV, CHECK_FRAMES = 0.6, 25.0, 3
 WARN_DV, WARN_JDV = 0.3, 8.0
+# whole clip (velocity spike of a step, repair_glitch_frames.spike): ankle / pelvis. Clean sources of 2026-11-29 reach ankle 0.41 (stairs_v1),
+# 0.36 (ladder_v2), 1.08 m/s (amass_stairs_v2), pelvis 0.13 / 0.18 / 0.89 m/s; the hhtools stepstones 3.5 / 0.8 m/s
+BODY_FOOT_FAIL, BODY_FOOT_FLAG, BODY_PELVIS_FAIL, BODY_PELVIS_FLAG = 1.2, 0.8, 0.5, 0.25
 SETTLE_QD, KEEP, BODY_FROM = 5.0, 3, 20
 # a foot within 2 cm of the terrain whose touching points move faster than label_contacts' v_max skates, counted while the pelvis is slower than
 # SKATE_PELVIS_V (a standing body does not slide its feet; in a walk the low swing foot of a retargeted clip passes close over the terrain)
@@ -159,18 +167,38 @@ def cmd_check(args) -> int:
     ds = args.dataset.expanduser().resolve()
     meta = yaml.safe_load(open(ds / "metadata.yaml"))
     per = collections.defaultdict(list)
-    report = {"dataset": str(ds), "levels": {"error_dv": ERROR_DV, "error_jdv": ERROR_JDV, "check_frames": CHECK_FRAMES, "warn_dv": WARN_DV, "warn_jdv": WARN_JDV}, "clips": {}}
+    report = {"dataset": str(ds), "levels": {"error_dv": ERROR_DV, "error_jdv": ERROR_JDV, "check_frames": CHECK_FRAMES, "warn_dv": WARN_DV, "warn_jdv": WARN_JDV,
+                                             "body_foot_fail": BODY_FOOT_FAIL, "body_foot_flag": BODY_FOOT_FLAG, "body_pelvis_fail": BODY_PELVIS_FAIL,
+                                             "body_pelvis_flag": BODY_PELVIS_FLAG}, "clips": {}}
+    kin = None
     for e in meta["motion_files"]:
+        name = Path(e["motion_file"]).stem
+        if args.only and not re.search(args.only, f"{source_of(e)}/{name}"):
+            continue
         z = np.load(ds / e["motion_file"])
         m = start_metrics(z["joint_pos"], z["base_pos_w"], float(z["framerate"]))
         fail, flag = classify(m)
-        name = Path(e["motion_file"]).stem
         row = {"source": source_of(e), "frames": int(len(z["joint_pos"])), "fail": fail, "flag": flag, "dv0": round(float(m["dv"][0]), 3), "jdv0": round(float(m["jdv"][0]), 2),
                "v0": round(float(m["v"][0]), 3), "qd0": round(float(m["qd"][0]), 2), "dv_max3": round(float(m["dv"][:CHECK_FRAMES].max()), 3), "jdv_max3": round(float(m["jdv"][:CHECK_FRAMES].max()), 2)}
+        if not args.start_only:  # whole clip: velocity spikes (repair_glitch_frames.spike) of the ankles and the pelvis
+            from instinct_mj.scripts.acp.repair_glitch_frames import Kin, spike
+
+            kin = kin if kin is not None and list(kin_names) == list(z["joint_names"]) else Kin(z["joint_names"])
+            kin_names = z["joint_names"]
+            fp, _ = kin.feet_traj({k: z[k] for k in ("joint_pos", "base_pos_w", "base_quat_w")})
+            fps = float(z["framerate"])
+            fs, ps = spike(fp, fps).max(1), spike(z["base_pos_w"][:, None].astype(float), fps)[:, 0]
+            bad = np.nonzero((fs > BODY_FOOT_FLAG) | (ps > BODY_PELVIS_FLAG))[0]
+            row.update({"body_foot_spike": round(float(fs.max()), 2), "body_pelvis_spike": round(float(ps.max()), 3),
+                        "body_fail": bool(fs.max() > BODY_FOOT_FAIL or ps.max() > BODY_PELVIS_FAIL), "body_flag_steps": [int(t) for t in bad]})
         report["clips"][name] = row
         per[row["source"]].append(row)
-    print(f"{ds}\nfail: dv > {ERROR_DV} m/s or jdv > {ERROR_JDV} rad/s in the first {CHECK_FRAMES} steps; flag: frame 0 dv > {WARN_DV} m/s or jdv > {WARN_JDV} rad/s")
-    print(f"{'source':48s} {'clips':>5s} {'fail':>5s} {'flag':>5s} | dv0 p50 / max [m/s] | jdv0 p50 / max [rad/s] | v0 p50 [m/s] | qd0 p50 [rad/s]")
+    print(f"{ds}\nstart  fail: dv > {ERROR_DV} m/s or jdv > {ERROR_JDV} rad/s in the first {CHECK_FRAMES} steps; flag: frame 0 dv > {WARN_DV} m/s or jdv > {WARN_JDV} rad/s")
+    if not args.start_only:
+        print(f"body   fail: an ankle velocity spike > {BODY_FOOT_FAIL} m/s or a pelvis spike > {BODY_PELVIS_FAIL} m/s anywhere in the clip; "
+              f"flagged steps: > {BODY_FOOT_FLAG} / {BODY_PELVIS_FLAG} m/s")
+    print(f"{'source':48s} {'clips':>5s} {'fail':>5s} {'flag':>5s} | dv0 p50 / max [m/s] | jdv0 p50 / max [rad/s] | v0 p50 | qd0 p50"
+          + ("" if args.start_only else " | body fail clips, flagged steps, max ankle / pelvis spike [m/s]"))
     n_fail = 0
     summary = {}
     for s in sorted(per):
@@ -179,17 +207,25 @@ def cmd_check(args) -> int:
         nf, ng = sum(r["fail"] for r in rs), sum(r["flag"] for r in rs)
         n_fail += nf
         summary[s] = {"clips": len(rs), "fail": nf, "flag": ng}
-        print(f"{s:48s} {len(rs):5d} {nf:5d} {ng:5d} | {np.median(dv0):6.3f} {dv0.max():6.3f} | {np.median(jdv0):6.2f} {jdv0.max():6.2f} | "
-              f"{np.median([r['v0'] for r in rs]):5.2f} | {np.median([r['qd0'] for r in rs]):5.2f}")
+        line = (f"{s:48s} {len(rs):5d} {nf:5d} {ng:5d} | {np.median(dv0):6.3f} {dv0.max():6.3f} | {np.median(jdv0):6.2f} {jdv0.max():6.2f} | "
+                f"{np.median([r['v0'] for r in rs]):5.2f} | {np.median([r['qd0'] for r in rs]):5.2f}")
+        if not args.start_only:
+            bf, steps = sum(r["body_fail"] for r in rs), sum(len(r["body_flag_steps"]) for r in rs)
+            n_fail += bf
+            summary[s].update({"body_fail": bf, "body_flag_steps": steps})
+            line += f" | {bf:4d} {steps:5d} {max(r['body_foot_spike'] for r in rs):5.2f} {max(r['body_pelvis_spike'] for r in rs):5.2f}"
+        print(line)
     report["summary"] = summary
     if args.per_clip:
         for name, r in report["clips"].items():
             if r["fail"] or r["flag"]:
-                print(f"  {'FAIL' if r['fail'] else 'flag'} {r['source']:40s} {name:44s} dv0 {r['dv0']:.3f} jdv0 {r['jdv0']:.2f} dv_max3 {r['dv_max3']:.3f} jdv_max3 {r['jdv_max3']:.2f}")
+                print(f"  {'FAIL' if r['fail'] else 'flag'} start {r['source']:40s} {name:44s} dv0 {r['dv0']:.3f} jdv0 {r['jdv0']:.2f} dv_max3 {r['dv_max3']:.3f} jdv_max3 {r['jdv_max3']:.2f}")
+            if r.get("body_fail") or r.get("body_flag_steps"):
+                print(f"  {'FAIL' if r['body_fail'] else 'flag'} body  {r['source']:40s} {name:44s} ankle {r['body_foot_spike']:.2f} pelvis {r['body_pelvis_spike']:.3f} steps {r['body_flag_steps'][:12]}")
     if args.out:
         with open(args.out, "w") as f:
             yaml.safe_dump(report, f, sort_keys=False)
-    print(f"{n_fail} clip(s) fail")
+    print(f"{n_fail} failure(s) (start + body)")
     return 1 if n_fail else 0
 
 
@@ -358,6 +394,8 @@ def main() -> None:
     p.add_argument("dataset", type=Path)
     p.add_argument("--per-clip", action="store_true", help="list the failing / flagged clips")
     p.add_argument("--out", type=Path, default=None, help="per-clip report (yaml)")
+    p.add_argument("--only", default=None, help="regex on <source>/<clip>: check only these clips")
+    p.add_argument("--start-only", action="store_true", help="only the start check (no forward kinematics of the whole clip)")
     p = sub.add_parser("fix", help="copy of a source dataset with the glitched starts cut")
     p.add_argument("source", type=Path)
     p.add_argument("--out", type=Path, required=True)
