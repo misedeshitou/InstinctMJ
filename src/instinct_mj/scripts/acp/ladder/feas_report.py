@@ -109,13 +109,18 @@ for arg in args.groups:
             fin = msk & np.isfinite(dd["res_force_push"])
             okp = (dd["res_force_push"] < 0.05) & (dd["res_torque_push"] < 5)
             okg = (dd["res_force_grasp"] < 0.05) & (dd["res_torque_grasp"] < 5)
+            okc = (dd["res_force_graspcap"] < 0.05) & (dd["res_torque_graspcap"] < 5) if "res_force_graspcap" in dd else np.zeros_like(okg)
             fr = np.arange(len(depth)) / fps
             lm = (fr >= a) & (fr < b)
             r[f"{name}_n"] = int(fin.sum())
             r[f"{name}_push"] = float(okp[fin].mean()) if fin.any() else float("nan")
             r[f"{name}_grasp"] = float(okg[fin].mean()) if fin.any() else float("nan")
+            r[f"{name}_graspcap"] = float(okc[fin].mean()) if fin.any() else float("nan")
+            if "hand_grasp_force_max" in dd:  # 95th percentile over the phase of the largest hand force of the unbounded grasp solution [N]
+                hf = dd["hand_grasp_force_max"][fin]
+                r[f"{name}_hand_force_p95"] = float(np.nanpercentile(hf, 95)) if np.isfinite(hf).any() else float("nan")
             r[f"{name}_legal"] = float((depth[lm] <= args.legal_tol).mean()) if lm.any() else float("nan")
-            for k in ("push", "grasp", "legal"):
+            for k in ("push", "grasp", "graspcap", "legal"):
                 if k != "legal" and not r["events_ok"]:
                     continue
                 acc.setdefault(f"{name}_{k}", []).append((r[f"{name}_{k}"], r[f"{name}_n"] if k != "legal" else int(lm.sum())))
@@ -133,14 +138,14 @@ for arg in args.groups:
     rows.append(f"| {g} | {len(P)} | {min(r['first_rung_top'] for r in P):.2f}-{max(r['first_rung_top'] for r in P):.2f} | "
                 f"{min(r['clear_td'] for r in Pe) * 100:.1f} | {min(r['leg_clear_mount'] for r in Pe) * 100:.1f} | {sum(r['beyond_soft'] for r in P)} | "
                 f"{len(Pe)}/{len(P)} | "
-                f"{wmean('walk_push'):.2f} | {wmean('swing_push'):.2f} | {wmean('rung_floor_push'):.2f} | {wmean('off1_push'):.2f} / {wmean('off1_grasp'):.2f} | "
-                f"{wmean('off2_push'):.2f} / {wmean('off2_grasp'):.2f} | {wmean('rung_floor_legal'):.2f} | {wmean('off1_legal'):.2f} | "
+                f"{wmean('walk_push'):.2f} | {wmean('swing_push'):.2f} | {wmean('rung_floor_push'):.2f} | {wmean('off1_push'):.2f} / {wmean('off1_graspcap'):.2f} / {wmean('off1_grasp'):.2f} | "
+                f"{wmean('off2_push'):.2f} / {wmean('off2_graspcap'):.2f} / {wmean('off2_grasp'):.2f} | {wmean('rung_floor_legal'):.2f} | {wmean('off1_legal'):.2f} | "
                 f"{np.mean([r['legal_all'] for r in P]):.2f} |")
     allres[g] = per
 print(f"\n### {args.label}\n")
 print("| group | clips | first rung top [m] | lead foot/shank min clearance before touchdown [cm] | leg-rung min clearance, mount window [cm] | "
       "mount frames beyond 0.9 soft limit | clips with detected mount events | dyn. feasible: walk (push) | lead swing (push) | foot on rung, 2nd foot on floor (push) | "
-      "2nd foot off, 1st s (push / pull) | next 1 s (push / pull) | legal start: foot on rung, 2nd on floor | legal: 2nd foot off 1st s | legal: whole clip |")
+      "2nd foot off, 1st s (push / grasp <= cap / free pull) | next 1 s (push / grasp <= cap / free pull) | legal start: foot on rung, 2nd on floor | legal: 2nd foot off 1st s | legal: whole clip |")
 print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 print("\n".join(rows))
 if args.json:

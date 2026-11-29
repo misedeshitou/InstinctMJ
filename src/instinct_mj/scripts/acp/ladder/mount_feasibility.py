@@ -14,7 +14,9 @@ Per clip (TerrainMotion dataset with the contact sidecars and the ``.geoms.yaml`
              (free joint) must come from the labelled contacts: per frame an NNLS over pyramidal friction cones (8 edges, ``--mu``) at the contact
              points (floor foot: the 4 sole corners; foot on a rung: the 2 ends of the foot's line on the rung; hand / knee: the labelled point,
              normal = sidecar terrain normal). ``push``: every contact push-only (what MuJoCo can do: the RP1 hand is a capsule, it cannot grasp);
-             ``grasp``: the hands may pull (free 3-D force). Residual = the part of the root wrench the contacts cannot give (|force| / mg,
+             ``grasp``: the hands may pull (free 3-D force); ``graspcap``: the env's hand grasp (``tasks/acp/grasp.py``): a hand whose labelled point is on
+             a bar (rung / stile, ``grasp.bars_from_geoms``, within ``label_bar_tol``) pushes as in ``push`` plus a free 3-D pull of at most ``--grasp-max-force``
+             / sqrt(3) per axis (the cube inside the force ball: conservative), other hands push only. Residual = the part of the root wrench the contacts cannot give (|force| / mg,
              |torque| N m). Joint torques of the push solution against the effort limits of the task (RP1_24DOF_CFG);
   balance    CoM horizontal position against the support (the floor foot sole / the rung line) in the frames with one supporting foot and no hand.
 Writes ``<out>/<clip>.npz`` (per-frame series) and ``<out>/summary.yaml``.
@@ -27,11 +29,13 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+import torch
 import yaml
-from scipy.optimize import nnls
+from scipy.optimize import lsq_linear, nnls
 from scipy.signal import savgol_filter
 
 from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
+from instinct_mj.tasks.acp.grasp import GraspCfg, bar_closest, bars_from_geoms
 
 TYPES = {"box": mujoco.mjtGeom.mjGEOM_BOX, "cylinder": mujoco.mjtGeom.mjGEOM_CYLINDER}
 BODIES = ("left_knee", "right_knee", "pelvis", "left_foot", "right_foot", "left_elbow", "right_elbow", "left_hand", "right_hand")
@@ -78,6 +82,7 @@ def main() -> None:
     ap.add_argument("--mu", type=float, default=1.0, help="friction coefficient (paper mode: robot geoms 1.0, max-combined with the terrain 0.3; DR U(0.3, 1.2))")
     ap.add_argument("--mu-low", type=float, default=0.5)
     ap.add_argument("--pad", type=float, default=0.6, help="seconds before the lead-foot lift-off and after the second-foot lift-off in the window")
+    ap.add_argument("--grasp-max-force", type=float, default=GraspCfg().max_force, help="graspcap mode: grip strength per hand [N] (the env default)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     meta = yaml.safe_load(open(args.root / "metadata.yaml"))
@@ -89,6 +94,14 @@ def main() -> None:
         geoms = yaml.safe_load(open(args.root / meta["terrains"][e["terrain_id"]]["terrain_geoms"]))
         spec = get_acp_rp1_spec()
         rungs = [g for g in geoms[1:] if g["type"] == "cylinder"]
+        gcfg = GraspCfg()
+        bars = {k_: torch.as_tensor(v_) for k_, v_ in bars_from_geoms(geoms, gcfg.bar_max_radius, gcfg.bar_min_half_length).items()}
+
+        def on_bar(point) -> bool:  # the hand grasp's rule: the labelled point within label_bar_tol of a bar surface
+            if len(bars["kind"]) == 0:
+                return False
+            _, _, dist = bar_closest(torch.as_tensor(point, dtype=torch.float32).view(1, 3), bars["center"], bars["rot"], bars["half"], bars["kind"])
+            return bool(dist.abs().min() <= gcfg.label_bar_tol)
         for i, g in enumerate(rungs):
             spec.worldbody.add_geom(name=f"rung{i}", type=TYPES["cylinder"], pos=g["pos"], quat=g["quat"], size=list(g["size"]) + [0], contype=0, conaffinity=0)
         m = spec.compile()
@@ -221,7 +234,8 @@ def main() -> None:
         g9 = 9.81
         jac = np.zeros((3, m.nv))
         series = {k: np.full(T, np.nan) for k in ("res_force_push", "res_torque_push", "res_force_push_lowmu", "res_torque_push_lowmu", "res_force_grasp", "res_torque_grasp",
-                                                   "hand_pull_needed", "com_margin")}
+                                                   "res_force_graspcap", "res_torque_graspcap", "hand_pull_needed", "hand_grasp_force_max", "hand_graspcap_force_max",
+                                                   "com_margin")}
         tau_ratio = np.full((T, len(names)), np.nan)
         tau_push = np.full((T, len(names)), np.nan)
         efforts = np.array([effort_of(n) for n in names])
@@ -250,22 +264,30 @@ def main() -> None:
                             pts.append((b, cpos[t, b] + s * axis, n, False))
                 else:
                     pts.append((b, cpos[t, b], n, b in HANDS))
-            cols_push, cols_low, cols_grasp = [], [], []
+            cols_push, cols_low, cols_grasp, cols_cap, ub_cap, cap_hand = [], [], [], [], [], []
             for b, p, n, hand in pts:
                 mujoco.mj_jac(m, d, jac, None, p, link_ids[b])
                 Jt = jac.T  # (nv, 3)
                 cols_push.append(Jt @ cone(n, args.mu).T)
                 cols_low.append(Jt @ cone(n, args.mu_low).T)
                 cols_grasp.append(Jt @ (np.vstack((np.eye(3), -np.eye(3))).T if hand else cone(n, args.mu).T))
+                grip = hand and on_bar(p)
+                cols_cap.append(Jt @ (np.vstack((cone(n, args.mu), np.eye(3), -np.eye(3))).T if grip else cone(n, args.mu).T))
+                ub_cap.append(np.concatenate((np.full(8, np.inf), np.full(6, args.grasp_max_force / np.sqrt(3)))) if grip else np.full(8, np.inf))
+                cap_hand.append(grip)
             wrench = qfrc[:6]
             scale = np.array([1, 1, 1, 1 / 0.3, 1 / 0.3, 1 / 0.3])  # torque rows in N at 0.3 m
-            for tag, cols in (("push", cols_push), ("push_lowmu", cols_low), ("grasp", cols_grasp)):
+            for tag, cols in (("push", cols_push), ("push_lowmu", cols_low), ("grasp", cols_grasp), ("graspcap", cols_cap)):
                 if not cols:
                     series[f"res_force_{tag}"][t], series[f"res_torque_{tag}"][t] = np.linalg.norm(wrench[:3]) / (mass * g9), np.linalg.norm(wrench[3:])
                     continue
                 A = np.hstack(cols)
                 # small ridge on the forces (0.01: 400 N cost like 4 N of residual) against internal squeezing forces in the null space of the root wrench
-                lam, _ = nnls(np.vstack((A[:6] * scale[:, None], 0.01 * np.eye(A.shape[1]))), np.concatenate((wrench * scale, np.zeros(A.shape[1]))))
+                A_r, b_r = np.vstack((A[:6] * scale[:, None], 0.01 * np.eye(A.shape[1]))), np.concatenate((wrench * scale, np.zeros(A.shape[1])))
+                if tag == "graspcap":  # bounded pull of the gripping hands: box-constrained least squares
+                    lam = lsq_linear(A_r, b_r, bounds=(np.zeros(A.shape[1]), np.concatenate(ub_cap)), method="bvls").x
+                else:
+                    lam, _ = nnls(A_r, b_r)
                 r = A[:6] @ lam - wrench
                 series[f"res_force_{tag}"][t], series[f"res_torque_{tag}"][t] = np.linalg.norm(r[:3]) / (mass * g9), np.linalg.norm(r[3:])
                 if tag == "push":
@@ -281,6 +303,19 @@ def main() -> None:
                             pull += max(0.0, -float(np.dot(f, n)))  # force against the terrain normal = pulling on the rung
                         k += nk
                     series["hand_pull_needed"][t] = pull
+                    k, fmax = 0, 0.0  # the largest hand force of the unbounded grasp solution [N]
+                    for (b, p, n, hand), c in zip(pts, cols):
+                        if hand:
+                            fmax = max(fmax, float(np.linalg.norm(lam[k:k + 3] - lam[k + 3:k + 6])))
+                        k += c.shape[1]
+                    series["hand_grasp_force_max"][t] = fmax
+                if tag == "graspcap":  # the largest pull of a gripping hand [N]
+                    k, fmax = 0, 0.0
+                    for c, grip in zip(cols, cap_hand):
+                        if grip:
+                            fmax = max(fmax, float(np.linalg.norm(lam[k + 8:k + 11] - lam[k + 11:k + 14])))
+                        k += c.shape[1]
+                    series["hand_graspcap_force_max"][t] = fmax
             config[t] = " ".join(f"{BODIES[b]}:{'floor' if cpos[t, b, 2] < FLOOR_Z else 'rung'}" if b in FEET else BODIES[b] for b in range(9) if flag[t, b])
             # balance: one supporting foot, no hand
             feet_on = [b for b in FEET if flag[t, b]]
@@ -308,7 +343,7 @@ def main() -> None:
             dyn["walk_control"] = dict(seconds=(walk1 - walk0) * dt, mean_res_force_mg=float(np.nanmean(rfw)), p95_res_force_mg=float(np.nanpercentile(rfw, 95)),
                                        mean_res_torque_Nm=float(np.nanmean(rtw)), p95_res_torque_Nm=float(np.nanpercentile(rtw, 95)),
                                        feasible_frac=float(np.mean((rfw < 0.05) & (rtw < 5))))
-        for tag in ("push", "push_lowmu", "grasp"):
+        for tag in ("push", "push_lowmu", "grasp", "graspcap"):
             rf, rt = series[f"res_force_{tag}"], series[f"res_torque_{tag}"]
             dyn[tag] = dict(max_res_force_mg=float(np.nanmax(rf[win])), mean_res_force_mg_mount=float(np.nanmean(rf[mount])),
                             max_res_torque_Nm=float(np.nanmax(rt[win])), mean_res_torque_Nm_mount=float(np.nanmean(rt[mount])),
