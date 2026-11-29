@@ -69,7 +69,8 @@ def main() -> None:
     parser.add_argument("--extra", action="store_true", help="also record the contact forces / points, torques, actions, contact targets and scans (see the docstring)")
     parser.add_argument("--tag", default="", help="suffix of the mode tag of the output files (e.g. the start time)")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--grasp", default="cfg", choices=("cfg", "on", "off"), help="hand grasp of the ladder clips: the task's setting (RP1: on), on or off")
+    parser.add_argument("--grasp", default="cfg", choices=("cfg", "on", "force", "finger", "off"),
+                        help="hand grasp of the ladder clips: the task's setting (ACP_GRASP), on / force (external force), finger (DH116S hands) or off")
     args = parser.parse_args()
     paper = args.mode == "paper"
     device = "cuda:0"
@@ -97,10 +98,13 @@ def main() -> None:
                 cfg.terminations[n].params[key] = 1e9
     if args.grasp == "off":
         cfg.grasp = None
-    elif args.grasp == "on" and getattr(cfg, "grasp", None) is None:
+    elif args.grasp in ("on", "force") and type(getattr(cfg, "grasp", None)).__name__ != "GraspCfg":
         from instinct_mj.tasks.acp.grasp import GraspCfg
 
+        assert getattr(cfg, "grasp", None) is None, "--grasp force: run with ACP_GRASP unset (the finger hands are already in the cfg)"
         cfg.grasp = GraspCfg()
+    elif args.grasp == "finger" and type(getattr(cfg, "grasp", None)).__name__ != "FingerGraspCfg":
+        raise SystemExit("--grasp finger: set ACP_GRASP=finger (the hand entities are added when the task cfg is built)")
     env = load_env_cls(args.task)(cfg=cfg, device=device)
     grasp = getattr(env, "grasp", None)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
@@ -162,6 +166,8 @@ def main() -> None:
         last_action = [torch.zeros(N, len(joint_names), device=device)]
     if grasp is not None:
         rec.update({key: [] for key in ("grasp_eligible", "grasp_held", "grasp_force", "grasp_anchor", "grip_pos")})
+        if hasattr(grasp, "finger_q"):  # finger grasp: the command u and the mean flexion of the fingers over 1.40 rad (0 open .. 1 closed), per hand
+            rec.update({key: [] for key in ("grasp_u", "finger_q")})
     gravity = torch.tensor([0.0, 0.0, -1.0], device=device).expand(N, 3)
 
     def record() -> None:
@@ -194,6 +200,9 @@ def main() -> None:
             rec["grasp_force"].append(grasp.core.force.clone())
             rec["grasp_anchor"].append(grasp.core.anchor - origin[:, None])
             rec["grip_pos"].append(grasp.grip_pos - origin[:, None])
+            if hasattr(grasp, "finger_q"):
+                rec["grasp_u"].append(grasp.u.clone())
+                rec["finger_q"].append(grasp.finger_q.clone())
         if args.extra:
             rec["contact_force"].append(force_sensor.data.force[:, cmd.contact_sensor_ids].clone())
             pdata = point_sensor.data
