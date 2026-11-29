@@ -5,10 +5,18 @@
 Per frame, whole-body damped least squares (warm-started from the previous corrected frame), starting from the clip pose:
   * limb targets: the pinned hand / foot points of .targets.npz on hold frames (weight 100), else the clip's own limb points (weight 10);
   * pose: pelvis position / rotation and joints pulled to the clip pose (weights 3 / 3 / 0.3), so the motion changes only where needed;
+    hip yaw / hip roll are pulled harder (``--w-hip-yaw`` / ``--w-hip-roll``) and every foot off the platform keeps the clip's foot yaw
+    (heading about z; ``--w-foot-yaw`` on a hold, a third of it while free): with only the foot point pinned, the cheapest way to swing a
+    knee / shank out of a rung was to turn the thigh about its axis and the foot about its pin (v5: hip yaw up to 40-90 deg, feet nearly
+    parallel to the rungs); now the leg has to bend or straighten (knee, hip pitch, ankle pitch) and the pelvis to give way instead.
+    These two only act in the rung phase: they fade out over the 0.3 s before the first foot holds on the platform (the step-over
+    follows the reference, whose body turns on the platform, and needs the hips to clear the edge / rails);
   * non-penetration: for every robot collision capsule within ``--margin`` of a ladder geom (rungs and rails; mj_geomDistance gives the
     witness points), a one-sided residual pushing the capsule surface out to ``--clear`` along the separating normal (weight 300).
     The contact links (wrist on a hand hold, ankle_roll on a foot hold) are exempt from their own held rung only: a gripping hand /
     a standing foot touches it by design (the grip point sits 6 cm from the axis, the sole on top).
+    Feet are kept out of every other rung / rail (clearance 0, weight ``--w-foot-pen``; a swinging foot passed right through the rung
+    it climbs past, up to 3 cm deep), and frames with such a foot count as frames to correct; hands stay exempt (their pins decide).
 Then the per-frame correction (dq) is smoothed in time (Gaussian, ``--smooth`` s) only over frames that needed correcting (+ padding),
 re-solved once with the smoothed pose as the start, and checked again.
 Report per clip: body penetration before / after, hand / foot pin error, max root / joint change, peak joint speed change.
@@ -104,8 +112,15 @@ def main():
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("clips", nargs="*")
-    ap.add_argument("--clear", type=float, default=0.01, help="target clearance of the body from the ladder [m]")
-    ap.add_argument("--margin", type=float, default=0.04, help="capsules closer than this get a constraint row")
+    ap.add_argument("--clear", type=float, default=0.03, help="target clearance of the legs (hip / knee links), pelvis and torso from the "
+                    "ladder [m] (v5: 0.01 for every link)")
+    ap.add_argument("--held-overlap", type=float, default=0.005, help="a hand / foot may touch the rung it holds by this much [m] (v5: exempt)")
+    ap.add_argument("--clear-mount", type=float, default=0.05, help="leg clearance from 0.5 s before the first foot on a rung until the second foot is up [m]")
+    ap.add_argument("--clear-arm", type=float, default=0.01, help="target clearance of the arm links (shoulder / elbow) [m]")
+    ap.add_argument("--clear-ankle", type=float, default=0.005, help="target clearance of the ankle-pitch link (just above the sole) [m]")
+    ap.add_argument("--soft-limit", type=float, default=0.9, help="joint range factor kept from the mount on (the task's "
+                    "soft_joint_pos_limit_factor; frames beyond it are corrected; 0: hard range - 3 deg as before)")
+    ap.add_argument("--margin", type=float, default=0.06, help="capsules closer than this get a constraint row")
     ap.add_argument("--iters", type=int, default=40)
     ap.add_argument("--step", type=float, default=0.05, help="max |dq| per IK iteration [rad / m]")
     ap.add_argument("--smooth", type=float, default=0.12, help="temporal smoothing of the correction [s]")
@@ -120,6 +135,10 @@ def main():
     ap.add_argument("--acc-pelvis", type=float, default=0.004, help="pass 8: pelvis second difference threshold [m / frame^2] (10 m/s^2)")
     ap.add_argument("--acc-joint", type=float, default=2.5, help="pass 8: joint second difference threshold [deg / frame^2]")
     ap.add_argument("--acc-weight", default="2000,500,300", help="pass 8: acceleration penalty of pelvis position, rotation, joints")
+    ap.add_argument("--w-foot-pen", type=float, default=100.0, help="weight of the foot-vs-rung clearance rows (0: feet exempt)")
+    ap.add_argument("--w-hip-yaw", type=float, default=5.0, help="posture weight of the hip yaw joints (others: 0.3)")
+    ap.add_argument("--w-hip-roll", type=float, default=2.0, help="posture weight of the hip roll joints")
+    ap.add_argument("--w-foot-yaw", type=float, default=30.0, help="weight of the clip's foot yaw (a foot on a hold; free: a third)")
     args = ap.parse_args()
     meta = yaml.safe_load(open(args.data / "metadata.yaml"))
     (args.out / "motions").mkdir(parents=True, exist_ok=True)
@@ -195,6 +214,19 @@ def main():
             return np.array([d.xpos[b] + d.xmat[b].reshape(3, 3) @ lp for b, (_, lp) in zip(bids, LIMBS)])
 
         P0 = np.array([limb_pts(Q0[t]) for t in range(T)])
+        w_joint = np.ones(nv - 6)
+        for i_, n_ in enumerate(names):
+            if "hip_yaw" in n_:
+                w_joint[i_] = args.w_hip_yaw
+            elif "hip_roll" in n_:
+                w_joint[i_] = args.w_hip_roll
+        yaw0 = np.zeros((T, 2))  # the clip's foot heading (forward axis about z)
+        for t in range(T):
+            d.qpos[:] = Q0[t]
+            mujoco.mj_kinematics(m, d)
+            for k_ in range(2):
+                xa = d.xmat[bids[k_]].reshape(3, 3)[:, 0]
+                yaw0[t, k_] = np.arctan2(xa[1], xa[0])
         # foot holds on a platform block (feet on its top face)
         on_plat = np.zeros((T, 2), bool)
         d.qpos[:] = Q0[0]
@@ -218,6 +250,53 @@ def main():
                 xa = d.xmat[bids[k_]].reshape(3, 3)[:, 0]
                 plat_rot[s0:t_, k_] = Rotation.from_euler("z", np.arctan2(xa[1], xa[0])).as_quat(scalar_first=True)
         X = np.where(hold[..., None], pin, P0)
+        # joint range kept: from 0.5 s before the first foot on a rung, the --soft-limit range (ramped in over that 0.5 s); else hard - 3 deg
+        on_r = (hold[:, :2] & (np.nan_to_num(pin[:, :2, 2]) > 0.06)).any(1)
+        t_m = int(np.argmax(on_r)) if on_r.any() else T
+        mid_, half_ = 0.5 * (lo_j + hi_j), 0.5 * (hi_j - lo_j)
+        lo_soft, hi_soft = mid_ - args.soft_limit * half_, mid_ + args.soft_limit * half_
+        if args.soft_limit <= 0:
+            lo_soft, hi_soft = lo_j + 0.05, hi_j - 0.05
+        s_lim = np.clip((np.arange(T) - (t_m - round(0.5 * fps))) / max(round(0.5 * fps), 1), 0.0, 1.0)
+        LO = np.minimum(lo_j + 0.05, lo_j + 0.05 + s_lim[:, None] * (lo_soft - lo_j - 0.05))
+        HI = np.maximum(hi_j - 0.05, hi_j - 0.05 + s_lim[:, None] * (hi_soft - hi_j + 0.05))
+        LO, HI = np.maximum(LO, lo_j + 0.05 * (1 - s_lim[:, None])), np.minimum(HI, hi_j - 0.05 * (1 - s_lim[:, None]))
+
+        def clear_of(b):
+            nm = m.body(b).name
+            return args.clear_ankle if "ankle_pitch" in nm else args.clear_arm if any(x in nm for x in ("shoulder", "elbow")) else args.clear
+
+        clear_b = {b: clear_of(b) for b in set(m.geom_bodyid[g] for g in rob)}
+
+        # mount window: from 0.5 s before the first foot on a rung until the other foot leaves the floor (+ 0.2 s)
+        on_fl = (hold[:, :2] & (np.nan_to_num(pin[:, :2, 2], nan=9.0) < 0.06))
+        t_up = t_m
+        while t_up < T and on_fl[t_up].any():
+            t_up += 1
+        mount_w = np.zeros(T, bool)
+        mount_w[max(0, t_m - round(0.5 * fps)):min(T, t_up + round(0.2 * fps))] = True
+        leg_b = {b for b in clear_b if any(x in m.body(b).name for x in ("hip", "knee"))}
+
+        def clear_t(b, t):
+            return args.clear_mount if (mount_w[t] and b in leg_b) else clear_b[b]
+
+        def body_short(q, exempt):
+            # largest clearance shortfall of a body link (its target clearance minus its distance), > 0 = too close
+            return max([clear_b[r[0]] - r[3] for r in pen_rows(q, 0, args.clear + 0.01, exempt) if r[0] not in bids], default=0.0)
+
+        def body_short_t(q, t, exempt):
+            return max([clear_t(r[0], t) - r[3] for r in pen_rows(q, 0, max(args.clear, args.clear_mount) + 0.01, exempt) if r[0] not in bids],
+                       default=0.0)
+
+        def held_over(q, exempt):
+            # deepest overlap of a hand / foot with the rung it holds beyond --held-overlap (> 0 = too deep)
+            return max([-args.held_overlap - r[3] for r in pen_rows(q, 0, 0.0, set()) if r[0] in bids and r[4] not in block_ids], default=0.0)
+
+        def lim_over(q, t):
+            return float(np.maximum(0.0, np.maximum(q[7:] - HI[t], LO[t] - q[7:])).max())
+        t_pl = int(np.argmax(on_plat.any(1))) if on_plat.any() else T  # first foot hold on the platform
+        nfade = round(0.3 * fps)
+        w_rung = np.clip((t_pl - np.arange(T)) / max(nfade, 1), 0.0, 1.0)  # 1 in the rung phase, 0 from the platform landing
 
         ft = np.zeros(6)
         jp, jr = np.zeros((3, nv)), np.zeros((3, nv))
@@ -230,7 +309,7 @@ def main():
             for g in rob:
                 b = m.geom_bodyid[g]
                 for l in lad:
-                    if (b, l) in exempt and l not in block_ids:  # a foot on the platform still must not sink into it
+                    if (b, l) in exempt and l not in block_ids and args.held_overlap >= 1.0:  # (held_overlap >= 1: exempt as v5)
                         continue
                     dist = mujoco.mj_geomDistance(m, d, g, l, margin, ft)
                     if dist < margin:
@@ -274,10 +353,17 @@ def main():
                     mujoco.mj_jacBody(m, d, jp, jr, bid)
                     err = (R(plat_rot[t, k]) * Rotation.from_matrix(d.xmat[bid].reshape(3, 3)).inv()).as_rotvec()
                     Js.append(jr.copy()); rs.append(err); ws.append(np.full(3, 60.0))
-            Js.append(Jq); rs.append(qref[7:] - q[7:]); ws.append(np.full(nv - 6, w_post))
+                elif k < 2 and args.w_foot_yaw > 0 and w_rung[t] > 0:  # rung phase: keep the clip's foot heading (no turning about the pin)
+                    mujoco.mj_jacBody(m, d, jp, jr, bid)
+                    xa = d.xmat[bid].reshape(3, 3)[:, 0]
+                    e_y = (yaw0[t, k] - np.arctan2(xa[1], xa[0]) + np.pi) % (2 * np.pi) - np.pi
+                    Js.append(jr[2:3].copy()); rs.append(np.array([e_y]))
+                    ws.append(np.array([w_rung[t] * (args.w_foot_yaw if hold[t, k] else args.w_foot_yaw / 3.0)]))
+            wj_ = 1.0 + w_rung[t] * (w_joint - 1.0)
+            Js.append(Jq); rs.append(qref[7:] - q[7:]); ws.append(np.where(wj_ != 1.0, np.maximum(wj_, wj_ * w_post), w_post))
             # soft joint limits: a joint within 3 deg of its range end is held there (weight 50), so the solve bends the other
             # joints instead of pushing it on and being clipped (an ankle at its -45 deg stop cannot level a foot; the knee / hip must)
-            lo_, hi_ = m.jnt_range[1:, 0] + 0.05, m.jnt_range[1:, 1] - 0.05
+            lo_, hi_ = LO[t], HI[t]
             qj = q[7:]
             over = np.where(qj > hi_)[0]
             under = np.where(qj < lo_)[0]
@@ -286,13 +372,16 @@ def main():
             for b, pa, n, dist, l in rows:
                 # hands / feet: their pins / tracks decide where they go on the ladder (a swing foot brushing the rung it lands on is no
                 # defect); against the platform block they are kept out as well (clearance 0: a sole standing on its top touches it)
-                if b in bids and l not in block_ids:
+                foot_ = b in bids and args.w_foot_pen > 0  # hands and feet: out of every rung / rail (their held one: see held_)
+                held_ = (b, l) in exempt and l not in block_ids
+                if b in bids and l not in block_ids and not foot_ and not held_:
                     continue
-                need = (0.0 if b in bids else args.clear) - dist
+                need = (-args.held_overlap if held_ else 0.0 if b in bids else clear_t(b, t)) - dist
                 if need <= 0:
                     continue
                 mujoco.mj_jac(m, d, jp, jr, pa, b)
-                Js.append((n @ jp)[None]); rs.append(np.array([need])); ws.append(np.array([300.0]))
+                Js.append((n @ jp)[None]); rs.append(np.array([need]))
+                ws.append(np.array([args.w_foot_pen if ((foot_ or held_) and l not in block_ids) else 300.0]))
             return np.vstack(Js), np.concatenate(rs), np.concatenate(ws)
 
         def solve(q, t, qref, exempt, w_post=0.3, w_root=None):
@@ -318,7 +407,15 @@ def main():
                     ex.add((bids[k], l))
             exempts.append(ex)
         before = np.array([body_pen(Q0[t].copy(), exempts[t]) for t in range(T)])
-        bad = before < -0.002
+
+        def foot_pen(q, exempt):
+            return min([r[3] for r in pen_rows(q, 0, 0.0, exempt) if r[0] in bids[:2] and r[4] not in block_ids], default=0.0)
+
+        feet_before = np.array([foot_pen(Q0[t].copy(), exempts[t]) for t in range(T)]) if args.w_foot_pen > 0 else np.zeros(T)
+        lim_before = np.array([lim_over(Q0[t], t) for t in range(T)])
+        short_before = np.array([body_short_t(Q0[t].copy(), t, exempts[t]) for t in range(T)])
+        hov_before = np.array([held_over(Q0[t].copy(), exempts[t]) for t in range(T)])
+        bad = (before < -0.002) | (feet_before < -0.005) | (lim_before > 0.01) | (short_before > 0.01) | (hov_before > 0.003)
         if not bad.any():
             Q = Q0.copy()
         else:
@@ -353,7 +450,7 @@ def main():
             # pass 2: re-solve from the smoothed pose where still needed (keeps pins exact)
             Q = Q2.copy()
             for t in range(T):
-                if work[t] or body_pen(Q2[t].copy(), exempts[t]) < -0.002:
+                if work[t] or body_pen(Q2[t].copy(), exempts[t]) < -0.002 or lim_over(Q2[t], t) > 0.01:
                     Q[t] = solve(Q2[t].copy(), t, Q2[t], exempts[t])
             # pass 3: a per-frame solve can flip to another IK branch for a frame or two (a hip roll / shoulder yaw jumping
             # 30-50 deg). Where the joint correction deviates from its temporal median (over +-3 frames) the frame is an outlier:
@@ -494,6 +591,10 @@ def main():
                 Q[a_:b_] = traj_solve(m, Q[a_:b_], Q[a_ - 2:a_], Q[b_:b_ + 2], rf, w_acc=tuple(float(x) for x in args.acc_weight.split(",")))
                 n_traj += b_ - a_
         after = np.array([body_pen(Q[t].copy(), exempts[t]) for t in range(T)])
+        feet_after = np.array([foot_pen(Q[t].copy(), exempts[t]) for t in range(T)]) if args.w_foot_pen > 0 else np.zeros(T)
+        lim_after = np.array([lim_over(Q[t], t) for t in range(T)])
+        short_after = np.array([body_short_t(Q[t].copy(), t, exempts[t]) for t in range(T)])
+        hov_after = np.array([held_over(Q[t].copy(), exempts[t]) for t in range(T)])
         Po = np.array([limb_pts(Q[t]) for t in range(T)])
         perr = np.linalg.norm(Po - pin, axis=2)[hold]
         dj = np.degrees(np.abs(Q[:, 7:] - Q0[:, 7:]).max())
@@ -514,7 +615,12 @@ def main():
         out_meta["motion_files"].append({"terrain_id": tid, "motion_file": f"motions/{stem}.npz"})
         print(f"{stem[25:]:15s} body pen {before.min() * 100:5.1f} -> {after.min() * 100:5.1f} cm ({int(bad.sum())} -> {int((after < -0.002).sum())} frames) | "
               f"pin err p95 {np.quantile(perr, .95) * 100:.1f} max {perr.max() * 100:.1f} cm | root change max {droot * 100:.0f} cm, joints {dj:.0f} deg | "
-              f"peak joint speed {vj0:.0f} -> {vj1:.0f} deg/s | trajectory-smoothed {n_traj} frames", flush=True)
+              f"peak joint speed {vj0:.0f} -> {vj1:.0f} deg/s | trajectory-smoothed {n_traj} frames | feet in other rungs {feet_before.min() * 100:.1f} -> "
+              f"{feet_after.min() * 100:.1f} cm ({int((feet_before < -0.005).sum())} -> {int((feet_after < -0.005).sum())} frames) | beyond the {args.soft_limit} range "
+              f"{int((lim_before > 0.01).sum())} -> {int((lim_after > 0.01).sum())} frames (max {np.degrees(lim_after.max()):.1f} deg) | clearance "
+              f"short by > 1 cm {int((short_before > 0.01).sum())} -> {int((short_after > 0.01).sum())} frames | hand / foot in its rung > "
+              f"{args.held_overlap * 100:.1f} cm {int((hov_before > 0.003).sum())} -> {int((hov_after > 0.003).sum())} frames (deepest "
+              f"{(hov_after.max() + args.held_overlap) * 100:.1f} cm)", flush=True)
     with open(args.out / "metadata.yaml", "w") as fh:
         yaml.safe_dump(out_meta, fh, sort_keys=False)
 
