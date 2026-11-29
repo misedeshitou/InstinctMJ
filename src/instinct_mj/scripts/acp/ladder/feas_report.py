@@ -89,11 +89,20 @@ for arg in args.groups:
               "off2": (ev["second_off_s"] + 1.0, ev["second_off_s"] + 2.0)}
         depth, legd = legal_depth(root, e)
         fps = 1.0 / (t[1] - t[0])
-        r = dict(lead_on=ev["lead_on_rung_s"], grab=g0, order="hands first" if g0 < ev["lead_lift_s"] else "foot first",
-                 first_rung_top=s["ladder"]["first_rung_top"], clear_td=s["swing"]["min_clearance_before_touchdown"],
-                 beyond_soft=s["limits"].get("_frames_beyond_soft_0.9"))
-        w0, w1 = int((ev["lead_lift_s"] - 0.5) * fps), int((ev["second_off_s"] + 0.2) * fps)
-        r["leg_clear_mount"] = float(legd[max(0, w0):w1].min())
+        r = dict(lead_on=ev["lead_on_rung_s"], grab=g0, first_rung_top=s["ladder"]["first_rung_top"],
+                 clear_td=s["swing"]["min_clearance_before_touchdown"])
+        w0, w1 = int((min(ev["lead_lift_s"], g0) - 0.5) * fps), int((max(ev["second_off_s"], ev["lead_on_rung_s"]) + 0.2) * fps)
+        w0, w1 = max(0, w0), max(w1, max(0, w0) + 1)
+        r["leg_clear_mount"] = float(legd[w0:w1].min())
+        # joints beyond 0.9 of their range over the same mount window (mount_feasibility counts its whole --pad window, which with
+        # a long pad includes standing with straight knees, outside the 0.9 range of the knee)
+        mm = get_acp_rp1_spec().compile()
+        lo, hi = mm.jnt_range[1:, 0], mm.jnt_range[1:, 1]
+        qj = dd["qpos"][:, 7:]
+        frac = np.abs(qj - 0.5 * (lo + hi)) / (0.5 * (hi - lo))
+        r["beyond_soft"] = int((frac[w0:w1] > 0.9).any(1).sum())
+        r["beyond_soft_joints"] = sorted({mm.joint(j + 1).name for j in np.nonzero((frac[w0:w1] > 0.9).any(0))[0]})
+        r["events_ok"] = bool(ev["lead_lift_s"] < ev["lead_on_rung_s"] <= ev["second_off_s"] + 0.5 and np.isfinite(r["clear_td"] or np.inf) and (r["clear_td"] or 9) < 1)
         r["legal_all"] = float((depth <= args.legal_tol).mean())
         for name, (a, b) in ph.items():
             msk = (t >= a) & (t < b)
@@ -107,10 +116,12 @@ for arg in args.groups:
             r[f"{name}_grasp"] = float(okg[fin].mean()) if fin.any() else float("nan")
             r[f"{name}_legal"] = float((depth[lm] <= args.legal_tol).mean()) if lm.any() else float("nan")
             for k in ("push", "grasp", "legal"):
+                if k != "legal" and not r["events_ok"]:
+                    continue
                 acc.setdefault(f"{name}_{k}", []).append((r[f"{name}_{k}"], r[f"{name}_n"] if k != "legal" else int(lm.sum())))
         per[stem] = r
-        print(f"  {g} {stem[25:]}: {r['order']}, rung1 {r['first_rung_top']:.2f} m, clear td {r['clear_td'] * 100:.1f} cm, leg clear mount "
-              f"{r['leg_clear_mount'] * 100:.1f} cm, beyond soft {r['beyond_soft']} | push/grasp swing {r['swing_push']:.2f}/{r['swing_grasp']:.2f} "
+        print(f"  {g} {stem[25:]}: events {'ok' if r['events_ok'] else 'NOT DETECTED (excluded from the dynamics columns)'}, rung1 {r['first_rung_top']:.2f} m, clear td {r['clear_td'] * 100:.1f} cm, leg clear mount "
+              f"{r['leg_clear_mount'] * 100:.1f} cm, beyond soft {r['beyond_soft']} {r['beyond_soft_joints']} | push/grasp swing {r['swing_push']:.2f}/{r['swing_grasp']:.2f} "
               f"off1 {r['off1_push']:.2f}/{r['off1_grasp']:.2f} | legal rung_floor {r['rung_floor_legal']:.2f} all {r['legal_all']:.2f}", flush=True)
 
     def wmean(key):
@@ -118,17 +129,19 @@ for arg in args.groups:
         return sum(x * n for x, n in v) / max(sum(n for _, n in v), 1) if v else float("nan")
 
     P = list(per.values())
+    Pe = [r for r in P if r["events_ok"]] or P
     rows.append(f"| {g} | {len(P)} | {min(r['first_rung_top'] for r in P):.2f}-{max(r['first_rung_top'] for r in P):.2f} | "
-                f"{min(r['clear_td'] for r in P) * 100:.1f} | {min(r['leg_clear_mount'] for r in P) * 100:.1f} | {sum(r['beyond_soft'] or 0 for r in P)} | "
+                f"{min(r['clear_td'] for r in Pe) * 100:.1f} | {min(r['leg_clear_mount'] for r in Pe) * 100:.1f} | {sum(r['beyond_soft'] for r in P)} | "
+                f"{len(Pe)}/{len(P)} | "
                 f"{wmean('walk_push'):.2f} | {wmean('swing_push'):.2f} | {wmean('rung_floor_push'):.2f} | {wmean('off1_push'):.2f} / {wmean('off1_grasp'):.2f} | "
                 f"{wmean('off2_push'):.2f} / {wmean('off2_grasp'):.2f} | {wmean('rung_floor_legal'):.2f} | {wmean('off1_legal'):.2f} | "
                 f"{np.mean([r['legal_all'] for r in P]):.2f} |")
     allres[g] = per
 print(f"\n### {args.label}\n")
 print("| group | clips | first rung top [m] | lead foot/shank min clearance before touchdown [cm] | leg-rung min clearance, mount window [cm] | "
-      "mount frames beyond 0.9 soft limit | dyn. feasible: walk (push) | lead swing (push) | foot on rung, 2nd foot on floor (push) | "
+      "mount frames beyond 0.9 soft limit | clips with detected mount events | dyn. feasible: walk (push) | lead swing (push) | foot on rung, 2nd foot on floor (push) | "
       "2nd foot off, 1st s (push / pull) | next 1 s (push / pull) | legal start: foot on rung, 2nd on floor | legal: 2nd foot off 1st s | legal: whole clip |")
-print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 print("\n".join(rows))
 if args.json:
     json.dump(allres, open(args.json, "w"), indent=1)
