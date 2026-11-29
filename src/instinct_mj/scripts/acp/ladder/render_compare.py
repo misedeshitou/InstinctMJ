@@ -23,6 +23,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
 
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hand_grip  # noqa: E402
+
 mediapy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())
 ap = argparse.ArgumentParser()
 ap.add_argument("--before", required=True)
@@ -42,6 +46,9 @@ ap.add_argument("--t-to", type=float, default=None, help="window end, s relative
 ap.add_argument("--fps-out", type=float, default=50.0, help="video frame rate (25 = half speed)")
 ap.add_argument("--dist", type=float, default=2.9, help="camera distance [m]")
 ap.add_argument("--look-dz", type=float, default=0.05, help="camera target height above the (smoothed) pelvis [m]; the mount close-up looks lower")
+ap.add_argument("--hands-before", default="capsule", choices=("capsule", "dh116s"))
+ap.add_argument("--hands-after", default="dh116s", choices=("capsule", "dh116s"),
+                help="dh116s: draw the hand_grip.py hand geoms (closed while the hand holds, else open) instead of the wrist capsule")
 ap.add_argument("--gpu", type=int, default=None, help="physical GPU (must be in CUDA_VISIBLE_DEVICES); picks the matching EGL device")
 args = ap.parse_args()
 
@@ -80,12 +87,15 @@ except OSError:
 
 
 class Clip:
-    def __init__(self, root, qa_dir, label):
+    def __init__(self, root, qa_dir, label, hands="capsule"):
         meta = yaml.safe_load(open(os.path.join(root, "metadata.yaml")))
         e = next(x for x in meta["motion_files"] if args.clip in x["motion_file"])
         stem = os.path.basename(e["motion_file"])[:-4]
         geoms = yaml.safe_load(open(os.path.join(root, meta["terrains"][e["terrain_id"]]["terrain_geoms"])))
         spec = get_acp_rp1_spec()
+        self.dh = hands == "dh116s"
+        if self.dh:
+            hand_grip.add_hands(spec)
         spec.worldbody.add_light(pos=[3, 2, 5], dir=[-0.4, -0.3, -0.8], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL)
         nr = 0
         for gi, g in enumerate(geoms[1:]):
@@ -96,6 +106,10 @@ class Clip:
             nr += g["type"] == "cylinder"
         spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[8, 8, 0.1], rgba=[0.42, 0.44, 0.47, 1], contype=0, conaffinity=0)
         self.m = spec.compile()
+        self.hgeo = hand_grip.hand_geom_ids(self.m) if self.dh else {}
+        self.rgba0 = self.m.geom_rgba.copy()
+        self.bar_g = [g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] == 0 and (self.m.geom_type[g] == mujoco.mjtGeom.mjGEOM_CYLINDER
+                      or (self.m.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX and self.m.geom_size[g][0] < 0.05))]
         self.m.vis.global_.offwidth, self.m.vis.global_.offheight = S, S
         self.m.vis.headlight.ambient[:] = [0.45, 0.45, 0.45]
         self.m.vis.headlight.diffuse[:] = [0.55, 0.55, 0.55]
@@ -107,6 +121,8 @@ class Clip:
         self.bp, self.bq, self.jp = mo["base_pos_w"], mo["base_quat_w"], mo["joint_pos"][:, cols]
         self.T = len(self.bp)
         self.qa = np.load(os.path.join(qa_dir, f"{stem}.npz"))
+        self.closed = hand_grip.hand_closed_from(root, e["motion_file"], self.T) if self.dh else np.zeros((self.T, 2), bool)
+        self.gbar = np.full((self.T, 2), np.nan)
         self.label = label
         self.hands = [self.m.body(b).id for b in ("left_wrist_link", "right_wrist_link")]
         self.feet = [self.m.body(b).id for b in ("left_ankle_roll_link", "right_ankle_roll_link")]
@@ -151,11 +167,21 @@ class Clip:
         cam = mujoco.MjvCamera()
         cam.azimuth, cam.elevation, cam.distance = (self.az_side if az == "side" else self.az_back), -12.0, args.dist
         cam.lookat[:] = self.look[f] + np.array([0, 0, args.look_dz])
+        if self.dh:
+            for k in range(2):
+                pc = d.xpos[self.hands[k]] + d.xmat[self.hands[k]].reshape(3, 3) @ hand_grip.CENTER[k]
+                dd = [np.linalg.norm((pc - d.geom_xpos[g]) - ((pc - d.geom_xpos[g]) @ d.geom_xmat[g].reshape(3, 3)[:, 2]) * d.geom_xmat[g].reshape(3, 3)[:, 2])
+                      for g in self.bar_g]
+                self.gbar[f, k] = min(dd) if dd else np.nan
+        if self.dh:  # only the hand state that applies is drawn
+            self.m.geom_rgba[:] = self.rgba0
+            for g in hand_grip.inactive_hand_geoms(self.hgeo, self.closed[f]):
+                self.m.geom_rgba[g, 3] = 0.0
         self.r.update_scene(d, cam)
         sc = self.r.scene
         on = self.qa["on_lad"][f]
         for k in range(2):
-            p = d.xpos[self.hands[k]] + d.xmat[self.hands[k]].reshape(3, 3) @ HAND_LP
+            p = d.xpos[self.hands[k]] + d.xmat[self.hands[k]].reshape(3, 3) @ (hand_grip.CENTER[k] if self.dh else HAND_LP)
             if sc.ngeom < sc.maxgeom:
                 rgba = np.array([0.1, 0.9, 0.2, 1] if on[k] else [1, 0.1, 0.1, 1], np.float32)
                 mujoco.mjv_initGeom(sc.geoms[sc.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, [0.035, 0, 0], p, np.eye(3).ravel(), rgba)
@@ -187,6 +213,8 @@ class Clip:
                  f"foot-rung L {ang[0]:3.0f}{'*' if fr[0] else ' '} R {ang[1]:3.0f}{'*' if fr[1] else ' '}",
                  f"leg-rung gap {self.legc[f] * 100:5.1f} cm",
                  f"joint {self.jfrac[f]:.2f} of range ({self.jworst[f][:16]})"]
+        if self.dh:
+            lines.append(f"grip-bar L {self.gbar[f, 0] * 100:4.1f} R {self.gbar[f, 1] * 100:4.1f} cm" + (" (held)" if self.closed[f].any() else ""))
         dr.rectangle([0, S - 4 - 19 * len(lines), 340, S], fill=(0, 0, 0))
         for i, ln in enumerate(lines):
             col = (255, 255, 255)
@@ -204,8 +232,8 @@ class Clip:
         return np.asarray(img)
 
 
-A = Clip(args.before, args.qa_before, args.label_before)
-B = Clip(args.after, args.qa_after, args.label_after)
+A = Clip(args.before, args.qa_before, args.label_before, args.hands_before)
+B = Clip(args.after, args.qa_after, args.label_after, args.hands_after)
 off_a, off_b = int(A.qa["tm"]), int(B.qa["tm"])
 lead = max(off_a, off_b)
 n = lead + max(A.T - off_a, B.T - off_b)

@@ -23,11 +23,16 @@ import yaml
 
 from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
 
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hand_grip  # noqa: E402
+
 ap = argparse.ArgumentParser()
 ap.add_argument("label")
 ap.add_argument("groups", nargs="+")
 ap.add_argument("--json", type=Path)
 ap.add_argument("--legal-tol", type=float, default=0.01)
+ap.add_argument("--hands", default="dh116s", choices=("dh116s", "capsule"))
 args = ap.parse_args()
 TYPES = {"box": mujoco.mjtGeom.mjGEOM_BOX, "cylinder": mujoco.mjtGeom.mjGEOM_CYLINDER}
 LEG = ("hip_pitch_link", "hip_roll_link", "hip_yaw_link", "knee_link", "ankle_pitch_link")
@@ -36,6 +41,8 @@ LEG = ("hip_pitch_link", "hip_roll_link", "hip_yaw_link", "knee_link", "ankle_pi
 def legal_depth(root, e):
     geoms = yaml.safe_load(open(root / yaml.safe_load(open(root / "metadata.yaml"))["terrains"][e["terrain_id"]]["terrain_geoms"]))
     spec = get_acp_rp1_spec()
+    if args.hands == "dh116s":
+        hand_grip.add_hands(spec)
     for i, g in enumerate(geoms):
         spec.worldbody.add_geom(name=f"ter{i}", type=TYPES[g["type"]], pos=g["pos"], quat=g["quat"], size=list(g["size"]) + [0] * (3 - len(g["size"])),
                                 contype=0, conaffinity=0)
@@ -50,13 +57,30 @@ def legal_depth(root, e):
     cols = [list(mo["joint_names"]).index(n) for n in names]
     T = len(mo["base_pos_w"])
     depth, legd = np.zeros(T), np.full(T, 9.0)
+    hgeo = hand_grip.hand_geom_ids(m) if args.hands == "dh116s" else {}
+    closed = hand_grip.hand_closed_from(root, e["motion_file"], T) if hgeo else np.zeros((T, 2), bool)
+    hbody = [m.body(b).id for b in hand_grip.HANDS]
+    bars_ = [i for i, g in enumerate(geoms) if g["type"] == "cylinder" or (g["type"] == "box" and g["size"][0] < 0.05)]
     ft = np.zeros(6)
     for f in range(T):
         d.qpos[:3], d.qpos[3:7], d.qpos[7:] = mo["base_pos_w"][f], mo["base_quat_w"][f], mo["joint_pos"][f, cols]
         mujoco.mj_kinematics(m, d)
         best = 0.0
+        skip = hand_grip.inactive_hand_geoms(hgeo, closed[f]) if hgeo else set()
+        held = {}
+        for k in range(2):
+            if hgeo and closed[f, k]:
+                pc = d.xpos[hbody[k]] + d.xmat[hbody[k]].reshape(3, 3) @ hand_grip.CENTER[k]
+                dd = [(np.linalg.norm((pc - d.geom_xpos[ter[i]]) - ((pc - d.geom_xpos[ter[i]]) @ d.geom_xmat[ter[i]].reshape(3, 3)[:, 2])
+                                      * d.geom_xmat[ter[i]].reshape(3, 3)[:, 2]), ter[i]) for i in bars_]
+                if dd and min(dd)[0] < 0.06:
+                    held[hbody[k]] = min(dd)[1]
         for g in rob:
+            if g in skip:
+                continue
             for t in ter:
+                if held.get(m.geom_bodyid[g]) == t:
+                    continue
                 best = min(best, mujoco.mj_geomDistance(m, d, g, t, 0.02, ft))
         depth[f] = -best
         for g in leg:

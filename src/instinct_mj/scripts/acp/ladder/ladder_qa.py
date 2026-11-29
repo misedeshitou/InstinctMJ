@@ -26,6 +26,10 @@ from scipy.spatial.transform import Rotation
 
 from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
 
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hand_grip  # noqa: E402
+
 ap = argparse.ArgumentParser()
 ap.add_argument("root", type=Path)
 ap.add_argument("clips", nargs="*")
@@ -35,6 +39,7 @@ ap.add_argument("--yaw-thr", type=float, default=25.0, help="hip yaw (deg) count
 ap.add_argument("--foot-thr", type=float, default=60.0, help="foot-vs-rung angle (deg) below which a foot on a rung counts as turned")
 ap.add_argument("--spike", type=float, default=0.10)
 ap.add_argument("--dbg", default="", help="a:b, print per-frame hand / foot state every 4 frames")
+ap.add_argument("--hands", default="dh116s", choices=("dh116s", "capsule"), help="dh116s (v8): grip centre / hand geoms of hand_grip.py")
 ap.add_argument("--frames-dir", type=Path, help="write the per-frame arrays (hand on ladder, hip yaw, foot angle, phases) to <dir>/<clip>.npz")
 args = ap.parse_args()
 
@@ -88,6 +93,8 @@ for e in meta["motion_files"]:
         elif g["type"] == "box" and 0.05 < g["size"][0] < 5 and g["size"][1] < 5:
             plats.append((np.array(g["pos"], float), q2m(g["quat"]), np.array(g["size"], float)))
     spec = get_acp_rp1_spec()
+    if args.hands == "dh116s":
+        hand_grip.add_hands(spec)
     lad_specs = [g for g in geoms if g["type"] == "cylinder" or (g["type"] == "box" and g["size"][0] < 0.05)]
     for i, g in enumerate(lad_specs):
         spec.worldbody.add_geom(name=f"lad{i}", type=TYPES[g["type"]], pos=g["pos"], quat=g["quat"],
@@ -100,6 +107,8 @@ for e in meta["motion_files"]:
     lad_ids = [m2.geom(f"lad{i}").id for i in range(len(lad_specs))]
     # world geoms added to the spec come first in the compiled model: robot geom ids differ from `model`, look them up in m2
     WRIST_G = [[g for g in range(m2.ngeom) if m2.geom_bodyid[g] == b and m2.geom_contype[g]] for b in HANDS]
+    hgeo = hand_grip.hand_geom_ids(m2) if args.hands == "dh116s" else {}
+    bars = [(c, ax) for c, ax, r in rungs] + [(np.array(g_["pos"], float), q2m(g_["quat"])[:, 2]) for g_ in rails]
     plat_ids = [m2.geom(f"plat{i}").id for i in range(len(plats))]
     rung_ax = rungs[0][1] if rungs else np.array([1.0, 0, 0])
     mo = np.load(args.root / e["motion_file"])
@@ -109,6 +118,8 @@ for e in meta["motion_files"]:
     qj = mo["joint_pos"][:, cols].astype(float)
     footP = np.zeros((T, 2, 3)); handP = np.zeros((T, 2, 3)); footX = np.zeros((T, 2, 3))
     hand_wd = np.full((T, 2), 9.0); hand_pd = np.full((T, 2), 9.0)
+    closed = hand_grip.hand_closed_from(args.root, e["motion_file"], T) if args.hands == "dh116s" else np.zeros((T, 2), bool)
+    hand_other = np.full((T, 2), 9.0)  # dh116s: hand geoms vs every bar but the one it holds (closed) / every bar (open)
     fromto = np.zeros(6)
     for t in range(T):
         d2.qpos[:3], d2.qpos[3:7], d2.qpos[7:] = mo["base_pos_w"][t], mo["base_quat_w"][t], qj[t]
@@ -118,8 +129,22 @@ for e in meta["motion_files"]:
             footP[t, k] = d2.xpos[FEET[k]] + R @ FOOT_LP
             footX[t, k] = R[:, 0]
             Rh = d2.xmat[HANDS[k]].reshape(3, 3)
-            handP[t, k] = d2.xpos[HANDS[k]] + Rh @ HAND_LP
-            if np.linalg.norm(handP[t, k] - footP[t].mean(0)) < 4.0:
+            handP[t, k] = d2.xpos[HANDS[k]] + Rh @ (hand_grip.CENTER[k] if args.hands == "dh116s" else HAND_LP)
+            if args.hands == "dh116s":
+                gs_ = hgeo[(k, "closed" if closed[t, k] else "open")]
+                held_l = None
+                if closed[t, k]:
+                    dd_ = [np.linalg.norm((handP[t, k] - c_) - ((handP[t, k] - c_) @ a_) * a_) for c_, a_ in bars]
+                    held_l = lad_ids[int(np.argmin(dd_))] if dd_ and min(dd_) < 0.06 else None  # bars = rungs then rails = lad_specs order
+                for g in gs_:
+                    for l in lad_ids:
+                        dist_ = mujoco.mj_geomDistance(m2, d2, g, l, 0.1, fromto)
+                        hand_wd[t, k] = min(hand_wd[t, k], dist_)
+                        if l != held_l:
+                            hand_other[t, k] = min(hand_other[t, k], dist_)
+                    for l in plat_ids:
+                        hand_pd[t, k] = min(hand_pd[t, k], mujoco.mj_geomDistance(m2, d2, g, l, 0.1, fromto))
+            elif np.linalg.norm(handP[t, k] - footP[t].mean(0)) < 4.0:
                 for g in WRIST_G[k]:
                     for l in lad_ids:
                         hand_wd[t, k] = min(hand_wd[t, k], mujoco.mj_geomDistance(m2, d2, g, l, 0.1, fromto))
@@ -146,10 +171,22 @@ for e in meta["motion_files"]:
         return best
 
     hand_ax = np.array([[rung_axis_dist(handP[t, k]) for k in range(2)] for t in range(T)])
+
+    def bar_axis_dist(p):
+        best = 9.0
+        for c, ax in bars:
+            dd = p - c
+            best = min(best, np.linalg.norm(dd - (dd @ ax) * ax))
+        return best
+
+    hand_bar = np.array([[bar_axis_dist(handP[t, k]) for k in range(2)] for t in range(T)])
     hspd = np.linalg.norm(np.gradient(handP, 1 / fps, axis=0), axis=2)
     fspd = np.linalg.norm(np.gradient(footP, 1 / fps, axis=0), axis=2)
     # wrist capsule within 3 cm of a rung / rail = the d_on of label_contacts (the hand contact label), or the grip point near a rung axis
     on_lad = ((hand_ax <= 0.06 + 0.03) | (hand_wd <= 0.03)) & (hspd < 0.4)
+    if args.hands == "dh116s":
+        # v8: the bar axis within --on-bar of the grip centre (the hand closed round it), grip centre slower than 0.4 m/s
+        on_lad = (hand_bar <= hand_grip.GRIP["on_bar_dist"]) & (hspd < 0.4)
     on_plat_h = (hand_pd <= 0.02) & (hspd < 0.4)
     foot_rung = np.array([[rung_top_dist(footP[t, k]) <= 0.10 and footP[t, k, 2] > 0.06 for k in range(2)] for t in range(T)])
 
@@ -221,7 +258,16 @@ for e in meta["motion_files"]:
     tp = next((t for t in range(t0, t1) if foot_plat[t].any()), t1)
     rung = np.zeros(T, bool); rung[t0:tp] = True
     stance_r = foot_rung & rung[:, None]
-    r = dict(clip=stem, T=T, tm=tm, t0=t0, t1=t1, climb_frames=int(climb.sum()), mount_nohand=mount_nohand,
+    arm = [i_ for i_, n_ in enumerate(names) if any(x in n_ for x in ("shoulder", "elbow", "wrist"))]
+    lo_a, hi_a = model.jnt_range[1:, 0][arm], model.jnt_range[1:, 1][arm]
+    fr_a = np.abs(qj[:, arm] - 0.5 * (lo_a + hi_a)) / (0.5 * (hi_a - lo_a))
+    gd = hand_bar[closed]
+    ho = np.where(np.isfinite(hand_other) & (hand_other < 9), hand_other, 9.0)
+    r = dict(clip=stem, T=T, tm=tm, t0=t0, t1=t1,
+             grip_n=int(closed.sum()), grip_p50=float(np.median(gd)) if gd.size else float("nan"),
+             grip_p90=float(np.percentile(gd, 90)) if gd.size else float("nan"), grip_max=float(gd.max()) if gd.size else float("nan"),
+             hand_other_min=float(ho.min()), hand_other_frames=int((ho < -0.005).any(1).sum()),
+             arm_soft_frames=int((fr_a[t0:t1] > 0.9).any(1).sum()), arm_frac_max=float(fr_a[t0:t1].max()) if t1 > t0 else float("nan"), climb_frames=int(climb.sum()), mount_nohand=mount_nohand,
              tc0=tc0, tc1=tc1, climbh_frames=int(climb_h.sum()), offh_frames=int(off_h.sum()),
              offh_max=max((j - i for i, j in off_h_runs), default=0) / fps, offh_runs=off_h_runs,
              offhn_frames=int(off_hn.sum()), offhn_max=max((j - i for i, j in off_hn_runs), default=0) / fps, offhn_runs=off_hn_runs,

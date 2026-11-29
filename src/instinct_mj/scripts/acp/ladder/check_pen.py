@@ -15,10 +15,16 @@ import yaml
 
 from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
 
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hand_grip  # noqa: E402
+
 ap = argparse.ArgumentParser()
 ap.add_argument("root", type=Path)
 ap.add_argument("--tol", type=float, default=0.005)
 ap.add_argument("--frames", action="store_true")
+ap.add_argument("--hands", default="dh116s", choices=("dh116s", "capsule"), help="dh116s (v8): hand geoms of hand_grip.py, open / closed by "
+                "the hold state; a closed hand is not checked against the bar it holds")
 ap.add_argument("clips", nargs="*")
 args = ap.parse_args()
 meta = yaml.safe_load(open(args.root / "metadata.yaml"))
@@ -42,6 +48,8 @@ for e in meta["motion_files"]:
         continue
     geoms = yaml.safe_load(open(args.root / meta["terrains"][e["terrain_id"]]["terrain_geoms"]))
     spec = get_acp_rp1_spec()
+    if args.hands == "dh116s":
+        hand_grip.add_hands(spec)
     for i, g in enumerate(geoms[1:]):
         spec.worldbody.add_geom(name=f"lad{i}", type=TYPES[g["type"]], pos=g["pos"], quat=g["quat"],
                                 size=list(g["size"]) + [0] * (3 - len(g["size"])), contype=0, conaffinity=0)
@@ -56,12 +64,35 @@ for e in meta["motion_files"]:
     cols = [list(mo["joint_names"]).index(n) for n in names]
     T = len(mo["base_pos_w"])
     worst, frames = {}, {}
+    hgeo = hand_grip.hand_geom_ids(m) if args.hands == "dh116s" else {}
+    closed = hand_grip.hand_closed_from(args.root, e["motion_file"], T) if args.hands == "dh116s" else np.zeros((T, 2), bool)
+    hbody = [m.body(b).id for b in hand_grip.HANDS]
     fromto = np.zeros(6)
     for f in range(T):
         d.qpos[:3], d.qpos[3:7], d.qpos[7:] = mo["base_pos_w"][f], mo["base_quat_w"][f], mo["joint_pos"][f, cols]
         mujoco.mj_kinematics(m, d)
+        skip = hand_grip.inactive_hand_geoms(hgeo, closed[f]) if hgeo else set()
+        held = {}
+        for k in range(2):
+            if hgeo and closed[f, k]:
+                pc = d.xpos[hbody[k]] + d.xmat[hbody[k]].reshape(3, 3) @ hand_grip.CENTER[k]
+                best = None
+                for l in lad:
+                    if l in plat:
+                        continue
+                    ax = d.geom_xmat[l].reshape(3, 3)[:, 2]
+                    r_ = pc - d.geom_xpos[l]
+                    dd = np.linalg.norm(r_ - (r_ @ ax) * ax)
+                    if best is None or dd < best[0]:
+                        best = (dd, l)
+                if best and best[0] < 0.06:
+                    held[hbody[k]] = best[1]
         for g in rob:
+            if g in skip:
+                continue
             for l in lad:
+                if held.get(m.geom_bodyid[g]) == l:
+                    continue
                 dist = mujoco.mj_geomDistance(m, d, g, l, 0.05, fromto)
                 if dist < -args.tol:
                     link = m.body(m.geom_bodyid[g]).name + ("@platform" if l in plat else "")

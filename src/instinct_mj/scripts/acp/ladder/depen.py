@@ -20,6 +20,13 @@ Per frame, whole-body damped least squares (warm-started from the previous corre
 Then the per-frame correction (dq) is smoothed in time (Gaussian, ``--smooth`` s) only over frames that needed correcting (+ padding),
 re-solved once with the smoothed pose as the start, and checked again.
 Report per clip: body penetration before / after, hand / foot pin error, max root / joint change, peak joint speed change.
+
+v8 (``--hands dh116s``, default): the DH116S hand (hand_grip.py). The hand point is the full-hand grip centre in the wrist_link frame;
+a hand pin (rp1_ladder_pin / top_synth put it 6 cm off the bar axis, on the wrist capsule) moves onto the axis of the bar it holds (rung
+or rail), so the hand closes round the bar; a held hand also gets the grip orientation (bar along the grip axis, palm facing the bar
+from the climber side, ``--w-grip-rot``); the free path of a hand is the clip's own grip-centre path offset-blended into the pins before /
+after it. Collision: the wrist capsule is replaced by the hand geoms - closed on hold frames (exempt from the bar it holds, out of every
+other bar), open elsewhere (out of every bar).
 """
 from __future__ import annotations
 
@@ -34,6 +41,10 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation
 
 from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
+
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hand_grip  # noqa: E402  (same directory)
 
 LIMBS = [("left_ankle_roll_link", np.array([0.08, 0.0, -0.045])), ("right_ankle_roll_link", np.array([0.08, 0.0, -0.045])),
          ("left_wrist_link", np.array([0.10, 0.0, 0.0])), ("right_wrist_link", np.array([0.10, 0.0, 0.0]))]
@@ -144,7 +155,15 @@ def main():
     ap.add_argument("--w-hip-yaw", type=float, default=5.0, help="posture weight of the hip yaw joints (others: 0.3)")
     ap.add_argument("--w-hip-roll", type=float, default=2.0, help="posture weight of the hip roll joints")
     ap.add_argument("--w-foot-yaw", type=float, default=30.0, help="weight of the clip's foot yaw (a foot on a hold; free: a third)")
+    ap.add_argument("--hands", default="dh116s", choices=("dh116s", "capsule"), help="dh116s: v8 hand (hand_grip.py); capsule: v1-v7 wrist capsule")
+    ap.add_argument("--regrip-root", type=float, default=5.0, help="pass 0 (dh116s): pelvis weight of the regrip IK (0: no pass 0)")
+    ap.add_argument("--w-palm", type=float, default=2.0, help="weight of the palm facing the bar from the climber side (dh116s)")
+    ap.add_argument("--w-grip-rot", type=float, default=40.0, help="weight of the grip orientation of a held hand (dh116s)")
     args = ap.parse_args()
+    if args.hands == "dh116s":
+        LIMBS[2] = ("left_wrist_link", hand_grip.CENTER[0])
+        LIMBS[3] = ("right_wrist_link", hand_grip.CENTER[1])
+        print(f"hands: DH116S, grip spec {hand_grip.GRIP['source']}, centre L {hand_grip.CENTER[0]} R {hand_grip.CENTER[1]}", flush=True)
     meta = yaml.safe_load(open(args.data / "metadata.yaml"))
     (args.out / "motions").mkdir(parents=True, exist_ok=True)
     (args.out / "terrains").mkdir(parents=True, exist_ok=True)
@@ -159,6 +178,7 @@ def main():
         for i, g in enumerate(geoms[1:]):
             spec.worldbody.add_geom(name=f"lad{i}", type=TYPES[g["type"]], pos=g["pos"], quat=g["quat"],
                                     size=list(g["size"]) + [0] * (3 - len(g["size"])), contype=0, conaffinity=0)
+        hand_src = hand_grip.add_hands(spec) if args.hands == "dh116s" else None
         g0 = geoms[0]  # the floor slab: every link is kept out of it as well (pushed up)
         spec.worldbody.add_geom(name="floor", type=TYPES[g0["type"]], pos=g0["pos"], quat=g0["quat"],
                                 size=list(g0["size"]) + [0] * (3 - len(g0["size"])), contype=0, conaffinity=0)
@@ -186,6 +206,30 @@ def main():
         rung_ids = [l for l in lad if m.geom_type[l] == mujoco.mjtGeom.mjGEOM_CYLINDER]
         rail_ids = [l for l in lad if l not in rung_ids and m.geom_size[l][0] < 0.05]  # thin boxes
         block_ids = [l for l in lad if l not in rung_ids and l not in rail_ids]  # a top platform block
+        # v8: hand pins onto the axis of the bar they hold; bar axis / side (from the axis towards the old grip point) per held frame
+        bar_ax = np.full((T, 2, 3), np.nan); bar_side = np.full((T, 2, 3), np.nan); bar_id = np.full((T, 2), -1, int)
+        hgeo = hand_grip.hand_geom_ids(m) if args.hands == "dh116s" else {}
+        if args.hands == "dh116s":
+            d.qpos[:] = Q0[0]
+            mujoco.mj_kinematics(m, d)
+            bars = [(l, d.geom_xpos[l].copy(), d.geom_xmat[l].reshape(3, 3)[:, 2].copy()) for l in rung_ids + rail_ids]
+            for t in range(T):
+                for kk in (2, 3):
+                    if not hold[t, kk]:
+                        continue
+                    p = pin[t, kk].copy()
+                    best = None
+                    for l, c, ax in bars:
+                        r_ = p - c
+                        perp = r_ - (r_ @ ax) * ax
+                        dd = float(np.linalg.norm(perp))
+                        if best is None or dd < best[0]:
+                            best = (dd, l, c, ax, perp)
+                    dd, l, c, ax, perp = best
+                    if dd > 0.15:
+                        continue
+                    pin[t, kk] = c + ((p - c) @ ax) * ax
+                    bar_ax[t, kk - 2], bar_side[t, kk - 2], bar_id[t, kk - 2] = ax, perp / max(dd, 1e-9), l
         d.qpos[:] = Q0[0]
         mujoco.mj_kinematics(m, d)
         lat = d.geom_xmat[rung_ids[0]].reshape(3, 3)[:, 2].copy()
@@ -259,6 +303,28 @@ def main():
                 xa = d.xmat[bids[k_]].reshape(3, 3)[:, 0]
                 plat_rot[s0:t_, k_] = Rotation.from_euler("z", np.arctan2(xa[1], xa[0])).as_quat(scalar_first=True)
         X = np.where(hold[..., None], pin, P0)
+        if args.hands == "dh116s":
+            # free hand: its own grip-centre path, offset-blended into the pins before / after (the arm is ~20 cm longer while holding)
+            for kk in (2, 3):
+                t_ = 0
+                while t_ < T:
+                    if hold[t_, kk]:
+                        t_ += 1
+                        continue
+                    s0 = t_
+                    while t_ < T and not hold[t_, kk]:
+                        t_ += 1
+                    s1 = t_
+                    ts_ = np.arange(s0, s1)
+                    oa = pin[s0 - 1, kk] - P0[s0 - 1, kk] if s0 > 0 else None
+                    ob = pin[s1, kk] - P0[s1, kk] if s1 < T else None
+                    if oa is not None and ob is not None:
+                        sw = min_jerk_((ts_ - s0 + 1) / (s1 - s0 + 1))[:, None]
+                        X[ts_, kk] = P0[ts_, kk] + (1 - sw) * oa + sw * ob
+                    elif oa is not None:
+                        X[ts_, kk] = P0[ts_, kk] + (1 - min_jerk_((ts_ - s0 + 1) / 16.0))[:, None] * oa
+                    elif ob is not None:
+                        X[ts_, kk] = P0[ts_, kk] + min_jerk_((ts_ - (s1 - 16)) / 16.0)[:, None] * ob
         # joint range kept: from 0.5 s before the first foot on a rung, the --soft-limit range (ramped in over that 0.5 s); else hard - 3 deg
         on_r = (hold[:, :2] & (np.nan_to_num(pin[:, :2, 2]) > 0.06)).any(1)
         t_m = int(np.argmax(on_r)) if on_r.any() else T
@@ -299,7 +365,9 @@ def main():
 
         def held_over(q, exempt):
             # deepest overlap of a hand / foot with the rung it holds beyond --held-overlap (> 0 = too deep)
-            return max([-args.held_overlap - r[3] for r in pen_rows(q, 0, 0.0, set()) if r[0] in bids and r[4] not in block_ids], default=0.0)
+            skip_ = {x for x in exempt if x[0] == "g"}
+            return max([-args.held_overlap - r[3] for r in pen_rows(q, 0, 0.0, skip_) if r[0] in bids
+                        and r[4] not in block_ids], default=0.0)
 
         def lim_over(q, t):
             return float(np.maximum(0.0, np.maximum(q[7:] - HI[t], LO[t] - q[7:])).max())
@@ -403,11 +471,77 @@ def main():
         jp, jr = np.zeros((3, nv)), np.zeros((3, nv))
         Jq = np.zeros((nv - 6, nv)); Jq[:, 6:] = np.eye(nv - 6)
 
+        # pass 0 (v8 regrip): per-frame IK like rp1_ladder_pin - pelvis drawn to the clip pose at weight --regrip-root (free enough to lean
+        # in), limbs to X (100 held / 30 free), grip orientation of held hands, joints to the clip (0.1) and to the previous frame (1.0),
+        # the --soft-limit range; the correction is smoothed in time and the result replaces the clip pose as the reference of all passes
+        n_regrip = 0
+        Q_clip = Q0.copy()
+        if args.hands == "dh116s" and args.regrip_root > 0 and hold[:, 2:].any():
+            Qr = Q0.copy()
+            q_ = Q0[0].copy()
+            jp0, jr0 = np.zeros((3, nv)), np.zeros((3, nv))
+            Jq0 = np.zeros((nv - 6, nv)); Jq0[:, 6:] = np.eye(nv - 6)
+            for t in range(T):
+                if t > 0:  # warm start: the clip pose plus the previous frame's correction
+                    dqp = np.zeros(nv)
+                    mujoco.mj_differentiatePos(m, dqp, 1.0, Q0[t - 1], Qr[t - 1])
+                    q_ = Q0[t].copy()
+                    mujoco.mj_integratePos(m, q_, dqp, 1.0)
+                for _ in range(25):
+                    d.qpos[:] = q_
+                    mujoco.mj_kinematics(m, d)
+                    mujoco.mj_comPos(m, d)
+                    Js, rs, ws = [], [], []
+                    mujoco.mj_jacBody(m, d, jp0, jr0, pelvis)
+                    Js += [jp0.copy(), jr0.copy()]
+                    rs += [Q0[t, :3] - d.xpos[pelvis], (R(Q0[t, 3:7]) * R(q_[3:7]).inv()).as_rotvec()]
+                    ws += [np.full(3, args.regrip_root), np.full(3, args.regrip_root)]
+                    for k, (b, lp) in enumerate(LIMBS):
+                        bid = bids[k]
+                        p = d.xpos[bid] + d.xmat[bid].reshape(3, 3) @ lp
+                        mujoco.mj_jac(m, d, jp0, jr0, p, bid)
+                        Js.append(jp0.copy()); rs.append(X[t, k] - p); ws.append(np.full(3, 100.0 if hold[t, k] else 30.0))
+                        if k >= 2 and hold[t, k] and not np.isnan(bar_ax[t, k - 2, 0]) and args.w_grip_rot > 0:
+                            Rc = d.xmat[bid].reshape(3, 3)
+                            mujoco.mj_jacBody(m, d, jp0, jr0, bid)
+                            for Jr_, r_, w_ in hand_grip.grip_rows(Rc, jr0, bar_ax[t, k - 2], bar_side[t, k - 2], k - 2, args.w_grip_rot, args.w_palm):
+                                Js.append(Jr_); rs.append(r_); ws.append(w_)
+                    Js.append(Jq0); rs.append(Q0[t, 7:] - q_[7:]); ws.append(np.full(nv - 6, 0.1))
+                    if t > 0:
+                        Js.append(Jq0); rs.append(Qr[t - 1, 7:] - q_[7:]); ws.append(np.full(nv - 6, 1.0))
+                    qj_ = q_[7:]
+                    for idx_ in np.where(qj_ > HI[t])[0]:
+                        Js.append(Jq0[idx_:idx_ + 1].copy()); rs.append(np.array([HI[t, idx_] - qj_[idx_]])); ws.append(np.array([args.limit_w]))
+                    for idx_ in np.where(qj_ < LO[t])[0]:
+                        Js.append(Jq0[idx_:idx_ + 1].copy()); rs.append(np.array([LO[t, idx_] - qj_[idx_]])); ws.append(np.array([args.limit_w]))
+                    J_, r_, W_ = np.vstack(Js), np.concatenate(rs), np.concatenate(ws)
+                    JW_ = J_.T * W_
+                    dq_ = np.linalg.solve(JW_ @ J_ + 1e-3 * np.eye(nv), JW_ @ r_)
+                    mujoco.mj_integratePos(m, q_, dq_, 1.0)
+                    q_[7:] = np.clip(q_[7:], lo_j, hi_j)
+                    if np.abs(dq_).max() < 1e-5:
+                        break
+                Qr[t] = q_
+            dqr = np.zeros((T, nv))
+            for t in range(T):
+                mujoco.mj_differentiatePos(m, dqr[t], 1.0, Q0[t], Qr[t])
+            dqr = gaussian_filter1d(dqr, 1.5, axis=0, mode="nearest")
+            for t in range(T):
+                q_ = Q0[t].copy()
+                mujoco.mj_integratePos(m, q_, dqr[t], 1.0)
+                q_[7:] = np.clip(q_[7:], lo_j, hi_j)
+                Qr[t] = q_
+            Q_clip = Q0.copy()
+            Q0 = Qr
+            n_regrip = T
+
         def pen_rows(q, t, margin, exempt):
             d.qpos[:] = q
             mujoco.mj_kinematics(m, d)
             out = []
             for g in rob:
+                if ("g", g) in exempt:
+                    continue
                 b = m.geom_bodyid[g]
                 for l in lad + [floor_id]:
                     if (b, l) in exempt and l not in block_ids and args.held_overlap >= 1.0:  # (held_overlap >= 1: exempt as v5)
@@ -459,6 +593,11 @@ def main():
                 p = d.xpos[bid] + d.xmat[bid].reshape(3, 3) @ lp
                 mujoco.mj_jac(m, d, jp, jr, p, bid)
                 Js.append(jp.copy()); rs.append(X[t, k] - p); ws.append(np.full(3, 100.0 if hold[t, k] else w_free))
+                if k >= 2 and hold[t, k] and args.hands == "dh116s" and not np.isnan(bar_ax[t, k - 2, 0]) and args.w_grip_rot > 0:
+                    Rc = d.xmat[bid].reshape(3, 3)
+                    mujoco.mj_jacBody(m, d, jp, jr, bid)
+                    for Jr_, r_, w_ in hand_grip.grip_rows(Rc, jr, bar_ax[t, k - 2], bar_side[t, k - 2], k - 2, args.w_grip_rot, args.w_palm):
+                        Js.append(Jr_); rs.append(r_); ws.append(w_)
                 if k < 2 and on_plat[t, k]:  # standing on a platform: the foot level and facing its stance yaw
                     mujoco.mj_jacBody(m, d, jp, jr, bid)
                     err = (R(plat_rot[t, k]) * Rotation.from_matrix(d.xmat[bid].reshape(3, 3)).inv()).as_rotvec()
@@ -495,6 +634,10 @@ def main():
                 # defect); against the platform block they are kept out as well (clearance 0: a sole standing on its top touches it)
                 foot_ = b in bids and args.w_foot_pen > 0  # hands and feet: out of every rung / rail (their held one: see held_)
                 held_ = (b, l) in exempt and l not in block_ids
+                if held_ and b in bids[2:] and args.hands == "dh116s":
+                    # the closed hand round the bar it holds: no row (a radial push cannot clear fingers wrapped round the bar, it only
+                    # drags the grip centre off the axis); its overlap is checked afterwards (check_pen / ladder_qa)
+                    continue
                 if b in bids and l not in block_ids and not foot_ and not held_:
                     continue
                 need = (-args.held_overlap if held_ else 0.0 if b in bids else clear_t(b, t)) - dist
@@ -523,9 +666,11 @@ def main():
             mujoco.mj_kinematics(m, d)
             ex = set()
             for k in range(4):
-                l = held_geom(k, t)
+                l = held_geom(k, t) if (k < 2 or args.hands != "dh116s") else (int(bar_id[t, k - 2]) if bar_id[t, k - 2] >= 0 else None)
                 if l is not None:
                     ex.add((bids[k], l))
+            if args.hands == "dh116s":
+                ex.update(("g", g) for g in hand_grip.inactive_hand_geoms(hgeo, (hold[t, 2], hold[t, 3])))
             exempts.append(ex)
         before = np.array([body_pen(Q0[t].copy(), exempts[t]) for t in range(T)])
 
@@ -536,7 +681,9 @@ def main():
         lim_before = np.array([lim_over(Q0[t], t) for t in range(T)])
         short_before = np.array([body_short_t(Q0[t].copy(), t, exempts[t]) for t in range(T)])
         hov_before = np.array([held_over(Q0[t].copy(), exempts[t]) for t in range(T)])
-        bad = (before < -0.002) | (feet_before < -0.005) | (lim_before > 0.01) | (short_before > 0.01) | (hov_before > 0.003)
+        P0n = np.array([limb_pts(Q0[t]) for t in range(T)])
+        herr0 = np.where(hold[:, 2:], np.linalg.norm(np.nan_to_num(P0n[:, 2:] - pin[:, 2:]), axis=2), 0.0).max(1)
+        bad = (before < -0.002) | (feet_before < -0.005) | (lim_before > 0.01) | (short_before > 0.01) | (hov_before > 0.003) | (herr0 > 0.015)
         if not bad.any():
             Q = Q0.copy()
         else:
@@ -718,8 +865,9 @@ def main():
         hov_after = np.array([held_over(Q[t].copy(), exempts[t]) for t in range(T)])
         Po = np.array([limb_pts(Q[t]) for t in range(T)])
         perr = np.linalg.norm(Po - pin, axis=2)[hold]
-        dj = np.degrees(np.abs(Q[:, 7:] - Q0[:, 7:]).max())
-        droot = np.linalg.norm(Q[:, :3] - Q0[:, :3], axis=1).max()
+        herr = np.linalg.norm(Po[:, 2:] - pin[:, 2:], axis=2)[hold[:, 2:]]
+        dj = np.degrees(np.abs(Q[:, 7:] - Q_clip[:, 7:]).max())  # against the input clip (before the regrip)
+        droot = np.linalg.norm(Q[:, :3] - Q_clip[:, :3], axis=1).max()
         vj0 = np.degrees(np.abs(np.diff(Q0[:, 7:], axis=0)).max()) * fps
         vj1 = np.degrees(np.abs(np.diff(Q[:, 7:], axis=0)).max()) * fps
         out = np.zeros_like(Q)
@@ -728,7 +876,12 @@ def main():
         jp_out[:, cols] = Q[:, 7:]
         np.savez(args.out / "motions" / f"{stem}.npz", framerate=np.array(fps), joint_names=mo["joint_names"], joint_pos=jp_out,
                  base_pos_w=Q[:, :3].astype(np.float32), base_quat_w=Q[:, 3:7].astype(np.float32))
-        shutil.copy(tf, args.out / "motions" / f"{stem}.targets.npz")
+        tg_out = dict(tg)
+        tg_out["pin"] = pin.astype(np.float32)  # v8: hand pins on the bar axes (+ the hand-off overlaps), the grip centres
+        if args.hands == "dh116s":
+            tg_out["hand_point"] = np.array(hand_grip.CENTER, np.float32)
+            tg_out["bar_id"] = bar_id
+        np.savez(args.out / "motions" / f"{stem}.targets.npz", **tg_out)
         for key in ("terrain_geoms", "terrain_file"):
             shutil.copy(args.data / ter[key], args.out / "terrains" / Path(ter[key]).name)
         tid = len(out_meta["terrains"])
@@ -741,7 +894,8 @@ def main():
               f"{int((lim_before > 0.01).sum())} -> {int((lim_after > 0.01).sum())} frames (max {np.degrees(lim_after.max()):.1f} deg) | clearance "
               f"short by > 1 cm {int((short_before > 0.01).sum())} -> {int((short_after > 0.01).sum())} frames | hand / foot in its rung > "
               f"{args.held_overlap * 100:.1f} cm {int((hov_before > 0.003).sum())} -> {int((hov_after > 0.003).sum())} frames (deepest "
-              f"{(hov_after.max() + args.held_overlap) * 100:.1f} cm) | hand-off overlaps added {n_hov}, fast reaches replaced {n_reach}", flush=True)
+              f"{(hov_after.max() + args.held_overlap) * 100:.1f} cm) | hand-off overlaps added {n_hov}, fast reaches replaced {n_reach} | hand grip centre to bar axis p50 {np.median(herr) * 100:.1f} p95 "
+              f"{np.percentile(herr, 95) * 100:.1f} max {herr.max() * 100:.1f} cm (before {np.median(herr0[hold[:, 2:].any(1)]) * 100:.1f})", flush=True)
     with open(args.out / "metadata.yaml", "w") as fh:
         yaml.safe_dump(out_meta, fh, sort_keys=False)
 
