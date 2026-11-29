@@ -541,12 +541,13 @@ def cmd_repair(args) -> int:
         if args.only and args.only not in name:
             continue
         flagged = True
-        if args.select_flagged:  # only clips with a step above the flag levels of the whole-clip check (fix_start_glitch)
-            from instinct_mj.scripts.acp.fix_start_glitch import BODY_FOOT_FLAG, BODY_PELVIS_FLAG
+        if args.select_flagged or args.select_failing:  # only clips with a step above the flag (fail) levels of the whole-clip check
+            from instinct_mj.scripts.acp.fix_start_glitch import BODY_FOOT_FAIL, BODY_FOOT_FLAG, BODY_PELVIS_FAIL, BODY_PELVIS_FLAG
 
             z0 = np.load(src / e["motion_file"])
             sp0 = clip_spikes({k: z0[k] for k in z0.files}, kin_for(z0["joint_names"]))
-            flagged = bool(sp0["foot"].max() > BODY_FOOT_FLAG or sp0["pelvis"].max() > BODY_PELVIS_FLAG)
+            lf, lp = (BODY_FOOT_FAIL, BODY_PELVIS_FAIL) if args.select_failing else (BODY_FOOT_FLAG, BODY_PELVIS_FLAG)
+            flagged = bool(sp0["foot"].max() > lf or sp0["pelvis"].max() > lp)
         if (args.select and not re.search(args.select, name)) or not flagged:  # not repaired: the source files are linked
             for p in (Path(e["motion_file"]), Path(e["motion_file"]).with_name(name + ".contacts.npz")):
                 (out / p).symlink_to(src / p)
@@ -613,6 +614,7 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=16, help="label_contacts processes")
     p.add_argument("--human", type=Path, default=None, help="npz: <clip> -> source feet (T_src, >= 2, 3) [left, right ankle first], <clip>__fps")
     p.add_argument("--human-offsets", type=Path, default=None, help="start_fix.yaml of fix_start_glitch: per clip the frames cut from the source start")
+    p.add_argument("--select-failing", action="store_true", help="repair only the clips that fail the whole-clip check (fail levels)")
     p.add_argument("--select-flagged", action="store_true", help="repair only the clips with a step above the flag levels of the whole-clip check")
     p.add_argument("--stance", default="auto", choices=("auto", "human", "robot", "none"),
                    help="stance pins from the human source (auto: if the clip is in --human), the robot itself (contact flags + ankle speed), or none")
