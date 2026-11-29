@@ -27,6 +27,8 @@ Repair, per clip (``repair <source> --out <new>``):
    with the velocities of the neighbouring steps; a foot in contact at both ends (< 3 cm apart) is held on the blend of its two end poses by
    leg IK (position and orientation), so the stance foot does not slide. Repeated with windows grown by one frame until no step is above the
    levels (at most ``MAX_ITER`` times). A window that reaches the first / last frame is cut off instead (at most ``EDGE_CUT`` frames).
+   Then every changed frame whose foot is more than ``PEN_TOL`` inside the terrain (mj_geomDistance of the foot capsules to the terrain boxes
+   of ``geoms.yaml``) gets its ankle raised by the depth (leg IK); spikes and lift are repeated up to 3 times.
 3. Start in motion: if the first step still has a joint faster than ``EASE_QD`` rad/s, the pelvis faster than ``EASE_V`` m/s or an ankle faster
    than ``EASE_FOOT`` m/s, the first ``EASE_W`` frames are replaced by 2 x ``EASE_W`` frames that play them with constant acceleration from rest
    (time warp s(u) = W (u / 2W)^2: the reference starts at zero velocity and meets the clip at its own speed; pure retiming, a planted foot
@@ -62,6 +64,7 @@ import yaml
 FOOT_SPIKE, PELVIS_SPIKE, JOINT_SPIKE = 0.8, 0.2, 3.0  # m/s, m/s, rad/s per step
 PIN_MAX, RAMP, MIN_SEG = 0.03, 4, 6
 HUMAN_STILL, HUMAN_SPREAD, STILL_DEV = 0.05, 0.015, 0.01  # human ankle at rest: speed [m/s], spread of the run [m]; a robot stance that moves less is left alone
+PEN_TOL = 0.005  # m: a changed frame whose foot is deeper in the terrain is lifted (the source clips reach 0.4 cm)
 IK_TOL = 0.005  # a pinned frame whose IK misses by more keeps a partial correction (bisection on the blend weight)
 MAX_ITER, EDGE_CUT = 6, 12
 EASE_QD, EASE_V, EASE_FOOT, EASE_W = 5.0, 0.3, 0.5, 10
@@ -116,10 +119,15 @@ def segments(flag: np.ndarray) -> list[tuple[int, int]]:
 class Kin:
     """RP1 forward kinematics of the feet and leg IK."""
 
-    def __init__(self, joint_names):
+    def __init__(self, joint_names, boxes: list | None = None):
         from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec
 
-        self.m = get_acp_rp1_spec().compile()
+        spec = get_acp_rp1_spec()
+        for i, g in enumerate(boxes or []):  # the terrain primitives (no contacts: only mj_geomDistance)
+            size = list(g["size"]) + [0.0] * (3 - len(g["size"]))
+            spec.worldbody.add_geom(name=f"terrain{i}", type=getattr(mujoco.mjtGeom, f"mjGEOM_{g['type'].upper()}"), pos=g["pos"],
+                                    quat=g.get("quat", [1, 0, 0, 0]), size=size, contype=0, conaffinity=0)
+        self.m = spec.compile()
         self.d = mujoco.MjData(self.m)
         names = list(joint_names)
         self.qadr = np.array([self.m.jnt_qposadr[self.m.joint(j).id] for j in names])
@@ -127,6 +135,13 @@ class Kin:
         self.leg_q = [np.array([names.index(j) for j in leg]) for leg in LEG_JOINTS]  # columns of joint_pos
         self.leg_dof = [np.array([self.m.jnt_dofadr[self.m.joint(j).id] for j in leg]) for leg in LEG_JOINTS]
         self.leg_range = [np.array([self.m.jnt_range[self.m.joint(j).id] for j in leg]) for leg in LEG_JOINTS]
+        self.terrain = [self.m.geom(f"terrain{i}").id for i in range(len(boxes or []))]
+        self.foot_geoms = [[g for g in range(self.m.ngeom) if self.m.geom_contype[g] and self.m.geom_bodyid[g] == b] for b in self.feet]
+
+    def foot_clearance(self, foot: int) -> float:
+        """signed distance of the foot's collision geoms to the terrain (posed by ``set``; negative = inside)"""
+        ft = np.zeros(6)
+        return min((mujoco.mj_geomDistance(self.m, self.d, g, tg, 0.3, ft) for g in self.foot_geoms[foot] for tg in self.terrain), default=1.0)
 
     def set(self, p, quat, q):
         self.d.qpos[:3], self.d.qpos[3:7], self.d.qpos[self.qadr] = p, quat, q
@@ -344,27 +359,61 @@ def ease_in(mo: dict, kin: Kin, log: list, modified: np.ndarray) -> np.ndarray:
     return np.concatenate([np.ones(2 * W, bool), modified[W:]])
 
 
+def lift_penetrations(mo: dict, kin: Kin, modified: np.ndarray, log: list) -> None:
+    """a changed frame whose foot is more than PEN_TOL inside the terrain: the ankle is raised by the depth (leg IK, orientation kept)"""
+    lifted, worst = 0, 0.0
+    for t in np.nonzero(modified)[0]:
+        for f in range(2):
+            for _ in range(3):
+                kin.set(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t])
+                dist = kin.foot_clearance(f)
+                if dist >= -PEN_TOL:
+                    break
+                worst = min(worst, dist)
+                pos, mat = kin.d.xpos[kin.feet[f]].copy(), kin.d.xmat[kin.feet[f]].reshape(3, 3).copy()
+                mo["joint_pos"][t], _ = kin.ik(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t], f, pos + [0, 0, -dist - PEN_TOL / 2], mat)
+                lifted += 1
+    if lifted:
+        log.append({"kind": "lift", "ik_calls": lifted, "deepest_cm": round(-worst * 100, 2)})
+
+
+def deepest(mo: dict, kin: Kin) -> float:
+    """deepest foot penetration of the clip [cm] (0 if none)"""
+    worst = 0.0
+    for t in range(len(mo["joint_pos"])):
+        kin.set(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t])
+        worst = min(worst, kin.foot_clearance(0), kin.foot_clearance(1))
+    return round(-worst * 100, 2)
+
+
 def summary(sp: dict) -> dict:
     return {"foot": round(float(sp["foot"].max()), 2), "pelvis": round(float(sp["pelvis"].max()), 3), "joint": round(float(sp["joint"].max()), 2),
             "steps_over": int(bad_steps(sp).sum())}
 
 
 def repair_clip(mo: dict, side: dict, boxes: list, still: np.ndarray | None) -> tuple[dict, dict]:
-    kin = Kin(mo["joint_names"])
+    kin = Kin(mo["joint_names"], boxes)
     T = len(mo["joint_pos"])
     flags = side["contact_flag"][:, list(FOOT_IDX)].astype(bool)
     log: list = []
-    before = summary(clip_spikes(mo, kin))
+    before = {**summary(clip_spikes(mo, kin)), "foot_pen_cm": deepest(mo, kin)}
     modified = np.zeros(T, bool)
     if still is not None:
         pin_stances(mo, still, kin, boxes, log, modified)
     cut0, cut1 = despike(mo, flags, kin, log, modified)
+    lift_penetrations(mo, kin, modified, log)
+    for _ in range(3):  # a lift can make a new spike: interpolate once more and lift again
+        if not bad_steps(clip_spikes(mo, kin))[cut0:T - 1 - cut1].any():
+            break
+        cut0b, cut1b = despike(mo, flags, kin, log, modified)
+        cut0, cut1 = max(cut0, cut0b), max(cut1, cut1b)
+        lift_penetrations(mo, kin, modified, log)
     if cut0 or cut1:
         for key in ("joint_pos", "base_pos_w", "base_quat_w"):
             mo[key] = mo[key][cut0:T - cut1]
         modified = modified[cut0:T - cut1]
     modified = ease_in(mo, kin, log, modified)
-    after = summary(clip_spikes(mo, kin))
+    after = {**summary(clip_spikes(mo, kin)), "foot_pen_cm": deepest(mo, kin)}
     return mo, {"frames_before": T, "frames_after": int(len(mo["joint_pos"])), "cut_start": int(cut0), "cut_end": int(cut1),
                 "modified_frames": runs(modified), "n_modified": int(modified.sum()), "spikes_before": before, "spikes_after": after, "log": log}
 
@@ -431,7 +480,7 @@ def cmd_repair(args) -> int:
               "command": "python -m instinct_mj.scripts.acp.repair_glitch_frames " + " ".join(sys.argv[1:]),
               "levels": {"foot_spike": FOOT_SPIKE, "pelvis_spike": PELVIS_SPIKE, "joint_spike": JOINT_SPIKE, "human_still": HUMAN_STILL, "human_spread": HUMAN_SPREAD, "still_dev": STILL_DEV, "ik_tol": IK_TOL, "pin_max": PIN_MAX,
                          "ramp": RAMP, "min_seg": MIN_SEG, "max_iter": MAX_ITER, "edge_cut": EDGE_CUT, "ease_qd": EASE_QD, "ease_v": EASE_V,
-                         "ease_foot": EASE_FOOT, "ease_w": EASE_W},
+                         "ease_foot": EASE_FOOT, "ease_w": EASE_W, "pen_tol": PEN_TOL},
               "clips": rec}
     with open(out / "repair.yaml", "w") as f:
         yaml.safe_dump(record, f, sort_keys=False, width=200)

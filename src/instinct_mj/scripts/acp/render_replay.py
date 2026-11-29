@@ -5,7 +5,7 @@ terrain, two views (side, perpendicular to the clip heading; oblique from behind
 line, the pelvis / foot errors next to the thresholds of the failure terminations, a strip chart of the errors over the episode and, at the end, the terminations
 that fired (the last frame is held for 1.5 s). Played at half speed.
 
-Reference mode (``--clip <name>``): the reference clip alone (kinematic, no policy) on its terrain with per-frame data checks: signed distance of each foot (and
+Reference mode (``--clip <name>``, ``--marks repair.yaml`` marks the frames a repair changed, ``--title`` adds a line): the reference clip alone (kinematic, no policy) on its terrain with per-frame data checks: signed distance of each foot (and
 hand) collision capsule to the terrain (negative = inside), the contact flag of the sidecar, whether the foot stands on a raised block or on the ground, the
 largest per-frame joint / pelvis jump. Prints a one-line summary per clip and writes it to ``--summary`` (yaml, appended).
 
@@ -31,6 +31,9 @@ parser.add_argument("--gpu", type=int, default=0)
 parser.add_argument("--speed", type=float, default=0.5, help="playback speed")
 parser.add_argument("--width", type=int, default=560, help="panel width (4:3)")
 parser.add_argument("--window", default=None, help="episode mode: only the reference times t0,t1 [s] (e.g. the ladder mount)")
+parser.add_argument("--marks", default=None, help="reference mode: frames to mark as modified, a repair.yaml of repair_glitch_frames (clips.<clip>.modified_frames) "
+                    "or a yaml <clip>: [[a, b], ...]")
+parser.add_argument("--title", default=None, help="reference mode: extra line under the clip name (e.g. the dataset version)")
 parser.add_argument("--close", action="store_true", help="episode mode: close-up side view on the legs (distance 1.7 m) instead of the oblique view")
 args = parser.parse_args()
 os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
@@ -295,7 +298,12 @@ def render_episode() -> None:
         for n, ts in first.items():
             if ts is not None and e["ref_time"][s] >= ts:
                 lines.append((f"{n} exceeded at t={ts:.2f}s", red))
+        fs_ = frame_spike[f]
+        lines.append((f"ankle velocity spike L {fs_[0]:.2f}  R {fs_[1]:.2f} m/s", red if fs_.max() > 0.8 else white))
         text_box(dr, (8, 8), lines)
+        if marked[f]:
+            dr.rectangle((2 * PW - 250, 34, 2 * PW - 8, 64), fill=(200, 40, 200, 220))
+            dr.text((2 * PW - 242, 40), "MODIFIED FRAME (repair)", fill=(255, 255, 255), font=FONT)
         dr.text((PW + 8, 8), "green ghost / spheres = reference, red = robot", fill=green, font=FONT)
         if args.close:
             dr.text((8, PH - 24), "close-up side view", fill=green, font=FONT)
@@ -336,6 +344,25 @@ def render_reference() -> None:
     dp = np.linalg.norm(np.diff(ref["base_pos_w"], axis=0), axis=-1) if T > 1 else np.zeros(0)
     jump_j, jump_p = 0.35 * 50 / fps, 0.08 * 50 / fps  # per frame: 17.5 rad/s, 4 m/s
     jumps = sorted(set(np.nonzero(dj > jump_j)[0].tolist() + np.nonzero(dp > jump_p)[0].tolist()))
+    # velocity spike of the ankles per frame (repair_glitch_frames.spike of the step into / out of the frame, the larger)
+    ank = np.zeros((T, 2, 3))
+    for f in range(T):
+        set_pose(d, m, ref["base_pos_w"][f], ref["base_quat_w"][f], ref["joint_pos"][f, ref_cols])
+        ank[f] = [d.xpos[m.body(n).id] for n in ("left_ankle_roll_link", "right_ankle_roll_link")]
+    v = np.diff(ank, axis=0) * fps
+    sp = np.zeros((max(T - 1, 1), 2))
+    if T > 3:
+        a_, b_ = v[1:-1] - v[:-2], v[1:-1] - v[2:]
+        sp[1:-1] = np.where((a_ * b_).sum(-1) > 0, np.minimum(np.linalg.norm(a_, axis=-1), np.linalg.norm(b_, axis=-1)), 0.0)
+    frame_spike = np.zeros((T, 2))
+    frame_spike[:-1] = np.maximum(frame_spike[:-1], sp)
+    frame_spike[1:] = np.maximum(frame_spike[1:], sp)
+    marked = np.zeros(T, bool)
+    if args.marks:
+        mk = yaml.safe_load(open(args.marks)) or {}
+        runs_ = (mk.get("clips", {}).get(clip, {}) or {}).get("modified_frames", []) if "clips" in mk else mk.get(clip, [])
+        for a_, b_ in runs_:
+            marked[a_:b_ + 1] = True
     checks = {}
     for k in limbs:
         on = flags[:, k] > 0.5
@@ -374,7 +401,7 @@ def render_reference() -> None:
         over = Image.new("RGBA", img.size, (0, 0, 0, 0))
         dr = ImageDraw.Draw(over)
         white, red, amber = (235, 235, 235), (255, 90, 80), (255, 200, 80)
-        lines = [(f"REFERENCE {clip}  {args.speed:g}x", white), (f"frame {f}/{T - 1}  t {f / fps:5.2f} s  ({fps:g} fps)", white)]
+        lines = [(f"REFERENCE {clip}  {args.speed:g}x", white)] + ([(args.title, amber)] if args.title else []) + [(f"frame {f}/{T - 1}  t {f / fps:5.2f} s  ({fps:g} fps)", white)]
         for k in limbs:
             dd = dist[f, k] * 100
             on = flags[f, k] > 0.5
@@ -384,7 +411,12 @@ def render_reference() -> None:
         lines.append((f"body penetration {-body_pen[f] * 100:4.1f} cm", red if body_pen[f] < -0.01 else white))
         if f in jumps or (f - 1) in jumps:
             lines.append((f"JUMP: joint step {dj[min(f, len(dj) - 1)]:.2f} rad, pelvis {dp[min(f, len(dp) - 1)]:.3f} m", red))
+        fs_ = frame_spike[f]
+        lines.append((f"ankle velocity spike L {fs_[0]:.2f}  R {fs_[1]:.2f} m/s", red if fs_.max() > 0.8 else white))
         text_box(dr, (8, 8), lines)
+        if marked[f]:
+            dr.rectangle((2 * PW - 250, 34, 2 * PW - 8, 64), fill=(200, 40, 200, 220))
+            dr.text((2 * PW - 242, 40), "MODIFIED FRAME (repair)", fill=(255, 255, 255), font=FONT)
         dr.text((PW + 8, 8), "red = sidecar contact point, yellow = next onset", fill=(255, 200, 200), font=FONT)
         frames.append(np.asarray(Image.alpha_composite(img, over).convert("RGB")))
     write(frames, args.out)
