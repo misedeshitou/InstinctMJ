@@ -27,14 +27,17 @@ Repair, per clip (``repair <source> --out <new>``):
    with the velocities of the neighbouring steps; a foot in contact at both ends (< 3 cm apart) is held on the blend of its two end poses by
    leg IK (position and orientation), so the stance foot does not slide. Repeated with windows grown by one frame until no step is above the
    levels (at most ``MAX_ITER`` times). A window that reaches the first / last frame is cut off instead (at most ``EDGE_CUT`` frames).
-   Then every changed frame whose foot is more than ``PEN_TOL`` inside the terrain (mj_geomDistance of the foot capsules to the terrain boxes
-   of ``geoms.yaml``) gets its ankle raised by the depth (leg IK); spikes and lift are repeated up to 3 times.
+   Then every changed frame whose foot is more than ``PEN_TOL`` deeper in the terrain than in the source frame (mj_geomDistance of the foot capsules to the terrain boxes
+   of ``geoms.yaml``) gets its ankle raised by the difference, spread as a tent over ``LIFT_RAMP`` frames on each side (leg IK); spikes and
+   lift are repeated up to 3 times.
 3. Start in motion: if the first step still has a joint faster than ``EASE_QD`` rad/s, the pelvis faster than ``EASE_V`` m/s or an ankle faster
    than ``EASE_FOOT`` m/s, the first ``EASE_W`` frames are replaced by 2 x ``EASE_W`` frames that play them with constant acceleration from rest
    (time warp s(u) = W (u / 2W)^2: the reference starts at zero velocity and meets the clip at its own speed; pure retiming, a planted foot
    stays planted).
 
-Clips not matching ``--select`` are linked to the source unchanged. The contact sidecars of the repaired clips are relabelled from the repaired motions (``label_contacts --robot rp1``, the parameters of the source sidecars, which
+A clip that still fails the whole-clip check of ``fix_start_glitch`` after the repair with stance pins is repaired again without them and the
+better result is kept (``fallback`` in repair.yaml). Clips not matching ``--select`` (or, with ``--select-flagged``, without a step above the
+flag levels of that check) are linked to the source unchanged. The contact sidecars of the repaired clips are relabelled from the repaired motions (``label_contacts --robot rp1``, the parameters of the source sidecars, which
 are label_contacts' defaults). Every changed frame is listed in ``repair.yaml`` (per clip: frames in the new numbering, what was done,
 spikes before / after, IK residuals) and summed up in ``FIX_NOTES.md``; ``terrains/`` is a symlink to the source's.
 
@@ -64,8 +67,10 @@ import yaml
 FOOT_SPIKE, PELVIS_SPIKE, JOINT_SPIKE = 0.8, 0.2, 3.0  # m/s, m/s, rad/s per step
 PIN_MAX, RAMP, MIN_SEG = 0.03, 4, 6
 HUMAN_STILL, HUMAN_SPREAD, STILL_DEV = 0.05, 0.015, 0.01  # human ankle at rest: speed [m/s], spread of the run [m]; a robot stance that moves less is left alone
-PEN_TOL = 0.005  # m: a changed frame whose foot is deeper in the terrain is lifted (the source clips reach 0.4 cm)
-IK_TOL = 0.005  # a pinned frame whose IK misses by more keeps a partial correction (bisection on the blend weight)
+PEN_TOL, LIFT_RAMP = 0.005, 3  # m: a changed frame whose foot is deeper in the terrain is lifted (the source clips reach 0.4 cm)
+IK_TOL = 0.005
+IK_MAX_DQ = 0.6  # rad: an IK solution that turns a leg joint further than this from the frame's own pose is rejected (branch flip)
+ROBOT_STILL_V, ROBOT_PATH = 0.25, 0.04  # robot-only stance (no human source): ankle speed [m/s], ankle path of the run without the spike steps [m]  # a pinned frame whose IK misses by more keeps a partial correction (bisection on the blend weight)
 MAX_ITER, EDGE_CUT = 6, 12
 EASE_QD, EASE_V, EASE_FOOT, EASE_W = 5.0, 0.3, 0.5, 10
 FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
@@ -159,6 +164,7 @@ class Kin:
     def ik(self, p, quat, q, foot: int, tpos, tmat=None, iters: int = 80) -> tuple[np.ndarray, float]:
         """leg joints of ``foot`` so that its ankle_roll body reaches tpos (and tmat if given); returns joint_pos, position residual [m]"""
         q = q.astype(np.float64).copy()
+        q0 = q.copy()
         b, cols, qc, rng = self.feet[foot], self.leg_dof[foot], self.leg_q[foot], self.leg_range[foot]
         jacp, jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
         err = 0.0
@@ -179,6 +185,8 @@ class Kin:
                 J, e = np.vstack([jacp[:, cols], 0.2 * jacr[:, cols]]), np.concatenate([ep, 0.2 * er])
             dq = J.T @ np.linalg.solve(J @ J.T + 1e-5 * np.eye(len(e)), e)
             q[qc] = np.clip(q[qc] + np.clip(dq, -0.2, 0.2), rng[:, 0], rng[:, 1])
+        if np.abs(q[qc] - q0[qc]).max() > IK_MAX_DQ:  # another IK branch (a leg joint turned far): rejected
+            return q0.astype(np.float32), np.inf
         return q.astype(np.float32), err
 
 
@@ -275,6 +283,28 @@ def human_still(feet: np.ndarray, fps_h: float, fps: float, offset: int, T: int)
     return still
 
 
+def robot_still(mo: dict, flags: np.ndarray, kin: Kin) -> np.ndarray:
+    """(T, 2) stance from the robot itself (no human source): frames flagged in contact by the sidecar whose two neighbouring ankle steps are
+    slower than ROBOT_STILL_V horizontally or are velocity spikes (a teleport bridges the run), in runs whose ankle path without the spike
+    steps stays below ROBOT_PATH. Less reliable than the human source: a foot that drifts slowly or rolls at toe-off is not told apart."""
+    fps = float(mo["framerate"])
+    T = len(mo["joint_pos"])
+    fp, _ = kin.feet_traj(mo)
+    fs = spike(fp, fps)
+    v = np.linalg.norm(np.diff(fp[:, :, :2], axis=0), axis=2) * fps
+    still = np.zeros((T, 2), bool)
+    for f in range(2):
+        slow = (v[:, f] < ROBOT_STILL_V) | (fs[:, f] > FOOT_SPIKE)
+        ok = np.zeros(T, bool)
+        ok[1:-1] = slow[:-1] & slow[1:]
+        ok &= flags[:, f]
+        for a, b in segments(ok):
+            path = sum(v[t, f] for t in range(a, b) if fs[t, f] <= FOOT_SPIKE) / fps
+            if path <= ROBOT_PATH:
+                still[a:b + 1, f] = True
+    return still
+
+
 def hermite(x0, v0, x1, v1, n: int) -> np.ndarray:
     s = (np.arange(1, n + 1) / (n + 1))[:, None]
     h00, h10, h01, h11 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s, -2 * s**3 + 3 * s**2, s**3 - s**2
@@ -325,7 +355,8 @@ def despike(mo: dict, flags: np.ndarray, kin: Kin, log: list, modified: np.ndarr
                         s = (k + 1) / (n + 1)
                         q, err = kin.ik(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t], f, (1 - s) * fp[A, f] + s * fp[B, f],
                                         mat_slerp(fm[A, f], fm[B, f], s))
-                        mo["joint_pos"][t] = q
+                        if np.isfinite(err):
+                            mo["joint_pos"][t] = q
             modified[a:b + 1] = True
             log.append({"kind": "interpolate", "frames": [int(a), int(b)], "pinned": "".join("LR"[f] for f in pins), "iteration": it})
     sp = clip_spikes(mo, kin)
@@ -359,22 +390,52 @@ def ease_in(mo: dict, kin: Kin, log: list, modified: np.ndarray) -> np.ndarray:
     return np.concatenate([np.ones(2 * W, bool), modified[W:]])
 
 
-def lift_penetrations(mo: dict, kin: Kin, modified: np.ndarray, log: list) -> None:
-    """a changed frame whose foot is more than PEN_TOL inside the terrain: the ankle is raised by the depth (leg IK, orientation kept)"""
+def clearances(mo: dict, kin: Kin) -> np.ndarray:
+    """(T, 2) signed distance of each foot to the terrain"""
+    out = np.zeros((len(mo["joint_pos"]), 2))
+    for t in range(len(out)):
+        kin.set(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t])
+        out[t] = kin.foot_clearance(0), kin.foot_clearance(1)
+    return out
+
+
+def lift_penetrations(mo: dict, kin: Kin, modified: np.ndarray, log: list, ref_clear: np.ndarray) -> None:
+    """a changed frame whose foot went more than PEN_TOL deeper into the terrain than in the source frame (``ref_clear``; some sources
+    already penetrate a little) gets its ankle raised by the difference; the lift is spread as a tent over LIFT_RAMP frames on each side (no new
+    spike). Leg IK, orientation kept; a rejected IK keeps the frame."""
+    T = len(mo["joint_pos"])
     lifted, worst = 0, 0.0
-    for t in np.nonzero(modified)[0]:
-        for f in range(2):
-            for _ in range(3):
-                kin.set(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t])
+    for _ in range(3):
+        need = np.zeros((T, 2))
+        for t in np.nonzero(modified)[0]:
+            kin.set(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t])
+            for f in range(2):
+                allowed = min(0.0, ref_clear[t, f]) - PEN_TOL
                 dist = kin.foot_clearance(f)
-                if dist >= -PEN_TOL:
-                    break
-                worst = min(worst, dist)
-                pos, mat = kin.d.xpos[kin.feet[f]].copy(), kin.d.xmat[kin.feet[f]].reshape(3, 3).copy()
-                mo["joint_pos"][t], _ = kin.ik(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t], f, pos + [0, 0, -dist - PEN_TOL / 2], mat)
+                if dist < allowed:
+                    need[t, f] = allowed - dist + PEN_TOL / 2
+                    worst = min(worst, float(dist - min(0.0, ref_clear[t, f])))
+        if not need.any():
+            break
+        tent = np.zeros_like(need)
+        for k in range(-LIFT_RAMP, LIFT_RAMP + 1):
+            w = 1 - abs(k) / (LIFT_RAMP + 1)
+            sh = np.zeros_like(need)
+            if k >= 0:
+                sh[k:] = need[:T - k]
+            else:
+                sh[:k] = need[-k:]
+            tent = np.maximum(tent, w * sh)
+        for t, f in zip(*np.nonzero(tent > 1e-4)):
+            kin.set(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t])
+            pos, mat = kin.d.xpos[kin.feet[f]].copy(), kin.d.xmat[kin.feet[f]].reshape(3, 3).copy()
+            q, err = kin.ik(mo["base_pos_w"][t], mo["base_quat_w"][t], mo["joint_pos"][t], f, pos + [0, 0, tent[t, f]], mat)
+            if np.isfinite(err):
+                mo["joint_pos"][t] = q
+                modified[t] = True
                 lifted += 1
     if lifted:
-        log.append({"kind": "lift", "ik_calls": lifted, "deepest_cm": round(-worst * 100, 2)})
+        log.append({"kind": "lift", "ik_calls": lifted, "deepest_extra_cm": round(-worst * 100, 2)})
 
 
 def deepest(mo: dict, kin: Kin) -> float:
@@ -391,31 +452,45 @@ def summary(sp: dict) -> dict:
             "steps_over": int(bad_steps(sp).sum())}
 
 
-def repair_clip(mo: dict, side: dict, boxes: list, still: np.ndarray | None) -> tuple[dict, dict]:
+def repair_clip(mo: dict, side: dict, boxes: list, still, ease: bool = True) -> tuple[dict, dict]:
     kin = Kin(mo["joint_names"], boxes)
     T = len(mo["joint_pos"])
     flags = side["contact_flag"][:, list(FOOT_IDX)].astype(bool)
     log: list = []
+    ref_clear = clearances(mo, kin)
     before = {**summary(clip_spikes(mo, kin)), "foot_pen_cm": deepest(mo, kin)}
     modified = np.zeros(T, bool)
+    if isinstance(still, str) and still == "robot":
+        still = robot_still(mo, flags, kin)
+        log.append({"kind": "stance_source", "source": "robot"})
+    elif still is not None:
+        log.append({"kind": "stance_source", "source": "human"})
     if still is not None:
         pin_stances(mo, still, kin, boxes, log, modified)
     cut0, cut1 = despike(mo, flags, kin, log, modified)
-    lift_penetrations(mo, kin, modified, log)
+    lift_penetrations(mo, kin, modified, log, ref_clear)
     for _ in range(3):  # a lift can make a new spike: interpolate once more and lift again
         if not bad_steps(clip_spikes(mo, kin))[cut0:T - 1 - cut1].any():
             break
         cut0b, cut1b = despike(mo, flags, kin, log, modified)
         cut0, cut1 = max(cut0, cut0b), max(cut1, cut1b)
-        lift_penetrations(mo, kin, modified, log)
+        lift_penetrations(mo, kin, modified, log, ref_clear)
     if cut0 or cut1:
         for key in ("joint_pos", "base_pos_w", "base_quat_w"):
             mo[key] = mo[key][cut0:T - cut1]
         modified = modified[cut0:T - cut1]
-    modified = ease_in(mo, kin, log, modified)
+    if ease:
+        modified = ease_in(mo, kin, log, modified)
     after = {**summary(clip_spikes(mo, kin)), "foot_pen_cm": deepest(mo, kin)}
     return mo, {"frames_before": T, "frames_after": int(len(mo["joint_pos"])), "cut_start": int(cut0), "cut_end": int(cut1),
                 "modified_frames": runs(modified), "n_modified": int(modified.sum()), "spikes_before": before, "spikes_after": after, "log": log}
+
+
+def fails(sp: dict) -> bool:
+    """the whole-clip check of fix_start_glitch would fail (ankle / pelvis spike above its fail levels)"""
+    from instinct_mj.scripts.acp.fix_start_glitch import BODY_FOOT_FAIL, BODY_PELVIS_FAIL
+
+    return sp["foot"] > BODY_FOOT_FAIL or sp["pelvis"] > BODY_PELVIS_FAIL
 
 
 def runs(mask: np.ndarray) -> list[list[int]]:
@@ -448,6 +523,16 @@ def cmd_repair(args) -> int:
     (out / "terrains").symlink_to(src / "terrains", target_is_directory=True)
     if args.human:
         shutil.copy2(args.human, out / "human_feet.npz")
+    global FOOT_SPIKE, PELVIS_SPIKE, JOINT_SPIKE
+    FOOT_SPIKE, PELVIS_SPIKE, JOINT_SPIKE = args.foot_spike, args.pelvis_spike, args.joint_spike
+    kins = {}
+
+    def kin_for(names):
+        key = tuple(names)
+        if key not in kins:
+            kins[key] = Kin(names)
+        return kins[key]
+
     rec = {}
     human = np.load(args.human) if args.human else None
     start_fix = (yaml.safe_load(open(args.human_offsets))["clips"] if args.human_offsets else {})
@@ -455,7 +540,14 @@ def cmd_repair(args) -> int:
         name = Path(e["motion_file"]).stem
         if args.only and args.only not in name:
             continue
-        if args.select and not re.search(args.select, name):  # not repaired: the source files are linked
+        flagged = True
+        if args.select_flagged:  # only clips with a step above the flag levels of the whole-clip check (fix_start_glitch)
+            from instinct_mj.scripts.acp.fix_start_glitch import BODY_FOOT_FLAG, BODY_PELVIS_FLAG
+
+            z0 = np.load(src / e["motion_file"])
+            sp0 = clip_spikes({k: z0[k] for k in z0.files}, kin_for(z0["joint_names"]))
+            flagged = bool(sp0["foot"].max() > BODY_FOOT_FLAG or sp0["pelvis"].max() > BODY_PELVIS_FLAG)
+        if (args.select and not re.search(args.select, name)) or not flagged:  # not repaired: the source files are linked
             for p in (Path(e["motion_file"]), Path(e["motion_file"]).with_name(name + ".contacts.npz")):
                 (out / p).symlink_to(src / p)
             continue
@@ -465,10 +557,18 @@ def cmd_repair(args) -> int:
         g = terrains[int(e["terrain_id"])].get("terrain_geoms")
         boxes = (yaml.safe_load(open(src / g)) or []) if g else []
         still = None
-        if human is not None and name in human.files:
+        if human is not None and name in human.files and args.stance in ("auto", "human"):
             off = int((start_fix.get(name) or {}).get("trim", 0))
             still = human_still(human[name][:, :2].astype(float), float(human[name + "__fps"]), float(mo["framerate"]), off, len(mo["joint_pos"]))
-        mo, r = repair_clip(mo, side, boxes, still)
+        elif args.stance in ("auto", "robot"):
+            still = "robot"
+        orig = {k: v.copy() for k, v in mo.items()}
+        mo, r = repair_clip(mo, side, boxes, still, ease=not args.no_ease)
+        if still is not None and fails(r["spikes_after"]):  # the stance pins made it worse: again without them, the better one is kept
+            mo2, r2 = repair_clip({k: v.copy() for k, v in orig.items()}, side, boxes, None, ease=not args.no_ease)
+            r["fallback_tried"] = "no stance pins"
+            if not fails(r2["spikes_after"]) or r2["spikes_after"]["steps_over"] < r["spikes_after"]["steps_over"]:
+                mo, r = mo2, {**r2, "fallback": "no stance pins (with them: " + str(r["spikes_after"]) + ")"}
         np.savez(out / e["motion_file"], **mo)
         rec[name] = r
         print(f"{name:26s} {r['frames_before']} -> {r['frames_after']} modified {r['n_modified']:3d} spikes {r['spikes_before']} -> {r['spikes_after']}", flush=True)
@@ -480,7 +580,8 @@ def cmd_repair(args) -> int:
               "command": "python -m instinct_mj.scripts.acp.repair_glitch_frames " + " ".join(sys.argv[1:]),
               "levels": {"foot_spike": FOOT_SPIKE, "pelvis_spike": PELVIS_SPIKE, "joint_spike": JOINT_SPIKE, "human_still": HUMAN_STILL, "human_spread": HUMAN_SPREAD, "still_dev": STILL_DEV, "ik_tol": IK_TOL, "pin_max": PIN_MAX,
                          "ramp": RAMP, "min_seg": MIN_SEG, "max_iter": MAX_ITER, "edge_cut": EDGE_CUT, "ease_qd": EASE_QD, "ease_v": EASE_V,
-                         "ease_foot": EASE_FOOT, "ease_w": EASE_W, "pen_tol": PEN_TOL},
+                         "ease_foot": EASE_FOOT, "ease_w": EASE_W, "pen_tol": PEN_TOL, "ik_max_dq": IK_MAX_DQ,
+                         "robot_still_v": ROBOT_STILL_V, "robot_path": ROBOT_PATH, "ease": not args.no_ease, "stance": args.stance},
               "clips": rec}
     with open(out / "repair.yaml", "w") as f:
         yaml.safe_dump(record, f, sort_keys=False, width=200)
@@ -512,6 +613,13 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=16, help="label_contacts processes")
     p.add_argument("--human", type=Path, default=None, help="npz: <clip> -> source feet (T_src, >= 2, 3) [left, right ankle first], <clip>__fps")
     p.add_argument("--human-offsets", type=Path, default=None, help="start_fix.yaml of fix_start_glitch: per clip the frames cut from the source start")
+    p.add_argument("--select-flagged", action="store_true", help="repair only the clips with a step above the flag levels of the whole-clip check")
+    p.add_argument("--stance", default="auto", choices=("auto", "human", "robot", "none"),
+                   help="stance pins from the human source (auto: if the clip is in --human), the robot itself (contact flags + ankle speed), or none")
+    p.add_argument("--no-ease", action="store_true", help="no start from rest (clips that start in motion by design: LAFAN segments, beam walk-in)")
+    p.add_argument("--foot-spike", type=float, default=FOOT_SPIKE)
+    p.add_argument("--pelvis-spike", type=float, default=PELVIS_SPIKE)
+    p.add_argument("--joint-spike", type=float, default=JOINT_SPIKE)
     p.add_argument("--select", default=None, help="regex: repair only these clips, link the others (motion and sidecar) to the source")
     p.add_argument("--only", default=None, help="only the clips whose name contains this (testing)")
     p = sub.add_parser("human-feet")
