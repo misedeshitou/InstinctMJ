@@ -305,14 +305,20 @@ class PartitionedReplay:
 
     ``sample``: the two partitions contribute proportionally to their stored sample counts; inside a partition the terrain type is uniform,
     then the tile of that type, then the stored timestep of the tile. ``add`` is the reference-partition alias that makes it a drop-in for
-    :class:`HindsightReplay`."""
+    :class:`HindsightReplay`.
 
-    def __init__(self, ref_capacity: int, tile_capacity: int, device: str = "cpu", ref_tile_capacity: int | None = None, proprio_dim: int = PROPRIO_DIM):
+    ``store_dtype``: storage dtype of the planner inputs (proprio, goal, points). Default float16: the :class:`EpisodeRecorder` records them in
+    float16, so the replay keeps them losslessly at half the bytes; ``sample`` returns them in this dtype (the trainer casts to float32).
+    :meth:`limit_reference_memory` bounds the (type, tile) rings when there are many tiles (one per clip)."""
+
+    def __init__(self, ref_capacity: int, tile_capacity: int, device: str = "cpu", ref_tile_capacity: int | None = None, proprio_dim: int = PROPRIO_DIM,
+                 store_dtype: torch.dtype = torch.float16):
         self.device, self.tile_capacity = device, tile_capacity
         self.ref_tile_capacity = ref_capacity if ref_tile_capacity is None else ref_tile_capacity
         self.ref_capacity = ref_capacity
         self.proprio_dim = proprio_dim
-        self.ref = HindsightReplay(0, device, proprio_dim)  # the plain ring is allocated when the first sample without identity arrives
+        self.store_dtype = store_dtype
+        self.ref = HindsightReplay(0, device, proprio_dim, store_dtype)  # the plain ring is allocated when the first sample without identity arrives
         self.ref_tiles: dict[int, dict[int, HindsightReplay]] = {}
         self.tiles: dict[int, dict[int, _Tile]] = {}
 
@@ -328,6 +334,20 @@ class PartitionedReplay:
         return self.ref_size + self.goal_size
 
     @property
+    def sample_bytes(self) -> int:
+        """Bytes of one stored sample."""
+        return HindsightReplay.sample_bytes(self.proprio_dim, self.store_dtype)
+
+    def limit_reference_memory(self, budget_bytes: int, max_tiles: int) -> int:
+        """Lower the capacity of the (type, tile) rings so that ``max_tiles`` full rings fit in ``budget_bytes`` (every ring allocates its full
+        capacity on its first sample, on the replay's device). Without it, a dataset with one tile per clip (RP1: 1307 clips x 5000 samples)
+        grows the reference partition to tens of GiB during Stage 2. Call it before the first sample. Returns the ring capacity."""
+        if self.ref_tiles:
+            raise RuntimeError("limit_reference_memory: rings are already allocated")
+        self.ref_tile_capacity = max(1, min(self.ref_tile_capacity, budget_bytes // (max(max_tiles, 1) * self.sample_bytes)))
+        return self.ref_tile_capacity
+
+    @property
     def reference_allocated_bytes(self) -> int:
         """Bytes currently allocated by the reference partition (the plain ring and the (type, tile) rings)."""
         rings = [self.ref] + [r for tt in self.ref_tiles.values() for r in tt.values()]
@@ -336,12 +356,12 @@ class PartitionedReplay:
     def add_reference(self, batch: dict[str, torch.Tensor], terrain_type: int | None = None, tile: int | None = None) -> None:
         if terrain_type is None:
             if self.ref.capacity == 0:
-                self.ref = HindsightReplay(self.ref_capacity, self.device, self.proprio_dim)
+                self.ref = HindsightReplay(self.ref_capacity, self.device, self.proprio_dim, self.store_dtype)
             self.ref.add(batch)
             return
         rings = self.ref_tiles.setdefault(terrain_type, {})
         if tile not in rings:  # (not ``setdefault(tile, HindsightReplay(...))``: that would allocate a full ring on every call)
-            rings[tile] = HindsightReplay(self.ref_tile_capacity, self.device, self.proprio_dim)
+            rings[tile] = HindsightReplay(self.ref_tile_capacity, self.device, self.proprio_dim, self.store_dtype)
         rings[tile].add(batch)
 
     add = add_reference
@@ -353,7 +373,7 @@ class PartitionedReplay:
         if n == 0:
             return False
         keys = HindsightReplay.shapes
-        batch = {k: batch[k][-self.tile_capacity:].to(self.device, torch.bool if k == "target_flag" else torch.float32) for k in keys}
+        batch = {k: batch[k][-self.tile_capacity:].to(self.device, HindsightReplay.dtype_of(k, self.store_dtype)) for k in keys}
         t = self.tiles.setdefault(terrain_type, {}).setdefault(tile, _Tile())
         t.append(batch, quality)
         new = len(t.sizes) - 1

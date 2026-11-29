@@ -106,6 +106,13 @@ class MuonAdam:
             set_lr(o, self.lr)  # the constructor's learning rate is the constant one
 
 
+def cuda_mem_summary(device=None) -> str:
+    """torch allocated / reserved and the device's free / total memory [GiB], for the log."""
+    free, total = torch.cuda.mem_get_info(device)
+    return (f"torch allocated {torch.cuda.memory_allocated(device) / 2**30:.1f} GiB, reserved {torch.cuda.memory_reserved(device) / 2**30:.1f} GiB, "
+            f"device free {free / 2**30:.1f} / {total / 2**30:.1f} GiB")
+
+
 def graph_state(modules: Sequence[nn.Module] = (), optimizers: Sequence = (), skip_buffers: Sequence[str] = ("count",), grad_modules: Sequence[nn.Module] = ()) -> dict[str, torch.Tensor]:
     """The tensors a captured update reads through Python objects and that must keep their address: the parameters and buffers of ``modules``, the tensor state of
     ``optimizers`` (``state`` / ``param_groups``: moments, step counters, Muon momentum) and tensor learning rates. Buffers named in ``skip_buffers`` are left out: a
@@ -161,9 +168,14 @@ class CapturedUpdate:
         self.num_captures = 0
 
     def invalidate(self) -> None:
-        """Re-record at the next call (after one eager warm-up call)."""
+        """Re-record at the next call (after one eager warm-up call). The dropped graph's private memory pool is returned to the driver: torch
+        keeps the blocks of a released pool reserved until ``empty_cache`` (or a torch OOM), where memory allocated outside torch (the warp
+        simulation graphs) cannot use them."""
         self.graph, self.outputs, self.warmup_left = None, {}, max(self.warmup_left, 1)
         self.state_refs = {}
+        if self.device is not None and torch.cuda.is_initialized():
+            torch.cuda.synchronize(self.device)
+            torch.cuda.empty_cache()
 
     def _bind(self, inputs: dict[str, torch.Tensor]) -> None:
         dev = next(iter(inputs.values())).device

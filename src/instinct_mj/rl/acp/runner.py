@@ -62,7 +62,7 @@ from .sim import ACPSimReader, build_mdp, dr_range_xi_stats
 from . import wm_features
 from . import wmres
 from .wm_contact_inputs import ContactInputWorldModel, ContactInputs
-from .optim import CapturedUpdate, MuonAdam, graph_state, set_lr, step_if_finite
+from .optim import CapturedUpdate, MuonAdam, cuda_mem_summary, graph_state, set_lr, step_if_finite
 
 SCAN_DIM = SCAN_NX * SCAN_NY
 
@@ -384,9 +384,10 @@ class ACPRunner:
             self.replay = self.make_replay()
             assert self.replay.ref_tile_capacity == c["planner_ref_tile_capacity"], "make_replay must pass planner_ref_tile_capacity"
             ref_tiles_max = len(self.clip_group)  # one reference tile per clip
-            shapes = {**HindsightReplay.shapes, "proprio": (self.planner_proprio,)}
-            sample_bytes = sum(math.prod(shape) * (1 if k == "target_flag" else 4) for k, shape in shapes.items())
-            print(f"[planner replay] reference partition: <= {ref_tiles_max} (type, tile) rings x {self.replay.ref_tile_capacity} samples x {sample_bytes} B = "
+            self.replay.limit_reference_memory(int(c["planner_ref_budget_gb"] * 2**30), ref_tiles_max)
+            sample_bytes = self.replay.sample_bytes
+            print(f"[planner replay] reference partition: <= {ref_tiles_max} (type, tile) rings x {self.replay.ref_tile_capacity} samples "
+                  f"(planner_ref_tile_capacity {c['planner_ref_tile_capacity']}, budget {c['planner_ref_budget_gb']} GiB) x {sample_bytes} B = "
                   f"{ref_tiles_max * self.replay.ref_tile_capacity * sample_bytes / 2**30:.2f} GiB (plain ring: {self.replay.ref_capacity} samples, allocated on first use)", flush=True)
         elif self.planner is not None:
             for p_ in self.planner.parameters():
@@ -1203,15 +1204,15 @@ class ACPRunner:
         captured = getattr(self, "_captured_policy", None)
         if captured is None:
             return self._policy_step(s, h)
+        dev = self.device
         eta_obs, eta_rew = self.eta()
         mode = self.policy_graph_mode(eta_obs, eta_rew)
         if mode != getattr(self, "_policy_mode", None):  # the structure of the update changes (planner enters the imagination / the reward): re-record
             if getattr(self, "_policy_mode", None) is not None:
-                print(f"[policy graph] mode {self._policy_mode} -> {mode} at iteration {self.it}: re-recording", flush=True)
-                captured.invalidate()
+                print(f"[policy graph] mode {self._policy_mode} -> {mode} at iteration {self.it}: re-recording ({cuda_mem_summary(dev)})", flush=True)
+                captured.invalidate()  # (also returns the old graph's memory pool to the driver)
             self._policy_mode = mode
         self.update_value_bound(eta_rew)  # host float: baked into the capture in modes 0 / 1 (constant there: eta_rew == 0), the graph input "e:vmax" in mode 2
-        dev = self.device
         etas = {"e:obs": torch.tensor(eta_obs, device=dev), "e:rew": torch.tensor(eta_rew, device=dev), "e:vmax": torch.tensor(self.v_max, device=dev)}
         out = captured({**{"s:" + k: v for k, v in s.items()}, **{"h:" + k: v for k, v in h.items()}, **etas})
         out = {k: v.clone() for k, v in out.items()}  # (the next replay overwrites the graph's outputs)
@@ -1424,7 +1425,7 @@ class ACPRunner:
                     "imagination/reward": mean(agg_h["ir"]), "imagination/survival": mean(agg_h["surv"]),
                     "sim/episode_length": mean(stats_h["ep_len"]), "sim/terminated_fraction": term_frac,
                     "perf/it_per_s": ips, "perf/lr": c["lr"], "perf/sim_steps": float(self.sim_steps), "perf/wall_h": wall_h,
-                    "perf/max_mem_gb": torch.cuda.max_memory_allocated() / 2**30,
+                    "perf/max_mem_gb": torch.cuda.max_memory_allocated() / 2**30, "perf/reserved_gb": torch.cuda.memory_reserved() / 2**30,
                     "stage2/eta_obs": self.eta()[0], "stage2/eta_rew": self.eta()[1],
                     "perf/skipped_iterations": float(self.num_skipped_iterations),
                 }  # fmt: skip
@@ -1477,7 +1478,7 @@ class ACPRunner:
                       f"| pi {row['policy/loss']:.3f} v {row['critic/value_loss']:.4f} "
                       f"imag_r {row['imagination/reward']:.3f} surv {row['imagination/survival']:.3f} | "
                       f"ep_len {row['sim/episode_length']:.1f} term {term_frac:.2f} "
-                      f"eta {row['stage2/eta_obs']:.2f}/{row['stage2/eta_rew']:.2f} {pen_msg}{planner_msg}| {ips:.2f} it/s mem {row['perf/max_mem_gb']:.1f}G"
+                      f"eta {row['stage2/eta_obs']:.2f}/{row['stage2/eta_rew']:.2f} {pen_msg}{planner_msg}| {ips:.2f} it/s mem {row['perf/max_mem_gb']:.1f}G res {row['perf/reserved_gb']:.1f}G"
                       + (f" | skipped {self.num_skipped_iterations}" if self.num_skipped_iterations else ""), flush=True)  # fmt: skip
                 if self.term_head is not None:
                     print(f"  term_head it {self.it} bce {row['term/bce_train']:.6f} positive {row['term/positive_share_in_batch']:.6f} "

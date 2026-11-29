@@ -234,6 +234,10 @@ class ACPRunnerCfg:
     """Samples of the reference partition of the planner replay (ACP-unspecified; default 200000)."""
     planner_ref_tile_capacity: int = 5000
     """ACP-unspecified: samples per (terrain type, tile) ring of the reference partition of the planner replay (~ ``planner_replay_capacity`` / 40 tiles)."""
+    planner_ref_budget_gb: float = 4.0
+    """GPU memory bound [GiB] of the (terrain type, tile) rings of the reference partition: with one tile per clip, the ring capacity is lowered to
+    ``budget / (clips x sample bytes)`` when ``planner_ref_tile_capacity`` rings would not fit (RP1, 1307 clips: 1622 samples per ring instead of 5000,
+    which would grow to 12 GiB and run the 32 GB card out of memory in Stage 2)."""
     planner_success_only: bool = True
     """Keep only successful episodes for the planner (paper filter). False: label every episode, a test switch for runs whose tracker
     does not finish clips yet (default True)."""

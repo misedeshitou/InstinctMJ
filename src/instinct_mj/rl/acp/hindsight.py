@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 
 
@@ -61,11 +63,23 @@ class HindsightReplay:
     # TODO: terrain-tile partitioning and quality-based eviction.
     shapes = dict(proprio=(375,), goal=(3,), points=(187, 3), target_pos=(9, 3), target_flag=(9,))
     """Sample shapes of the G1; an instance has those of its ``proprio_dim``."""
+    input_keys = ("proprio", "goal", "points")
+    """The planner inputs, stored in ``store_dtype``: the episode recorder keeps them in float16 already, so a float16 replay holds them losslessly."""
 
-    def __init__(self, capacity: int, device: str = "cpu", proprio_dim: int = 375):
+    @staticmethod
+    def dtype_of(key: str, store_dtype: torch.dtype = torch.float32) -> torch.dtype:
+        return torch.bool if key == "target_flag" else store_dtype if key in HindsightReplay.input_keys else torch.float32
+
+    @staticmethod
+    def sample_bytes(proprio_dim: int = 375, store_dtype: torch.dtype = torch.float32) -> int:
+        """Bytes of one stored sample."""
+        shapes = {**HindsightReplay.shapes, "proprio": (proprio_dim,)}
+        return sum(math.prod(s) * HindsightReplay.dtype_of(k, store_dtype).itemsize for k, s in shapes.items())
+
+    def __init__(self, capacity: int, device: str = "cpu", proprio_dim: int = 375, store_dtype: torch.dtype = torch.float32):
         self.capacity, self.device = capacity, device
         self.shapes = {**HindsightReplay.shapes, "proprio": (proprio_dim,)}
-        self.data = {k: torch.zeros(capacity, *s, dtype=torch.bool if k == "target_flag" else torch.float32, device=device) for k, s in self.shapes.items()}
+        self.data = {k: torch.zeros(capacity, *s, dtype=self.dtype_of(k, store_dtype), device=device) for k, s in self.shapes.items()}
         self.ptr, self.size = 0, 0
 
     def __len__(self) -> int:
