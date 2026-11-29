@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--reach-min", type=float, default=0.25)
     ap.add_argument("--reach-speed", type=float, default=1.2)
     ap.add_argument("--iters", type=int, default=30)
+    ap.add_argument("--w-smooth", type=float, default=1.0, help="weight pulling each frame's joints to the previous frame's")
     args = ap.parse_args()
     meta = yaml.safe_load(open(args.data / "metadata.yaml"))
     model = get_acp_rp1_spec().compile()
@@ -344,6 +345,8 @@ def main():
                     mujoco.mj_jac(model, data, jp, jr, p, bid)
                     Js.append(jp.copy()); rs.append(X[t, k] - p); ws.append(np.full(3, 100.0 if hold_m[t, k] else 30.0))
                 Js.append(Jq); rs.append(q_src[t, 7:] - q[7:]); ws.append(np.full(nv - 6, 0.1))
+                if t > 0:  # smoothness: joints stay near the previous frame (a knee must not snap straight in one frame)
+                    Js.append(Jq); rs.append(out_q[t - 1, 7:] - q[7:]); ws.append(np.full(nv - 6, args.w_smooth))
                 J, r, W = np.vstack(Js), np.concatenate(rs), np.concatenate(ws)
                 JW = J.T * W
                 dq = np.linalg.solve(JW @ J + 1e-3 * np.eye(nv), JW @ r)

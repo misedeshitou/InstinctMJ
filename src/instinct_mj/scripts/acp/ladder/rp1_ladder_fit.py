@@ -53,6 +53,7 @@ def main():
     ap.add_argument("--half-width", type=float, default=0.40, help="rung half-length [m] (rails sit just outside it); default 0.40 (0.80 m wide)")
     ap.add_argument("--lean", type=float, default=0.0, help="lean the climb + ladder back by this many degrees about the ladder foot "
                     "(the source climb is near-vertical ~88 deg; --lean 25 gives ~63 deg). Rigid rotation: every hand/foot contact is kept.")
+    ap.add_argument("--spacing-scale", type=float, default=1.0, help="scale the fitted rung spacing (e.g. 0.8: denser rungs)")
     args = ap.parse_args()
     model = get_acp_rp1_spec().compile()
     data = mujoco.MjData(model)
@@ -75,6 +76,12 @@ def main():
         T = len(d["root_pos"])
         rot = d["root_rot"] if args.quat == "wxyz" else d["root_rot"][:, [3, 0, 1, 2]]
         qpos = np.concatenate([d["root_pos"], rot, d["dof_pos"][:, cols]], 1)
+        if args.spacing_scale != 1.0:
+            # denser rungs: compress the height the pelvis gains above standing by the scale (joint angles unchanged). The climber
+            # then rises scale x less per step and the hand / foot contacts end up ~scale x as far apart; the ladder is fitted to them
+            # as usual and the pin step re-pins every limb on its rung (fixing the small drift of a planted foot)
+            z0 = float(np.median(qpos[: max(5, round(0.3 * d["fps"])), 2]))
+            qpos[:, 2] = z0 + (qpos[:, 2] - z0) * args.spacing_scale
         if args.lean != 0.0:
             # Lean the ladder back by rotating the climb about a horizontal (lateral) axis through the ladder foot, with the
             # lean angle RAMPED from 0 before the climb to the full value once both feet have left the floor: so the robot

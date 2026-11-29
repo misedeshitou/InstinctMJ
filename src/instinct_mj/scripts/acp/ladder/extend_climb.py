@@ -109,6 +109,8 @@ def main():
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("clips", nargs="*")
+    ap.add_argument("--max-mismatch", type=float, default=0.10, help="largest root mismatch of the repeated cycle [m]")
+    ap.add_argument("--min-k", type=int, default=2, help="rungs climbed per repeated cycle (at least)")
     ap.add_argument("--rungs", type=int, default=6, help="rungs to add; cycles = rungs / (rungs per cycle), at least 1")
     ap.add_argument("--blend", type=float, default=0.4)
     args = ap.parse_args()
@@ -143,11 +145,15 @@ def main():
                 p = pin[t, kk]
                 if not np.isnan(p[0]):
                     st[t, kk] = -1 if p[2] < 0.06 else rung_of(p)
+        # the climb proper: from the last frame a foot is on the floor on (a source that steps back down to the floor mid-climb
+        # must not be repeated from before that)
+        on_floor = np.array([[(not np.isnan(pin[t, kk, 0])) and pin[t, kk, 2] < 0.06 for kk in (0, 1)] for t in range(T)]).any(1)
+        t_free = int(np.where(on_floor)[0].max()) + 1 if on_floor.any() else 0
         cands = []
         for t1 in range(T):
             a_ = st[t1]
             held = a_ >= 0
-            if (a_ == -1).any() or not held.any():
+            if (a_ == -1).any() or held.sum() < 2 or t1 < t_free:
                 continue
             for t2 in range(t1 + 40, T):
                 b_ = st[t2]
@@ -157,6 +163,8 @@ def main():
                 if d_[0] < 1 or not (d_ == d_[0]).all():
                     continue
                 k = int(d_[0])
+                if k < args.min_k:
+                    continue
                 r0 = int(a_[held][0])
                 if r0 + k >= len(RP):
                     continue
@@ -171,6 +179,9 @@ def main():
         else:
             cands.sort(key=lambda c: (c[0], c[1]))
             bad, _, c0, c1, k, D, dp, dr, dj, nheld = cands[0]
+            if dp > args.max_mismatch or dr > 15.0:
+                print(f"{stem}: best cycle {c0}-{c1} mismatches by {dp * 100:.1f} cm / {dr:.1f} deg (> {args.max_mismatch * 100:.0f} cm / 15 deg), skipped")
+                continue
         if True:
             n = c1 - c0
             cycles = max(1, round(args.rungs / k))

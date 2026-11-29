@@ -33,7 +33,7 @@ for root in map(Path, sys.argv[1:]):
     for f in sorted((root / "terrains").glob("*.geoms.yaml")):
         geoms = yaml.safe_load(open(f))
         rungs = [g for g in geoms if g["type"] == "cylinder"]
-        rails = [i for i, g in enumerate(geoms[1:], 1) if g["type"] == "box"]
+        rails = [i for i, g in enumerate(geoms[1:], 1) if g["type"] == "box" and g["size"][0] < 0.05]  # thin boxes; a platform block is not a rail
         if len(rungs) < 2 or len(rails) != 2:
             print(f"{f.name}: {len(rungs)} rungs / {len(rails)} rails, skipped")
             continue

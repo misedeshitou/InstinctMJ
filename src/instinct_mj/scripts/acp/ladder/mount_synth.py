@@ -125,6 +125,9 @@ def main():
         t_floor = int(fl[-1]) if len(fl) else 0
         tall = max(first[2], first[3], first[kL]) + 2
         ta = max(t_floor, tall)
+        if ta > 5.0 * fps:
+            print(f"{stem}: the climb leaves the floor only at {ta / fps:.1f} s (a foot back on the floor mid-climb), skipped")
+            continue
         if ta >= first[kS]:
             print(f"{stem}: second foot on its rung before the hands / lead foot hold (first {first}), skipped")
             continue
@@ -138,6 +141,9 @@ def main():
         SL = F0[kL].copy(); SL[2] = 0.0
         E = [track[ta, k] for k in range(4)]  # the pins of ta (lead foot rung, second foot floor, both grips)
         E[kS] = G
+        if np.linalg.norm(E[kL] - SL) > 0.6:
+            print(f"{stem}: lead foot step {np.linalg.norm(E[kL] - SL) * 100:.0f} cm onto the first rung, skipped")
+            continue
         # timeline
         ns, na = round(args.stand * fps), round(args.step * fps)
         nh, nst, nse = round(args.reach * fps), round(args.stagger * fps), round(args.settle * fps)

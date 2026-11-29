@@ -48,6 +48,8 @@ for e in meta["motion_files"]:
     m = spec.compile()
     d = mujoco.MjData(m)
     lad = [m.geom(f"lad{i}").id for i in range(len(geoms) - 1)]
+    # a top platform block (thick box, not the floor slab): reported on its own, hands / feet on it are support, not a ladder grip
+    plat = {m.geom(f"lad{i}").id for i, g in enumerate(geoms[1:]) if g["type"] == "box" and 0.05 < g["size"][0] < 5}
     rob = [g for g in range(m.ngeom) if m.geom_contype[g] and m.geom_bodyid[g] != 0]
     mo = np.load(args.root / e["motion_file"])
     names = [m.joint(j).name for j in range(1, m.njnt)]
@@ -62,15 +64,16 @@ for e in meta["motion_files"]:
             for l in lad:
                 dist = mujoco.mj_geomDistance(m, d, g, l, 0.05, fromto)
                 if dist < -args.tol:
-                    link = m.body(m.geom_bodyid[g]).name
+                    link = m.body(m.geom_bodyid[g]).name + ("@platform" if l in plat else "")
                     worst[link] = min(worst.get(link, 0.0), dist)
                     frames.setdefault(link, set()).add(f)
-    body = {k: v for k, v in worst.items() if not k.endswith(CONTACT_LINKS)}
-    cont = {k: v for k, v in worst.items() if k.endswith(CONTACT_LINKS)}
+    body = {k: v for k, v in worst.items() if not k.split("@")[0].endswith(CONTACT_LINKS)}
+    cont = {k: v for k, v in worst.items() if k.split("@")[0].endswith(CONTACT_LINKS) and "@" not in k}
+    pl = {k: v for k, v in worst.items() if k.split("@")[0].endswith(CONTACT_LINKS) and "@" in k}
     fmt = lambda dd: ", ".join(f"{k.replace('_link', '')} {v * 100:.1f}" for k, v in sorted(dd.items(), key=lambda x: x[1])) or "none"
     nb = len(set().union(*[frames[k] for k in body])) if body else 0
     print(f"{stem[25:]:15s} body {min(body.values(), default=0) * 100:5.1f} cm ({nb} frames) [{fmt(body)}] | hands/feet "
-          f"{min(cont.values(), default=0) * 100:5.1f} cm [{fmt(cont)}]", flush=True)
+          f"{min(cont.values(), default=0) * 100:5.1f} cm [{fmt(cont)}]" + (f" | on platform {min(pl.values()) * 100:5.1f} cm [{fmt(pl)}]" if pl else ""), flush=True)
     if args.frames:
         for k in sorted(frames):
             print(f"    {k}: {[tuple(s) for s in segs(sorted(frames[k]))]}")
