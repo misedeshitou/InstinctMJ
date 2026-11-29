@@ -12,12 +12,17 @@ on a rung (or, before the second foot has left it, on the floor); a limb never j
    hand: grip <= 30 cm from a rung axis) -> hold on that rung (the nearest). Consecutive holds of a limb on the same spot are merged.
    A hand is pinned with its grip point on the rung (rung axis + 6 cm towards the source side, at least half upwards), a foot with its
    ball on the rung top (floor: the floor) at the source lateral position.
+1b. A hand that lets go of a rung and grasps the SAME rung again within ``--regrasp`` s (a lateral shuffle along the rung in the
+   source) keeps holding it instead: the two holds become one, pinned at their duration-weighted mean position along the rung. A shuffle
+   leaves the hand free while the other hand is often reaching too (both hands off the ladder), and it adds nothing to the climb.
 2. Coverage: for every frame of the ladder phase without a held hand (foot), one hold of that pair is stretched over the gap
    (+ ``--overlap`` frames, both held): the previous hold of a limb is kept longer or the next hold of a limb starts earlier. Only options
    that leave the limb its reach time (below; for a kept-longer hold: also if the next hold can start later and keep >= 3 frames) are taken; among them the one whose stretched frames stay closest to the source limb point.
 3. Reach time: between two holds of a limb on different spots the limb gets >= max(``--reach-min`` s, distance / ``--reach-speed``);
    a too short gap is opened by ending the earlier hold sooner where the other limb of the pair holds, else by letting the limb wait
-   (the later hold starts later, or is dropped if < 3 frames remain); 2. and 3. alternate until both hold.
+   (the later hold starts later, or is dropped if < 3 frames remain); 2. and 3. alternate until both hold. If rounds run out with a
+   gap left, the remaining rounds only let a limb wait (never shorten a hold that covers the pair) and a last coverage pass closes any
+   gap even at the cost of a shorter reach: the rule (>= 1 hand and >= 1 foot held every frame) wins over the reach time.
 4. Limb targets: during a hold the pin; during a reach a minimum-jerk path from pin to pin, bowed away from the ladder (hand 4 cm,
    foot 8 cm + up 3 cm at mid reach; floor -> floor steps: the source step, shifted to the pins); before the first / after the last hold
    the source path, blended into / out of the pin over ``--ramp`` frames.
@@ -80,6 +85,7 @@ def main():
     ap.add_argument("--reach-speed", type=float, default=1.2)
     ap.add_argument("--iters", type=int, default=30)
     ap.add_argument("--w-smooth", type=float, default=1.0, help="weight pulling each frame's joints to the previous frame's")
+    ap.add_argument("--regrasp", type=float, default=0.8, help="a hand re-grasping the same rung within this many s keeps holding it")
     args = ap.parse_args()
     meta = yaml.safe_load(open(args.data / "metadata.yaml"))
     model = get_acp_rp1_spec().compile()
@@ -162,18 +168,36 @@ def main():
                         side /= np.linalg.norm(side)
                         holds[k].append([i, j, "rung", c + (p - c) @ ax * ax + (r + HAND_OFF) * side])
 
+        def rung_id(p):
+            best_ = None
+            for ir, (c, ax, r) in enumerate(rungs):
+                d = p - c
+                dist = np.linalg.norm(d - (d @ ax) * ax)
+                if best_ is None or dist < best_[0]:
+                    best_ = (dist, ir)
+            return best_[1]
+
         def merge(k):
             # two holds are one only if they are the same spot AND the limb stays near it through the gap (else the limb left
-            # and regrasped: keep them apart so the gap becomes a reach, not a long pin the source never had)
+            # and regrasped: keep them apart so the gap becomes a reach, not a long pin the source never had); a hand re-grasping
+            # the same rung soon (a lateral shuffle) keeps holding it, at the duration-weighted mean spot (1b.)
             hs = sorted(holds[k], key=lambda h: h[0])
             out = []
             for h in hs:
-                if out and np.linalg.norm(out[-1][3] - h[3]) < SAME and h[0] <= out[-1][1] + int(fps)                         and (h[0] <= out[-1][1] or np.linalg.norm(P[out[-1][1]:h[0], k] - h[3], axis=1).max() < 0.12):
+                if out and np.linalg.norm(out[-1][3] - h[3]) < SAME and h[0] <= out[-1][1] + int(fps) \
+                        and (h[0] <= out[-1][1] or np.linalg.norm(P[out[-1][1]:h[0], k] - h[3], axis=1).max() < 0.12):
                     out[-1][1] = max(out[-1][1], h[1])
+                elif out and LIMBS[k][0] == "hand" and out[-1][2] == "rung" and h[2] == "rung" \
+                        and h[0] - out[-1][1] <= round(args.regrasp * fps) and rung_id(out[-1][3]) == rung_id(h[3]):
+                    w0_, w1_ = out[-1][1] - out[-1][0], h[1] - h[0]
+                    out[-1][3] = (w0_ * out[-1][3] + w1_ * h[3]) / max(w0_ + w1_, 1)
+                    out[-1][1] = max(out[-1][1], h[1])
+                    regrasps[k] += 1
                 else:
                     out.append(h)
             holds[k] = out
 
+        regrasps = [0, 0, 0, 0]
         for k in range(4):
             merge(k)
         if os.environ.get("PIN_DEBUG"):
@@ -244,9 +268,10 @@ def main():
                 forced += bad
 
         # 3. reach time between holds of a limb (cut holds), then cover again; a few rounds
-        def open_reaches():
+        def open_reaches(delay_only=False):
             # end the earlier hold sooner only over frames the other limb of the pair holds; else the limb waits (later hold starts
-            # later); a later hold left shorter than 3 frames is dropped (the limb reaches on to the hold after it)
+            # later); a later hold left shorter than 3 frames is dropped (the limb reaches on to the hold after it).
+            # delay_only: never shorten the earlier hold (it may be the one covering the pair)
             cut = 0
             for k in range(4):
                 o = k ^ 1
@@ -261,7 +286,7 @@ def main():
                     m_o = held([o])
                     m_o[:t0] = True
                     ca = 0
-                    while ca < deficit and a[1] - ca - 1 >= a[0] + 3 and m_o[a[1] - ca - 1]:
+                    while not delay_only and ca < deficit and a[1] - ca - 1 >= a[0] + 3 and m_o[a[1] - ca - 1]:
                         ca += 1
                     a[1] -= ca
                     b[0] += deficit - ca
@@ -279,6 +304,16 @@ def main():
             cuts += c
             if c == 0:
                 break
+        else:
+            for _ in range(30):  # out of rounds: only let limbs wait from here on
+                cover((0, 1))
+                cover((2, 3))
+                c = open_reaches(delay_only=True)
+                cuts += c
+                if c == 0:
+                    break
+        cover((0, 1))  # the rule wins over the reach time
+        cover((2, 3))
         m_feet, m_hands = held((0, 1)), held((2, 3))
         if os.environ.get("PIN_DEBUG"):
             print(f"{stem}: t0 {t0}")
@@ -383,7 +418,7 @@ def main():
         lad = slice(t0, T)
         dj = np.degrees(np.abs(out_q[:, 7:] - q_src[:, 7:]).max())
         print(f"{stem}: {T} frames @ {fps:.0f}, ladder from {t0} | holds feet {sum(len(holds[k]) for k in (0, 1))} hands {sum(len(holds[k]) for k in (2, 3))}, "
-              f"{fixes} coverage fixes ({forced} forced), {cuts} reach cuts | ladder frames w/o held foot {int((~m_feet[lad]).sum())}, hand {int((~m_hands[lad]).sum())} | "
+              f"{fixes} coverage fixes ({forced} forced), {cuts} reach cuts, {sum(regrasps)} same-rung regrasps merged, {short} short reaches | ladder frames w/o held foot {int((~m_feet[lad]).sum())}, hand {int((~m_hands[lad]).sum())} | "
               f"hand reaches {len(reach)}, {min(reach, default=0):.2f}-{max(reach, default=0):.2f} s | "
               f"pin err p50 {np.median(err) * 100:.1f} p95 {np.quantile(err, .95) * 100:.1f} max {np.max(err) * 100:.1f} cm, track err p95 {np.quantile(terr, .95) * 100:.1f} cm | "
               f"peak speed LF RF LH RH {' '.join(f'{v:.1f}' for v in sp_o)} m/s (src {' '.join(f'{v:.1f}' for v in sp_s)}) | "
