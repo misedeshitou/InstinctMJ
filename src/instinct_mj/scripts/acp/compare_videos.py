@@ -4,7 +4,7 @@
 
 ``--hold-before N``: the before video holds its first frame for N frames (the after clip got N extra frames at the start, e.g. the start from
 rest of repair_glitch_frames: 10 frames at 50 Hz = 20 video frames at 0.5x... pass the count in video frames). The shorter side holds its last
-frame at the end. A banner on top names the two sides.
+frame at the end; a negative --hold-before drops that many frames from the start of the before video (frames cut from the after clip). A banner on top names the two sides.
 """
 
 from __future__ import annotations
@@ -25,7 +25,10 @@ def main() -> None:
     p.add_argument("--labels", nargs=2, default=("BEFORE", "AFTER"))
     args = p.parse_args()
     a, b = mediapy.read_video(args.before), mediapy.read_video(args.after)
-    a = np.concatenate([np.repeat(a[:1], args.hold_before, 0), a]) if args.hold_before > 0 else a
+    if args.hold_before > 0:
+        a = np.concatenate([np.repeat(a[:1], args.hold_before, 0), a])
+    elif args.hold_before < 0:  # the after clip lost frames at the start: the before video skips them
+        a = a[-args.hold_before:]
     n = max(len(a), len(b))
     pad = lambda v: np.concatenate([v, np.repeat(v[-1:], n - len(v), 0)]) if len(v) < n else v  # noqa: E731
     a, b = pad(a), pad(b)
