@@ -450,8 +450,9 @@ class ACPMDP:
         reference-contact positions, which the planner replaces) fades with ``1 - eta_rew`` as well; ``track_body_ori`` / ``track_body_lin_vel`` /
         ``track_body_ang_vel`` keep their weights (the paper keeps all other terms)."""
         w = dict(self.w)
-        for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor"):
-            w[n] = w[n] * (1 - eta_rew)
+        for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor", "track_contact_target"):
+            if n in w:  # (track_contact_target: tasks built before 2026-12-01 do not have it)
+                w[n] = w[n] * (1 - eta_rew)
         w["track_planned_contact"] = 1.5 * eta_rew
         return w
 
@@ -503,6 +504,11 @@ class ACPMDP:
             tgt_w, mask = planned
             err = planned_contact_error(bp, pel_R, tgt_w, mask)
         t["track_planned_contact"] = torch.exp(-err / (sq(P["track_planned_contact"]["sigma"]) * mask.sum(-1).float().clamp(min=1.0)))
+        if "track_contact_target" in P:  # per-body pull to the reference link position of the current / imminent contact (``rewards.track_contact_target``)
+            tgt, tv = m.link_target(f, phase)
+            e2 = ((bp - (tgt + origin.unsqueeze(1))) ** 2).sum(-1)
+            tv = tv.float()
+            t["track_contact_target"] = 1 - ((1 - torch.exp(-e2 / sq(P["track_contact_target"]["sigma"]))) * tv).sum(-1) / tv.sum(-1).clamp(min=1.0)
         t["action_rate"] = ((a - a_prev) ** 2).sum(-1)
         t["action_rate_2nd"] = ((a - 2 * a_prev + a_prev2) ** 2).sum(-1)
         t["joint_torque"], t["torque_limits"] = self.torque_terms(q, qd, qd0, a, a_prev, xi)  # the controlled joints

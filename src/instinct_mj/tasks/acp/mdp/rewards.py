@@ -188,6 +188,17 @@ def track_planned_contact(env: ManagerBasedRlEnv, command_name: str, sigma: floa
     return torch.exp(-err / (sigma**2 * mask.sum(-1).clamp(min=1.0)))
 
 
+def track_contact_target(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2) -> torch.Tensor:
+    """1 - sum_b m_b (1 - exp(-|p_b - p*_b|^2 / sigma^2)) / max(1, sum_b m_b): every contact body with a target (``AcpReferenceContacts.link_targets``: the
+    reference link position of its current contact, or of its next onset within ``link_target_approach_s``) is pulled to it with its own kernel
+    (one far body does not zero the others' gradient); 1 without targets. See ``scripts/acp/ladder/CONTACT_TARGET_REWARD.md``."""
+    term: AcpReferenceContacts = env.command_manager.get_term(command_name)
+    target_w, mask = term.link_targets()
+    err = (term.robot.data.body_link_pos_w[:, term.contact_body_ids] - target_w).square().sum(-1)
+    m = mask.float()
+    return 1.0 - ((1.0 - torch.exp(-err / sigma**2)) * m).sum(-1) / m.sum(-1).clamp(min=1.0)
+
+
 def joint_pos_limits_clipped(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),

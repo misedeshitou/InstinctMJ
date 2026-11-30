@@ -208,6 +208,10 @@ def make_rewards() -> dict[str, RewTermCfg]:
             weight=0.0,
             params={**command, "sigma": 1.0},
         ),
+        # Contact-target pull (2026-12-01, scripts/acp/ladder/CONTACT_TARGET_REWARD.md): every contact body to the reference link position of its current
+        # contact or of its next onset within ``link_target_approach_s``, per-body kernel, sigma 0.2 m. A reference-contact term: it fades with
+        # 1 - eta_rew in Stages 2 / 3 (``ACPMDP.weights``), where the planner targets of ``track_planned_contact`` take over.
+        "track_contact_target": RewTermCfg(func=acp_mdp.track_contact_target, weight=1.5, params={**command, "sigma": 0.2}),
         "track_body_pos_anchor": RewTermCfg(func=acp_mdp.track_body_pos_anchor, weight=1.0, params={**command, "sigma": 0.3}),
         "track_body_ori": RewTermCfg(func=acp_mdp.track_body_ori, weight=1.0, params={**command, "sigma": 0.4}),
         "track_body_lin_vel": RewTermCfg(func=acp_mdp.track_body_lin_vel, weight=1.0, params={**command, "sigma": 1.0}),

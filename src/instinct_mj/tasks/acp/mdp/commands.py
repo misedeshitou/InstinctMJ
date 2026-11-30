@@ -157,6 +157,11 @@ class AcpReferenceContactsCfg(AcpCommandCfg):
     footprint_y: float = 0.5
     """Targets outside |x| <= footprint_x, |y| <= footprint_y (base-yaw frame) are invalid (zero vector)."""
 
+    link_target_approach_s: float = 0.25
+    """``track_contact_target``: outside a reference contact, a body targets the reference link position of its next contact onset only when that
+    onset is at most this many seconds ahead (<= ``lookahead_s``). During a reference contact it targets the reference link position of the
+    current frame. See ``scripts/acp/ladder/CONTACT_TARGET_REWARD.md``."""
+
     def build(self, env: ManagerBasedRlEnv) -> AcpReferenceContacts:
         return AcpReferenceContacts(self, env)
 
@@ -226,6 +231,8 @@ class AcpReferenceContacts(AcpCommandBase):
         flag_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, dtype=torch.bool)
         valid_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, dtype=torch.bool)
         pos_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
+        link_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
+        link_valid_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, dtype=torch.bool)
         for i, (flag, pos) in enumerate(loaded):
             T = flag.shape[0]
             horizon = int(self.cfg.lookahead_s * float(fps[i]) + 1e-6)
@@ -238,6 +245,7 @@ class AcpReferenceContacts(AcpCommandBase):
             flag_tab[i, :T] = flag
             valid_tab[i, :T] = valid
             pos_tab[i, :T] = torch.gather(pos, 0, next_onset.clamp(max=T - 1).unsqueeze(-1).expand(-1, -1, 3))
+            link_tab[i, :T], link_valid_tab[i, :T] = self._link_targets(i, flag, next_onset, valid, float(fps[i]))
         self.table_fps = fps.to(self.device)
         self.table_num_frames = num_frames.to(self.device)
         self.table_flag = flag_tab.to(self.device)
@@ -247,6 +255,8 @@ class AcpReferenceContacts(AcpCommandBase):
         self.table_age = age_tab
         self.table_valid = valid_tab.to(self.device)
         self.table_pos_w = pos_tab.to(self.device)
+        self.table_link_target = link_tab.to(self.device)  # motion-local, add the reference origin
+        self.table_link_target_valid = link_valid_tab.to(self.device)
         self.max_clip_length_s = float((num_frames / fps).max())
         if self.cfg.require_full_clip and self.max_clip_length_s > self._env.max_episode_length_s:
             raise ValueError(
@@ -280,6 +290,29 @@ class AcpReferenceContacts(AcpCommandBase):
         """World position (with the motion origin) of the next contact onset of every body, (N, 9, 3)."""
         pos = self.table_pos_w[self.motion_ids, self.frame_index]
         return pos + reference_origin(self.motion_reference).unsqueeze(1)
+
+    def _link_targets(self, i: int, flag: torch.Tensor, next_onset: torch.Tensor, valid: torch.Tensor, fps: float) -> tuple[torch.Tensor, torch.Tensor]:
+        """``track_contact_target`` targets of motion ``i`` per sidecar frame: (T, 9, 3) motion-local positions and the (T, 9) mask. During a reference
+        contact (``flag``) the reference LINK position of the current frame; otherwise, when the next onset is at most ``link_target_approach_s`` ahead,
+        the reference link position at that onset. The link position (not the labelled terrain point ``contact_pos_w``, which lies 8-20 cm from the
+        link origin) makes the target reachable: following the reference exactly gives zero error."""
+        seq = self.motion_buffer._all_motion_sequences
+        start, length = int(seq.base_pos_w.batch_starts[i]), int(seq.base_pos_w.batch_sizes[i])
+        link = seq.link_pos_w.concatenated_tensor[start : start + length, :NUM_CONTACT_BODIES].float().cpu()
+        fps_m = float(seq.framerate[i])
+        T = flag.shape[0]
+        to_motion = lambda s: torch.floor(s.double() / fps * fps_m + 1e-3).long().clamp(0, length - 1)  # noqa: E731  (sidecar frame -> motion frame, as frame_index)
+        frames = torch.arange(T)
+        onset = next_onset.clamp(max=T - 1)
+        current = link[to_motion(frames)]  # (T, 9, 3)
+        at_onset = link[to_motion(onset), torch.arange(NUM_CONTACT_BODIES)]  # (T, 9, 3)
+        near = valid & ((onset - frames.unsqueeze(-1)).double() / fps <= self.cfg.link_target_approach_s)
+        return torch.where(flag.unsqueeze(-1), current, at_onset), flag | near
+
+    def link_targets(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """``track_contact_target`` targets of the current reference time: world positions (N, 9, 3) and mask (N, 9) (``_link_targets``)."""
+        idx = (self.motion_ids, self.frame_index)
+        return self.table_link_target[idx] + reference_origin(self.motion_reference).unsqueeze(1), self.table_link_target_valid[idx]
 
     @property
     def ref_target_exists(self) -> torch.Tensor:

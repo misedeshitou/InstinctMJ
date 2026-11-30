@@ -72,11 +72,12 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         ("track_joint_pos", goal_mdp.track_joint_pos_ref), ("track_joint_vel", goal_mdp.track_joint_vel_ref),
         ("track_contact_label", goal_mdp.track_contact_label_ref), ("track_contact_pos_base", goal_mdp.track_contact_pos_base_ref),
         ("track_contact_pos_global", goal_mdp.track_contact_pos_global_ref), ("track_planned_contact", goal_mdp.track_planned_contact_ref),
+        ("track_contact_target", goal_mdp.track_contact_target_ref),
         ("track_body_pos_anchor", goal_mdp.track_body_pos_anchor_ref), ("track_body_ori", goal_mdp.track_body_ori_ref),
         ("track_body_lin_vel", goal_mdp.track_body_lin_vel_ref), ("track_body_ang_vel", goal_mdp.track_body_ang_vel_ref),
     ):  # fmt: skip
         rewards[name].func = func
-    for name in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global"):
+    for name in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_contact_target"):
         rewards[name].weight = 0.0
     rewards["track_planned_contact"].weight = 1.5
     rewards.update({
