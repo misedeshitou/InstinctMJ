@@ -619,6 +619,10 @@ def apply_finger_grasp(cfg) -> None:
 
     g: FingerGraspCfg = cfg.grasp
     scene = cfg.scene
+    # idempotent: tyro (instinct-train) rebuilds the cfg dataclass from the default, running __post_init__ again on a scene that already has the
+    # hands; a second pass would add the hand contact sensors twice ("repeated name ... in sensor") and chain a second weld spec edit
+    if any(getattr(s, "name", None) == "acp_left_hand_contact" for s in scene.sensors):
+        return
     for side, ent, P in (("left", g.hand_entities[0], "L"), ("right", g.hand_entities[1], "R")):
         scene.entities[ent] = EntityCfg(
             init_state=EntityCfg.InitialStateCfg(pos=(0.0, 0.0, 0.5), joint_pos={".*": 0.0}, joint_vel={".*": 0.0}),
