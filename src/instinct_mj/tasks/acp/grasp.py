@@ -407,8 +407,15 @@ class FingerGraspCfg(GraspCfg):
     hand_entities: tuple[str, str] = ("left_hand", "right_hand")
     flexion_joints: tuple[str, ...] = (r".*_finger(12|21|31|41|51)$",)
     closed_angle: float = 1.40
-    trigger_dist: float = 0.01
-    """Close only when the grip centre is within this of the bar axis [m] (the label's "on" distance of the grip spec) ..."""
+    trigger_dist: float = 0.15
+    """Close only when the grip centre is within this of the bar axis [m] (the label's "on" distance of the grip spec) ...
+
+    0.15, not the grip spec's ~0.01: the ladder reference motion's hand IK was pinned to the 24-DoF wrist capsule, not the DH116S grip centre, which
+    sits ~18 cm further out (``HAND_MOUNT``). ``scripts/acp/hand_reach_check.py``-style measurement on the 43 ladder_v2 clips: of the frames the
+    reference labels a hand as gripping, the grip centre's distance to the nearest rung axis is <= 1 cm on 0 % of them, <= 8 cm on ~22 %, <= 15 cm on
+    ~55 % (then flat out to 50 cm -- the remaining ~45 % are frames the label doesn't correspond to a nearby rung at all, e.g. the walk-up before the
+    first grab). 0.15 catches the plateau without papering over that second group. Interim: unblocks training against the existing reference; the
+    real fix is to re-pin the ladder IK to the grip centre so the label and the trigger agree (tracked, not done)."""
     trigger_force: float = 5.0
     """... and the hand (palm / fingers) presses the terrain with more than this [N] ..."""
     trigger_substeps: int = 2
