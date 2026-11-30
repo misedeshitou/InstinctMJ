@@ -71,7 +71,7 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # ``acp_motions_rp1_parkour_box50_v1``, ``acp_motions_rp1_parkour_box50_stairs_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_v1`` and ``acp_motions_rp1_50hz`` are kept but not trained on.
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v8 (current, finalized 2026-11-30, README.md of the folder): the sources of
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v8 (finalized 2026-11-30, trained on until v10; README.md of the folder): the sources of
 # ..._v4 above with every source that had start-glitch / velocity-spike frames replaced by its repaired version (stepstones_v1 -> v4, parkour_v1
 # -> v3, box50_v1 -> v2, beam_v2 -> v3, amass_stairs_v2 -> v3; ladder_v2 unchanged throughout), and the LAFAN takes ``obstacles*`` / ``dance1*`` /
 # ``dance2*`` / ``fight1*`` / ``fightAndSports1*`` dropped (user decision 2026-11-30: no added obstacles for LAFAN, and no dance / fight motions;
@@ -82,7 +82,16 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # The previous set ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v4`` (1318 clips, with the v1/v2/v3-vintage
 # unrepaired stepstones / parkour / box50 / beam / amass_stairs and the full 887-clip LAFAN including dance / fight / obstacles) is kept but not
 # trained on; v5 / v6 / v7 were its intermediate, unfinalized repair steps (FIX_NOTES.md of each), not trained on either.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v8"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v10 (current, finalized 2026-12-01, README.md of the folder): v8 with (v9, user
+# decision 2026-11-30) LAFAN cut down to walk1-4 (also ``aiming*`` / ``run*`` / ``fallAndGetUp*`` / ``sprint*`` / ``jumps*`` / ``pushAndStumble*`` /
+# ``multipleActions*`` dropped: 180 of the 887 LAFAN clips left, EXCLUDED.txt; LAFAN keeps its 22.7 % share) and (v10, user decision 2026-11-30 /
+# 12-01) the beam source beam_v3 (KIT flat straight walks narrowed onto a 0.10 m beam) replaced by beam_mocap_v1: 94 clips of real balance-beam
+# mocap (AMASS KIT ``balance_on_beam`` / ``go_over_beam``), the raw hhtools Newton-IK RP1 retarget without IK repair, on a beam rebuilt from the
+# RP1 footholds (scripts/acp/beam_mocap.py): 0.30 m wide (hhtools keeps the RP1 feet ~10-12 cm apart where the human walks heel-to-toe), top
+# 3-8 cm above the floor, floor before / after, a 1.5 m pit along it. Per-clip beam weight 1.487105, so the beam keeps its 10.6 % share; every
+# other source as v8. 671 clips. v9 was the unfinalized intermediate step, not trained on.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v10"
 
 
 def motion_folder() -> str:
