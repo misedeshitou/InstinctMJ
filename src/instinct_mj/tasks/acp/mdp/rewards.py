@@ -188,13 +188,23 @@ def track_planned_contact(env: ManagerBasedRlEnv, command_name: str, sigma: floa
     return torch.exp(-err / (sigma**2 * mask.sum(-1).clamp(min=1.0)))
 
 
-def track_contact_target(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2) -> torch.Tensor:
-    """1 - sum_b m_b (1 - exp(-|p_b - p*_b|^2 / sigma^2)) / max(1, sum_b m_b): every contact body with a target (``AcpReferenceContacts.link_targets``: the
-    reference link position of its current contact, or of its next onset within ``link_target_approach_s``) is pulled to it with its own kernel
-    (one far body does not zero the others' gradient); 1 without targets. See ``scripts/acp/ladder/CONTACT_TARGET_REWARD.md``."""
+def track_contact_target(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, target: str = "link") -> torch.Tensor:
+    """1 - sum_b m_b (1 - exp(-e_b^2 / sigma^2)) / max(1, sum_b m_b): every contact body with a target (``AcpReferenceContacts.link_targets``: its current
+    contact, or its next onset within ``link_target_approach_s``) is pulled to it with its own kernel (one far body does not zero the others' gradient);
+    1 without targets. ``target`` (``ACP_CONTACT_TARGET``): "link" e_b = |link origin - reference link position|, "point" e_b = |link origin - labelled
+    terrain contact point|, "surface" e_b = distance of the labelled contact point to the collision surface of the link (``rl/acp/link_surface.py``).
+    See ``scripts/acp/ladder/CONTACT_TARGET_REWARD.md``."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
-    target_w, mask = term.link_targets()
-    err = (term.robot.data.body_link_pos_w[:, term.contact_body_ids] - target_w).square().sum(-1)
+    target_w, mask = term.link_targets(target)
+    link_p = term.robot.data.body_link_pos_w[:, term.contact_body_ids]
+    if target == "surface":
+        from instinct_mj.rl.acp.link_surface import link_surface
+        from instinct_mj.rl.acp.robot_profile import env_profile
+
+        surf = link_surface(env_profile(env), env.device, bool(getattr(env.cfg, "simplified_collision", True)))
+        err = surf.distance_local(quat_apply(quat_conjugate(term.robot.data.body_link_quat_w[:, term.contact_body_ids]), target_w - link_p)).square()
+    else:
+        err = (link_p - target_w).square().sum(-1)
     m = mask.float()
     return 1.0 - ((1.0 - torch.exp(-err / sigma**2)) * m).sum(-1) / m.sum(-1).clamp(min=1.0)
 

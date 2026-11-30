@@ -46,6 +46,29 @@
 离落点 0.5 m 远时就把它往落点拉，和参考轨迹冲突（脚会抢跑）。只在接触前 0.25 s 内给目标，这时参考的 link 已经接近落点，
 拉力和轨迹一致。窗口是一个全局参数（`AcpReferenceContactsCfg.link_target_approach_s`），设成 1.5 就是讨论时的原始版本。
 
+## 三种目标模式（消融，2026-12-01）
+
+`ACP_CONTACT_TARGET`（只对当前进程生效，构建配置时读取，记录在 run 的 `params/env.yaml` 里 `track_contact_target.params.target`）：
+
+| 模式 | 目标 | 误差 e_b |
+|---|---|---|
+| `link`（默认） | 参考的 link 位置 | link 原点到目标的距离 |
+| `point` | 地形上标注的接触点（`contact_pos_w`），时间安排和掩码同上 | link 原点到接触点的距离 |
+| `surface`（方案 A） | 同 `point` | 接触点到这个部位**碰撞体表面**的距离（`rl/acp/link_surface.py`，用 `body_spheres.segments` 的精确胶囊/球，RP1 的 9 个部位全是胶囊或球） |
+
+`surface` 只需要接触点，所以 planner 给的目标（Stage 2/3）也能直接用这种误差；这次消融**没有**改 `track_planned_contact`。
+
+检查（5090D-3，v11，`ACP_GRASP=1`，512 个 env，重置后零动作走 5 步）：三种模式下 env 端和想象端的目标表完全相同，reward 差 ≤ 2e-5。
+重置到参考状态时，正在接触的部位误差（中位数 / 90%）：
+
+| 模式 | 脚 | 膝 | 手 |
+|---|---|---|---|
+| link | 0 / 0 cm | 0 / 0 cm | 0 / 0 cm |
+| point | 6.0 / 11.1 cm | 11.6 / 18.2 cm | 16.4 / 18.2 cm |
+| surface | 0.5 / 1.4 cm | 1.1 / 3.7 cm | 0.0 / 1.0 cm |
+
+`point` 模式下照参考做也有 6–16 cm 的误差，σ = 0.2 m 时会一直被扣分；`surface` 证实了标注的接触点就在部位表面上。
+
 ## 改动的文件
 
 | 文件 | 改动 |
@@ -53,7 +76,8 @@
 | `tasks/acp/mdp/commands.py` | `AcpReferenceContactsCfg.link_target_approach_s`；`_build_tables` 里为每条片段、每个 sidecar 帧预计算目标表 `table_link_target`（片段局部坐标）和 `table_link_target_valid`（`_link_targets`）；`link_targets()` 返回当前时刻的世界坐标目标和掩码 |
 | `tasks/acp/mdp/rewards.py` | env 端的 `track_contact_target`（供 reset bins 和 Stage 2 的 reward 同步） |
 | `tasks/acp/acp_env_cfg.py` | `make_rewards()` 加入这一项，权重 1.5，σ 0.2（G1 / RP1 的 Stage 1、2 共用） |
-| `rl/acp/motion.py` | `ACPMotion` 读同一张目标表，`link_target(f, phase)` |
+| `rl/acp/motion.py` | `ACPMotion` 读同一张目标表，`link_target(f, phase, target)` |
+| `rl/acp/link_surface.py` | `surface` 模式：点到部位碰撞体表面的距离（env 端和想象端共用） |
 | `rl/acp/mdp.py` | 想象里的同名项（policy 实际训练用的就是这个）；`weights()` 里和其他参考接触项一起乘 (1 − η_rew) |
 | `tasks/acp/mdp/goal.py`、`acp_stage3_env_cfg.py`、`rl/acp/stage3_mdp.py` | Stage 3：只作用于跟参考的 env，权重 0（和另外三个参考接触项一样关掉） |
 

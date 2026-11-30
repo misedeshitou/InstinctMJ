@@ -13,6 +13,7 @@ Values the paper does not give are marked ``# ACP-unspecified``.
 """
 
 import math
+import os
 from dataclasses import MISSING, dataclass, field
 
 import mjlab.envs.mdp as mdp
@@ -158,6 +159,14 @@ def make_observations() -> dict[str, ObsGroupCfg]:
     }
 
 
+def contact_target_mode() -> str:
+    """``track_contact_target`` target mode from ``ACP_CONTACT_TARGET`` (this process only): "link" (default) / "point" / "surface"."""
+    mode = os.environ.get("ACP_CONTACT_TARGET", "link").strip().lower()
+    if mode not in ("link", "point", "surface"):
+        raise ValueError(f"ACP_CONTACT_TARGET={mode!r}: expected link / point / surface")
+    return mode
+
+
 def make_rewards() -> dict[str, RewTermCfg]:
     """Rewards of the v1 task (per-step reward = dt * sum_i w_i r_i; the regularizers sum over the 23 controlled joints): paper Table 3
     (``track_base_pos`` sigma 0.5, ``track_contact_pos_global`` sigma 1.0) plus the four SuperMimic r_track body terms (App. A Table A.2 /
@@ -211,7 +220,8 @@ def make_rewards() -> dict[str, RewTermCfg]:
         # Contact-target pull (2026-12-01, scripts/acp/ladder/CONTACT_TARGET_REWARD.md): every contact body to the reference link position of its current
         # contact or of its next onset within ``link_target_approach_s``, per-body kernel, sigma 0.2 m. A reference-contact term: it fades with
         # 1 - eta_rew in Stages 2 / 3 (``ACPMDP.weights``), where the planner targets of ``track_planned_contact`` take over.
-        "track_contact_target": RewTermCfg(func=acp_mdp.track_contact_target, weight=1.5, params={**command, "sigma": 0.2}),
+        # target mode (ablation 2026-12-01): ACP_CONTACT_TARGET = link (default) / point / surface, read when the config is built
+        "track_contact_target": RewTermCfg(func=acp_mdp.track_contact_target, weight=1.5, params={**command, "sigma": 0.2, "target": contact_target_mode()}),
         "track_body_pos_anchor": RewTermCfg(func=acp_mdp.track_body_pos_anchor, weight=1.0, params={**command, "sigma": 0.3}),
         "track_body_ori": RewTermCfg(func=acp_mdp.track_body_ori, weight=1.0, params={**command, "sigma": 0.4}),
         "track_body_lin_vel": RewTermCfg(func=acp_mdp.track_body_lin_vel, weight=1.0, params={**command, "sigma": 1.0}),

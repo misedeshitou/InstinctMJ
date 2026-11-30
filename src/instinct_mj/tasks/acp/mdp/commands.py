@@ -233,6 +233,7 @@ class AcpReferenceContacts(AcpCommandBase):
         pos_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
         link_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
         link_valid_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, dtype=torch.bool)
+        point_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
         for i, (flag, pos) in enumerate(loaded):
             T = flag.shape[0]
             horizon = int(self.cfg.lookahead_s * float(fps[i]) + 1e-6)
@@ -246,6 +247,8 @@ class AcpReferenceContacts(AcpCommandBase):
             valid_tab[i, :T] = valid
             pos_tab[i, :T] = torch.gather(pos, 0, next_onset.clamp(max=T - 1).unsqueeze(-1).expand(-1, -1, 3))
             link_tab[i, :T], link_valid_tab[i, :T] = self._link_targets(i, flag, next_onset, valid, float(fps[i]))
+            # the labelled terrain contact points of the same schedule ("point" / "surface" targets): the current one during a contact, else the next onset's
+            point_tab[i, :T] = torch.where(flag.unsqueeze(-1), pos, pos_tab[i, :T])
         self.table_fps = fps.to(self.device)
         self.table_num_frames = num_frames.to(self.device)
         self.table_flag = flag_tab.to(self.device)
@@ -257,6 +260,7 @@ class AcpReferenceContacts(AcpCommandBase):
         self.table_pos_w = pos_tab.to(self.device)
         self.table_link_target = link_tab.to(self.device)  # motion-local, add the reference origin
         self.table_link_target_valid = link_valid_tab.to(self.device)
+        self.table_point_target = point_tab.to(self.device)  # motion-local
         self.max_clip_length_s = float((num_frames / fps).max())
         if self.cfg.require_full_clip and self.max_clip_length_s > self._env.max_episode_length_s:
             raise ValueError(
@@ -309,10 +313,12 @@ class AcpReferenceContacts(AcpCommandBase):
         near = valid & ((onset - frames.unsqueeze(-1)).double() / fps <= self.cfg.link_target_approach_s)
         return torch.where(flag.unsqueeze(-1), current, at_onset), flag | near
 
-    def link_targets(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """``track_contact_target`` targets of the current reference time: world positions (N, 9, 3) and mask (N, 9) (``_link_targets``)."""
+    def link_targets(self, target: str = "link") -> tuple[torch.Tensor, torch.Tensor]:
+        """``track_contact_target`` targets of the current reference time: world positions (N, 9, 3) and mask (N, 9) (``_link_targets``). ``target``
+        "link": the reference link positions; "point" / "surface": the labelled terrain contact points of the same schedule and mask."""
         idx = (self.motion_ids, self.frame_index)
-        return self.table_link_target[idx] + reference_origin(self.motion_reference).unsqueeze(1), self.table_link_target_valid[idx]
+        table = self.table_link_target if target == "link" else self.table_point_target
+        return table[idx] + reference_origin(self.motion_reference).unsqueeze(1), self.table_link_target_valid[idx]
 
     @property
     def ref_target_exists(self) -> torch.Tensor:

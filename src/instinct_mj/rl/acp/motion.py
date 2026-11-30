@@ -34,6 +34,7 @@ class ACPMotion(MotionLib):
         self.table_fps, self.table_num_frames, self.table_age = contacts.table_fps, contacts.table_num_frames, contacts.table_age
         self.table_flag, self.table_valid, self.table_pos = contacts.table_flag, contacts.table_valid, contacts.table_pos_w
         self.table_link_target, self.table_link_target_valid = contacts.table_link_target, contacts.table_link_target_valid  # ``track_contact_target``
+        self.table_point_target = contacts.table_point_target
         self.footprint_x, self.footprint_y = contacts.cfg.footprint_x, contacts.cfg.footprint_y
         self.table_grasp = getattr(contacts, "table_grasp", None)  # the finger-grasp observation table (``grasp.FingerGrasp``), None without it
 
@@ -56,10 +57,10 @@ class ACPMotion(MotionLib):
     def next_pos(self, f: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
         return self.table_pos[self.table_index(f, phase)]
 
-    def link_target(self, f: torch.Tensor, phase: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """``track_contact_target`` targets: motion-local positions (B, 9, 3) and mask (B, 9) (``AcpReferenceContacts._link_targets``)."""
+    def link_target(self, f: torch.Tensor, phase: torch.Tensor, target: str = "link") -> tuple[torch.Tensor, torch.Tensor]:
+        """``track_contact_target`` targets: motion-local positions (B, 9, 3) and mask (B, 9) (``AcpReferenceContacts.link_targets``)."""
         idx = self.table_index(f, phase)
-        return self.table_link_target[idx], self.table_link_target_valid[idx]
+        return (self.table_link_target if target == "link" else self.table_point_target)[idx], self.table_link_target_valid[idx]
 
     def pelvis_yaw(self, f: torch.Tensor) -> torch.Tensor:
         """Heading of the reference pelvis (``yaw_of_quat``: atan2 of the projected x axis)."""

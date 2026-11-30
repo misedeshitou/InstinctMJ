@@ -197,6 +197,10 @@ class ACPMDP:
         self.geo = None  # GeometricContact (set by the runner with ``geo_contact``)
         self.violation_sdf = get_violation_sdf(env)  # exact torso-terrain distance of the contact_violation termination
         profile = env_profile(env)
+        if self.p.get("track_contact_target", {}).get("target") == "surface":  # the collision surface of the contact links (``link_surface.py``)
+            from .link_surface import link_surface
+
+            self.link_surface = link_surface(profile, device, bool(getattr(env.cfg, "simplified_collision", True)))
         self.violation_ids = [profile.tracked_links.index(n) for n in profile.violation_links]  # ``kin.forward_all`` rows of the contact_violation bodies
         self.contact_acc_vel = self.p["contact_acc"].get("mode", "pos2") == "vel1"  # contact_acc from the link velocities: ``lp_hist`` carries the velocities of the states -1 and 0
         self.stopgrad: tuple[str, ...] = ()  # reward terms whose gradient is cut in ``reward`` (the runner sets it from ``bptt_stopgrad_terms``)
@@ -504,9 +508,14 @@ class ACPMDP:
             tgt_w, mask = planned
             err = planned_contact_error(bp, pel_R, tgt_w, mask)
         t["track_planned_contact"] = torch.exp(-err / (sq(P["track_planned_contact"]["sigma"]) * mask.sum(-1).float().clamp(min=1.0)))
-        if "track_contact_target" in P:  # per-body pull to the reference link position of the current / imminent contact (``rewards.track_contact_target``)
-            tgt, tv = m.link_target(f, phase)
-            e2 = ((bp - (tgt + origin.unsqueeze(1))) ** 2).sum(-1)
+        if "track_contact_target" in P:  # per-body pull to the current / imminent contact (``rewards.track_contact_target``; target mode link / point / surface)
+            mode = P["track_contact_target"].get("target", "link")
+            tgt, tv = m.link_target(f, phase, mode)
+            tgt = tgt + origin.unsqueeze(1)
+            if mode == "surface":
+                e2 = self.link_surface.distance_local(mv(bR.transpose(-1, -2), tgt - bp)) ** 2
+            else:
+                e2 = ((bp - tgt) ** 2).sum(-1)
             tv = tv.float()
             t["track_contact_target"] = 1 - ((1 - torch.exp(-e2 / sq(P["track_contact_target"]["sigma"]))) * tv).sum(-1) / tv.sum(-1).clamp(min=1.0)
         t["action_rate"] = ((a - a_prev) ** 2).sum(-1)
