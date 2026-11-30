@@ -469,7 +469,10 @@ class FingerGrasp(HandGrasp):
     def __init__(self, cfg: FingerGraspCfg, env):
         super().__init__(cfg, env)  # the hold tables, bars, statistics, ``core`` (its state is overwritten here)
         self.hands = [env.scene[n] for n in cfg.hand_entities]
-        self.finger_ids = [h.find_joints(list(cfg.flexion_joints))[0] for h in self.hands]
+        # torch.Tensor, not the plain list find_joints() returns: Entity.set_joint_position_target's _outer_index only broadcasts
+        # [env_ids, joint_ids] into an outer product (env_ids[:, None]) when both args are tensors; passed a list, env_ids (a per-reset
+        # subset) and joint_ids pair up elementwise instead and mismatch in shape (reset()/snap_hands(), the only caller that passes both).
+        self.finger_ids = [torch.as_tensor(h.find_joints(list(cfg.flexion_joints))[0], device=self.device) for h in self.hands]
         dev = self.device
         N = env.num_envs
         self.mount_pos = torch.tensor([HAND_MOUNT[s][0] for s in ("left", "right")], device=dev)
