@@ -445,6 +445,9 @@ class ACPRunner:
         self.read_contact = self.needs_contact or self.wm_contact_loss or c["contact_detect"] != "sdf"
         self.no_contact = torch.zeros(self.N, NUM_CONTACT, device=device)
         self._family_episodes = torch.zeros(2, len(self.family_names), device=device)  # (ended, terminated) episodes per clip family since the last log
+        # which termination term ended the episodes, per clip family (a step can fire several terms; "nonfinite": the blown-up simulations)
+        self._term_names = list(self.unwrapped.termination_manager.active_terms) + ["nonfinite"]
+        self._family_terms = torch.zeros(len(self._term_names), len(self.family_names), device=device)
         self.hist_age =self.unwrapped.episode_length_buf.clone() if c["real_ref_inject_eps"] > 0 else None  # steps since the last reset OR injection
         self.writer = SummaryWriter(log_dir=self.log_dir) if self.log_dir is not None else None
         self._build_fns()
@@ -834,6 +837,9 @@ class ACPRunner:
                 fam = self.clip_family[clip[done_ids]]
                 self._family_episodes[0].index_add_(0, fam, torch.ones_like(fam, dtype=torch.float))
                 self._family_episodes[1].index_add_(0, fam, terminated[done_ids].float())
+                tm = self.unwrapped.termination_manager
+                fired = torch.stack([tm.get_term(n)[done_ids] for n in self._term_names[:-1]] + [bad[done_ids]]).float()  # (terms, ended envs)
+                self._family_terms.index_add_(1, fam, fired)
                 stats["done"].append(done.float().sum())
         # Keep sequential updates to preserve existing max-count boundary behavior.
         for obs_real, wm_in_real in pending_norm:
@@ -1489,6 +1495,15 @@ class ACPRunner:
                 for i, name in enumerate(self.family_names):
                     if fam_ep[0][i] > 0:
                         row[f"sim/terminated_fraction/{name}"] = fam_ep[1][i] / fam_ep[0][i]
+                fam_terms = self._family_terms.tolist()  # share of the ended episodes of a family that each termination term fired on
+                n_ended = sum(fam_ep[0])
+                for j, term_name in enumerate(self._term_names):
+                    if n_ended > 0:
+                        row[f"sim/term/{term_name}"] = sum(fam_terms[j]) / n_ended
+                    for i, name in enumerate(self.family_names):
+                        if fam_ep[0][i] > 0:
+                            row[f"sim/term/{term_name}/{name}"] = fam_terms[j][i] / fam_ep[0][i]
+                self._family_terms.zero_()
                 self._family_episodes.zero_()
                 grasp = getattr(self.unwrapped, "grasp", None)
                 if grasp is not None:  # hand grasp of the ladder clips (tasks/acp/grasp.py), means since the last log
