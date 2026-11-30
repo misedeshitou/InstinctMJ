@@ -16,8 +16,10 @@ Per clip:
     the on-beam footprints (per stance the median over its frames of the lowest / highest footprint y, the foot capsules +- their radius) plus
     ``--margin`` on each side; the clip is shifted so that the middle of that range is y = 0. hhtools puts the RP1 feet ~10 cm apart side by
     side where the human walks heel-to-toe on the beam, so these widths (0.18-0.30 m) are much wider than the human's beam. ``--width``
-    gives every beam the same width instead (still centred on that range; a clip whose range plus the margin does not fit is left out);
-    acp_motions_rp1_beam_mocap_v1 uses ``--width 0.30`` (user decision 2026-12-01). The beam starts halfway
+    gives every beam the same width instead (still centred on that range; a clip whose range plus the margin does not fit, beyond
+    ``WIDTH_TOL``, is left out);
+    acp_motions_rp1_beam_mocap_v1 uses ``--width 0.25`` (41 of the 94 clips fit; user decision 2026-12-01), the other 53 are kept in
+    acp_motions_rp1_beam_mocap_wide_v1 (``--width 0.30 --clips ...``, not trained on). The beam starts halfway
     between the toe of the last floor stance before it and the heel of the first on-beam stance (at least ``END_GAP`` before that heel;
     ``END_PAD`` when there is no floor stance), and ends likewise. Top: the median on-beam sole height above the floor. The clip is shifted
     so that the floor top is z = 0 and the beam is centred at x = 0. Clips that step back onto the floor between two on-beam stances, or have
@@ -49,6 +51,7 @@ VMAX, NMIN = 0.15, 3  # m/s, frames @ 50 Hz: a stance foot
 FLOOR_BAND, MIN_STEP = 0.02, 0.02  # m
 END_GAP, END_PAD = 0.02, 0.30  # m
 CAPSULE_R = 0.01  # m, radius of the RP1 foot capsules (footprint = capsule end centres +- this)
+WIDTH_TOL = 0.0005  # m, --width: a clip needing up to this much more (margin >= 1.975 cm instead of 2 cm) still fits
 
 
 def runs(mask: np.ndarray, nmin: int) -> list[tuple[int, int]]:
@@ -236,7 +239,7 @@ def main() -> None:
             print(f"{name}: left out ({P})", flush=True)
             continue
         if args.width is not None:
-            if 2 * P["half_w"] > args.width + 1e-9:
+            if 2 * P["half_w"] > args.width + WIDTH_TOL:
                 dropped[name] = f"footprints + margin need {2 * P['half_w']:.3f} m > --width {args.width}"
                 print(f"{name}: left out ({dropped[name]})", flush=True)
                 continue
