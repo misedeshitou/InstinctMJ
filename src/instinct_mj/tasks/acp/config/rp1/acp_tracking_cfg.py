@@ -83,7 +83,7 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # unrepaired stepstones / parkour / box50 / beam / amass_stairs and the full 887-clip LAFAN including dance / fight / obstacles) is kept but not
 # trained on; v5 / v6 / v7 were its intermediate, unfinalized repair steps (FIX_NOTES.md of each), not trained on either.
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v10 (current, finalized 2026-12-01, README.md of the folder): v8 with (v9, user
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v10 (finalized 2026-12-01, trained on until v11; README.md of the folder): v8 with (v9, user
 # decision 2026-11-30) LAFAN cut down to walk1-4 (also ``aiming*`` / ``run*`` / ``fallAndGetUp*`` / ``sprint*`` / ``jumps*`` / ``pushAndStumble*`` /
 # ``multipleActions*`` dropped: 180 of the 887 LAFAN clips left, EXCLUDED.txt; LAFAN keeps its 22.7 % share) and (v10, user decision 2026-11-30 /
 # 12-01) the beam source beam_v3 (KIT flat straight walks narrowed onto a 0.10 m beam) replaced by beam_mocap_v1: 41 clips (5.0 min) of real
@@ -92,7 +92,15 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # human walks heel-to-toe; the 53 other clips need up to 0.30 m and are kept in beam_mocap_wide_v1, not trained on), top 4-8 cm above the
 # floor, floor before / after, a 1.5 m pit along it. Per-clip beam weight 3.409460, so the beam keeps its 10.6 % share; every other source as
 # v8. 618 clips. v9 was the unfinalized intermediate step, not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v10"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v11 (current, finalized 2026-12-01, README.md of the folder): v10 with the
+# stepping-stone source stepstones_v4 (v1 = leg_ik_fix, then start fix and IK glitch repair) replaced by stepstones_v7 (user decision
+# 2026-12-01): the raw hhtools interaction-mesh retarget with NO IK repair at all, only the frame jumps interpolated (100 Hz despike, then
+# ``repair_glitch_frames --no-ik`` at 50 Hz), on the unchanged terrains of v4 (scripts/acp/stepstones_raw_to_acp.py); 37 clips (11 of the 48
+# retargeted clips left out by the user after the video check: joint steps of 6-16 deg per frame, and the 5 that v1 left out too). Per-clip
+# weight 40 * 4.992424 / 37 = 5.397215, so the stepping stones keep their 15.2 % share; every other source, weight, LAFAN exclusion and
+# held-out take as v10. 615 clips.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v11"
 
 
 def motion_folder() -> str:
