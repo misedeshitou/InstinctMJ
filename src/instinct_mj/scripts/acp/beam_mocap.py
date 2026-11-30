@@ -1,7 +1,7 @@
 """Real balance-beam mocap (AMASS KIT ``balance_on_beam`` / ``go_over_beam``) retargeted to RP1 by human-humanoid-tools (raw Newton IK CSV,
 no IK repair) -> an ACP TerrainMotion beam dataset.
 
-    python -m instinct_mj.scripts.acp.beam_mocap --csv-root <hhtools out> --out <dataset dir> [--margin 0.02] [--clips KIT/513/balance_on_beam01_poses ...]
+    python -m instinct_mj.scripts.acp.beam_mocap --csv-root <hhtools out> --out <dataset dir> [--width 0.30 | --margin 0.02] [--clips KIT/513/balance_on_beam01_poses ...]
     python -m instinct_mj.scripts.acp.beam_mocap --csv-root <hhtools out> --report       # per-clip beam and checks, nothing written
 
 Input: ``<csv-root>/KIT/<subject>/<take>_poses.csv`` (``batch_mimic_retarget.py --robot rp1 --dataset amass``, 100 Hz, the 28-DoF RP1 joints).
@@ -15,7 +15,9 @@ Per clip:
     Width (user decision 2026-11-30: the motion is not changed, the beam is as wide as the feet of the raw retarget need): the lateral range of
     the on-beam footprints (per stance the median over its frames of the lowest / highest footprint y, the foot capsules +- their radius) plus
     ``--margin`` on each side; the clip is shifted so that the middle of that range is y = 0. hhtools puts the RP1 feet ~10 cm apart side by
-    side where the human walks heel-to-toe on the beam, so the beams (0.18-0.30 m) are much wider than the human's. The beam starts halfway
+    side where the human walks heel-to-toe on the beam, so these widths (0.18-0.30 m) are much wider than the human's beam. ``--width``
+    gives every beam the same width instead (still centred on that range; a clip whose range plus the margin does not fit is left out);
+    acp_motions_rp1_beam_mocap_v1 uses ``--width 0.30`` (user decision 2026-12-01). The beam starts halfway
     between the toe of the last floor stance before it and the heel of the first on-beam stance (at least ``END_GAP`` before that heel;
     ``END_PAD`` when there is no floor stance), and ends likewise. Top: the median on-beam sole height above the floor. The clip is shifted
     so that the floor top is z = 0 and the beam is centred at x = 0. Clips that step back onto the floor between two on-beam stances, or have
@@ -209,6 +211,7 @@ def main() -> None:
     ap.add_argument("--csv-root", type=Path, required=True)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--margin", type=float, default=0.02, help="beam beyond the footprints on each side (m)")
+    ap.add_argument("--width", type=float, default=None, help="the same beam width for every clip (m); default: footprint range + margin")
     ap.add_argument("--clips", nargs="*", help="KIT/<subject>/<take>_poses (default: every csv under --csv-root)")
     ap.add_argument("--group", default="beam")
     ap.add_argument("--report", action="store_true", help="only print the per-clip beam and checks")
@@ -232,6 +235,12 @@ def main() -> None:
             dropped[name] = P
             print(f"{name}: left out ({P})", flush=True)
             continue
+        if args.width is not None:
+            if 2 * P["half_w"] > args.width + 1e-9:
+                dropped[name] = f"footprints + margin need {2 * P['half_w']:.3f} m > --width {args.width}"
+                print(f"{name}: left out ({dropped[name]})", flush=True)
+                continue
+            P["half_w"] = args.width / 2
         clip = transform(clip, P)
         body, pts, low = foot_kinematics(clip, model)
         st = stances(body, pts)
@@ -267,7 +276,7 @@ def main() -> None:
         with open(args.out / "metadata.yaml", "w") as f:
             yaml.safe_dump(meta, f, sort_keys=False)
         with open(args.out / "build.yaml", "w") as f:
-            yaml.safe_dump({"csv_root": str(root), "margin": args.margin, "clips": build, "left_out": dropped}, f, sort_keys=False)
+            yaml.safe_dump({"csv_root": str(root), "margin": args.margin, "width": args.width, "clips": build, "left_out": dropped}, f, sort_keys=False)
         print(f"{len(meta['motion_files'])} clips ({len(dropped)} left out) -> {args.out}")
 
 
