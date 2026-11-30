@@ -70,7 +70,19 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_getup_v1``,
 # ``acp_motions_rp1_parkour_box50_v1``, ``acp_motions_rp1_parkour_box50_stairs_v1``,
 # ``acp_motions_rp1_parkour_box50_stairs_stepstones_v1`` and ``acp_motions_rp1_50hz`` are kept but not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v4"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v8 (current, finalized 2026-11-30, README.md of the folder): the sources of
+# ..._v4 above with every source that had start-glitch / velocity-spike frames replaced by its repaired version (stepstones_v1 -> v4, parkour_v1
+# -> v3, box50_v1 -> v2, beam_v2 -> v3, amass_stairs_v2 -> v3; ladder_v2 unchanged throughout), and the LAFAN takes ``obstacles*`` / ``dance1*`` /
+# ``dance2*`` / ``fight1*`` / ``fightAndSports1*`` dropped (user decision 2026-11-30: no added obstacles for LAFAN, and no dance / fight motions;
+# 361 of the 887 LAFAN clips removed, 526 left, EXCLUDED.txt of the folder). ``merge_datasets --exclude`` keeps the LAFAN source's total weight
+# (remaining clip weights x 1.686312), so every source keeps its v4 share. 957 clips, 521410 frames at 50 Hz (173.8 min), longest clip 26.7 s.
+# The ladder reference motion's hand IK is still pinned to the 24-DoF wrist capsule, not the DH116S grip centre (``tasks/acp/grasp.py``
+# ``FingerGraspCfg.trigger_dist``): not something this dataset version fixes.
+# The previous set ``acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v4`` (1318 clips, with the v1/v2/v3-vintage
+# unrepaired stepstones / parkour / box50 / beam / amass_stairs and the full 887-clip LAFAN including dance / fight / obstacles) is kept but not
+# trained on; v5 / v6 / v7 were its intermediate, unfinalized repair steps (FIX_NOTES.md of each), not trained on either.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v8"
 
 
 def motion_folder() -> str:
