@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import fields, is_dataclass
 from enum import Enum
+from functools import partial
 from typing import Any
 
 
@@ -31,6 +32,9 @@ def class_to_dict(obj: Any) -> Any:
         return [class_to_dict(value) for value in obj]
     if isinstance(obj, list):
         return [class_to_dict(value) for value in obj]
+    if isinstance(obj, partial):  # has no __qualname__ of its own (grasp.py's EntityCfg.spec_fn=partial(get_dh116s_hand_spec, side))
+        args = ", ".join([repr(a) for a in obj.args] + [f"{k}={v!r}" for k, v in obj.keywords.items()])
+        return f"{obj.func.__module__}:{obj.func.__qualname__}({args})"
     if callable(obj):
         return f"{obj.__module__}:{obj.__qualname__}"
     if isinstance(obj, (str, int, float, bool)) or obj is None:
