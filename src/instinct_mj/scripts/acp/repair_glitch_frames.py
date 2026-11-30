@@ -35,6 +35,9 @@ Repair, per clip (``repair <source> --out <new>``):
    (time warp s(u) = W (u / 2W)^2: the reference starts at zero velocity and meets the clip at its own speed; pure retiming, a planted foot
    stays planted).
 
+``--no-ik``: steps 2 (interpolation, edge cuts) only, without the foot pins and the penetration lift, and no stance pins: the joints are never
+solved for (raw retargets that must keep their own joint angles, stepstones_v7).
+
 A clip that still fails the whole-clip check of ``fix_start_glitch`` after the repair with stance pins is repaired again without them and the
 better result is kept (``fallback`` in repair.yaml). Clips not matching ``--select`` (or, with ``--select-flagged``, without a step above the
 flag levels of that check) are linked to the source unchanged. The contact sidecars of the repaired clips are relabelled from the repaired motions (``label_contacts --robot rp1``, the parameters of the source sidecars, which
@@ -452,10 +455,14 @@ def summary(sp: dict) -> dict:
             "steps_over": int(bad_steps(sp).sum())}
 
 
-def repair_clip(mo: dict, side: dict, boxes: list, still, ease: bool = True) -> tuple[dict, dict]:
+def repair_clip(mo: dict, side: dict, boxes: list, still, ease: bool = True, ik: bool = True) -> tuple[dict, dict]:
+    """ik=False: frame jumps only, the joints are never solved for: no stance pins, no foot pins in the interpolated windows (as if no foot
+    were in contact), no penetration lift; the interpolation and the edge cuts stay."""
     kin = Kin(mo["joint_names"], boxes)
     T = len(mo["joint_pos"])
     flags = side["contact_flag"][:, list(FOOT_IDX)].astype(bool)
+    if not ik:
+        still, flags = None, np.zeros_like(flags)
     log: list = []
     ref_clear = clearances(mo, kin)
     before = {**summary(clip_spikes(mo, kin)), "foot_pen_cm": deepest(mo, kin)}
@@ -468,13 +475,15 @@ def repair_clip(mo: dict, side: dict, boxes: list, still, ease: bool = True) -> 
     if still is not None:
         pin_stances(mo, still, kin, boxes, log, modified)
     cut0, cut1 = despike(mo, flags, kin, log, modified)
-    lift_penetrations(mo, kin, modified, log, ref_clear)
+    if ik:
+        lift_penetrations(mo, kin, modified, log, ref_clear)
     for _ in range(3):  # a lift can make a new spike: interpolate once more and lift again
         if not bad_steps(clip_spikes(mo, kin))[cut0:T - 1 - cut1].any():
             break
         cut0b, cut1b = despike(mo, flags, kin, log, modified)
         cut0, cut1 = max(cut0, cut0b), max(cut1, cut1b)
-        lift_penetrations(mo, kin, modified, log, ref_clear)
+        if ik:
+            lift_penetrations(mo, kin, modified, log, ref_clear)
     if cut0 or cut1:
         for key in ("joint_pos", "base_pos_w", "base_quat_w"):
             mo[key] = mo[key][cut0:T - cut1]
@@ -564,7 +573,9 @@ def cmd_repair(args) -> int:
         elif args.stance in ("auto", "robot"):
             still = "robot"
         orig = {k: v.copy() for k, v in mo.items()}
-        mo, r = repair_clip(mo, side, boxes, still, ease=not args.no_ease)
+        if args.no_ik:
+            still = None
+        mo, r = repair_clip(mo, side, boxes, still, ease=not args.no_ease, ik=not args.no_ik)
         if still is not None and fails(r["spikes_after"]):  # the stance pins made it worse: again without them, the better one is kept
             mo2, r2 = repair_clip({k: v.copy() for k, v in orig.items()}, side, boxes, None, ease=not args.no_ease)
             r["fallback_tried"] = "no stance pins"
@@ -582,7 +593,7 @@ def cmd_repair(args) -> int:
               "levels": {"foot_spike": FOOT_SPIKE, "pelvis_spike": PELVIS_SPIKE, "joint_spike": JOINT_SPIKE, "human_still": HUMAN_STILL, "human_spread": HUMAN_SPREAD, "still_dev": STILL_DEV, "ik_tol": IK_TOL, "pin_max": PIN_MAX,
                          "ramp": RAMP, "min_seg": MIN_SEG, "max_iter": MAX_ITER, "edge_cut": EDGE_CUT, "ease_qd": EASE_QD, "ease_v": EASE_V,
                          "ease_foot": EASE_FOOT, "ease_w": EASE_W, "pen_tol": PEN_TOL, "ik_max_dq": IK_MAX_DQ,
-                         "robot_still_v": ROBOT_STILL_V, "robot_path": ROBOT_PATH, "ease": not args.no_ease, "stance": args.stance},
+                         "robot_still_v": ROBOT_STILL_V, "robot_path": ROBOT_PATH, "ease": not args.no_ease, "stance": args.stance, "ik": not args.no_ik},
               "clips": rec}
     with open(out / "repair.yaml", "w") as f:
         yaml.safe_dump(record, f, sort_keys=False, width=200)
@@ -619,6 +630,7 @@ def main() -> None:
     p.add_argument("--stance", default="auto", choices=("auto", "human", "robot", "none"),
                    help="stance pins from the human source (auto: if the clip is in --human), the robot itself (contact flags + ankle speed), or none")
     p.add_argument("--no-ease", action="store_true", help="no start from rest (clips that start in motion by design: LAFAN segments, beam walk-in)")
+    p.add_argument("--no-ik", action="store_true", help="frame jumps only: interpolation and edge cuts, no stance / foot pins, no penetration lift (no IK at all)")
     p.add_argument("--foot-spike", type=float, default=FOOT_SPIKE)
     p.add_argument("--pelvis-spike", type=float, default=PELVIS_SPIKE)
     p.add_argument("--joint-spike", type=float, default=JOINT_SPIKE)
