@@ -548,7 +548,7 @@ class ACPMDP:
         bp, bR = self.kin.forward(*S)[:2]
         e_z = self.pelvis_height_error(bp, f, origin)
         e_pg = self.projected_gravity_error(bR, f)
-        e_xy, e_foot = self.tracking_errors(bp, f, origin)
+        e_xy, e_foot = self.tracking_errors(bp, f, origin, bR)
         d_v = self.violation_distance(S)
         return {
             "contact_violation": torch.where(self.violation_active(f, origin), VIOLATION_D - d_v, torch.full_like(d_v, -1.0)),
@@ -569,11 +569,20 @@ class ACPMDP:
         d = self.violation_sdf.distance(m.track_p[f][:, self.violation_ids] + origin.unsqueeze(1), m.track_R[f][:, self.violation_ids]).min(-1).values
         return d > VIOLATION_REF_CLEARANCE
 
-    def tracking_errors(self, bp, f, origin) -> tuple[torch.Tensor, torch.Tensor]:
-        """``base_xy_too_far`` / ``foot_pos_too_far`` errors: horizontal pelvis distance to the reference pelvis, largest 3-D foot distance to the reference foot."""
+    def tracking_errors(self, bp, f, origin, bR=None) -> tuple[torch.Tensor, torch.Tensor]:
+        """``base_xy_too_far`` / ``foot_pos_too_far`` errors: horizontal pelvis distance to the reference pelvis, largest 3-D foot distance to the reference foot
+        (world frame, or with the term's ``frame="pelvis"`` each foot relative to its pelvis in the pelvis yaw frame, as ``feet_far_from_ref``; ``bR``: the
+        link rotations of ``kin.forward``, needed for the pelvis frame)."""
         ref = self.motion.link_p[f] + origin.unsqueeze(1)
         e_xy = (bp[:, PELVIS, :2] - ref[:, PELVIS, :2]).norm(dim=-1)
-        e_foot = (bp[:, FEET] - ref[:, FEET]).norm(dim=-1).max(-1).values
+        if self.tp["foot_pos_too_far"].get("frame", "world") == "pelvis":
+            assert bR is not None, "tracking_errors: the pelvis-frame foot error needs the link rotations"
+            Ry, Ry_ref = yaw_mat(bR[:, PELVIS]), yaw_mat(self.motion.link_R[f][:, PELVIS])
+            l = torch.einsum("bji,bfj->bfi", Ry, bp[:, FEET] - bp[:, PELVIS : PELVIS + 1])
+            l_ref = torch.einsum("bji,bfj->bfi", Ry_ref, ref[:, FEET] - ref[:, PELVIS : PELVIS + 1])
+            e_foot = (l - l_ref).norm(dim=-1).max(-1).values
+        else:
+            e_foot = (bp[:, FEET] - ref[:, FEET]).norm(dim=-1).max(-1).values
         return e_xy, e_foot
 
     def link_deviation(self, S, f, origin, fk=None) -> torch.Tensor:
@@ -599,7 +608,7 @@ class ACPMDP:
         bp, bR = fk[:2]
         e_z = self.pelvis_height_error(bp, f, origin)
         e_pg = self.projected_gravity_error(bR, f)
-        e_xy, e_foot = self.tracking_errors(bp, f, origin)
+        e_xy, e_foot = self.tracking_errors(bp, f, origin, bR)
         tp = self.tp
         worst = torch.maximum(torch.maximum(e_z / tp["base_pos_too_far"]["distance_threshold"], e_pg / tp["base_pg_too_far"]["projected_gravity_threshold"]),
                               torch.maximum(e_xy / tp["base_xy_too_far"]["distance_threshold"], e_foot / tp["foot_pos_too_far"]["distance_threshold"]))

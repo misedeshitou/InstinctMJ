@@ -193,6 +193,10 @@ def apply_rp1_terms(cfg: acp_cfg.AcpTrackEnvCfg) -> None:
     for name in ("torso_added_mass", "base_com"):
         cfg.events[name].params["asset_cfg"].body_names = RP1.torso_link
     cfg.terminations["contact_violation"].params["asset_cfg"].body_names = list(RP1.violation_links)
+    # foot_pos_too_far in the pelvis yaw frame (0.5 m): in the world frame the pelvis lag (0.1-0.3 s) and the heading drift (~54 % of the error) end
+    # most LAFAN episodes although the legs track (only 9 % of the triggers exceed 0.5 m relative to the pelvis; scripts/acp/foot_error.py);
+    # base_xy_too_far (0.5 m) still ends the episodes that lose the reference globally
+    cfg.terminations["foot_pos_too_far"].params["frame"] = "pelvis"
     feet_and_hands = [RP1.contact_links[i] for i in (3, 4, 7, 8)]
     cfg.terminations["illegal_reset_contact"].params["asset_cfg"].body_names = ["^" + "".join(f"(?!{n}$)" for n in feet_and_hands) + ".+$"]
 

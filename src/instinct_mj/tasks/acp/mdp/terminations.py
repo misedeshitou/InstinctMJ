@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from mjlab.managers import SceneEntityCfg
-from mjlab.utils.lab_api.math import quat_apply_inverse
+from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
 
 from mjlab.utils.lab_api.math import matrix_from_quat
 
@@ -38,12 +38,22 @@ def pos_xy_far_from_ref(env: ManagerBasedRlEnv, command_name: str, distance_thre
     return (term.base_pos_w[:, :2] - term.ref_base_pos_w[:, :2]).norm(dim=-1) > distance_threshold
 
 
-def feet_far_from_ref(env: ManagerBasedRlEnv, command_name: str, distance_threshold: float = 0.5) -> torch.Tensor:
-    """A foot (ankle roll link) is further than ``distance_threshold`` (3-D) from the reference foot (the robot lost the reference)."""
+def feet_far_from_ref(env: ManagerBasedRlEnv, command_name: str, distance_threshold: float = 0.5, frame: str = "world") -> torch.Tensor:
+    """A foot (ankle roll link) is further than ``distance_threshold`` (3-D) from the reference foot (the robot lost the reference).
+    ``frame``: ``"world"`` compares the world positions (the global drift of the pelvis counts); ``"pelvis"`` compares each foot relative to its own
+    pelvis in the pelvis yaw frame, ``|Rz(-psi)(x - p) - Rz(-psi*)(x* - p*)|`` (the leg posture only; ``base_xy_too_far`` still catches the drift)."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     feet = list(FEET)
     pos = term.robot.data.body_link_pos_w[:, [term.contact_body_ids[i] for i in feet]]
-    return (pos - term.ref_link_pos_w[:, feet]).norm(dim=-1).max(-1).values > distance_threshold
+    ref = term.ref_link_pos_w[:, feet]
+    if frame == "pelvis":
+        n = len(feet)
+        q, q_ref = yaw_quat(term.base_quat_w).unsqueeze(1).expand(-1, n, -1), yaw_quat(term.ref_base_quat_w).unsqueeze(1).expand(-1, n, -1)
+        pos = quat_apply_inverse(q, pos - term.base_pos_w.unsqueeze(1))
+        ref = quat_apply_inverse(q_ref, ref - term.ref_base_pos_w.unsqueeze(1))
+    elif frame != "world":
+        raise ValueError(f"feet_far_from_ref: frame must be 'world' or 'pelvis', not {frame!r}")
+    return (pos - ref).norm(dim=-1).max(-1).values > distance_threshold
 
 
 def body_contact_violation(env: ManagerBasedRlEnv, command_name: str, sensor_name: str, asset_cfg: SceneEntityCfg, threshold: float = 1.0) -> torch.Tensor:
