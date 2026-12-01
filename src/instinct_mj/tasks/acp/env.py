@@ -34,7 +34,7 @@ class AcpRlEnv(InstinctRlEnv):
             from instinct_mj.tasks.acp.grasp import FingerGrasp, FingerGraspCfg, HandGrasp
 
             grasp = (FingerGrasp if isinstance(self.cfg.grasp, FingerGraspCfg) else HandGrasp)(self.cfg.grasp, self)
-            if grasp.num_clips > 0 and grasp.num_bars > 0:
+            if (grasp.num_clips > 0 or grasp.goal_tile_bars is not None) and grasp.num_bars > 0:
                 self.grasp = grasp
                 am = self.action_manager
                 process_action, apply_action = am.process_action, am.apply_action

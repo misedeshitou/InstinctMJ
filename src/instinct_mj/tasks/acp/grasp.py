@@ -9,8 +9,11 @@ equality constraint or solver row is added, the G1 / non-ladder clips are untouc
   eligible   the reference contact label of hand h (``<clip>.contacts.npz`` ``contact_flag[:, 7 / 8]``) is on at the sidecar frame of the current
              reference time AND its labelled contact point (``contact_pos_w``) lies within ``label_bar_tol`` of the surface of a bar of the clip's terrain
              (``.geoms.yaml``): a rung (cylinder / capsule of radius <= ``bar_max_radius``) or a stile (a box with its two short half sizes <=
-             ``bar_max_radius`` and the long one >= ``bar_min_half_length``). Only clips whose motion file stem or group contains ``clip_pattern``; never
-             the goal-reaching envs of Stage 3. The bar of the hold is the one the label points at (looked up per frame, no search at run time).
+             ``bar_max_radius`` and the long one >= ``bar_min_half_length``). Only clips whose motion file stem or group contains ``clip_pattern``.
+             The bar of the hold is the one the label points at (looked up per frame, no search at run time).
+             Goal-reaching envs of Stage 3 (no reference of their own, ``goal_bar_types``): on the tiles of those terrain types every hand is eligible
+             for the bar of its tile nearest to its grip point (the rungs and rails of the ladder tiles, the same bar test), looked up once per env
+             step; a holding hand keeps its bar, i.e. it lets go only by a slip (no label to release it).
   engage     eligible, not holding, not within ``regrasp_delay_s`` of a slip, the grip point (wrist frame ``grip_offset``) within r_hand + ``engage_dist`` of
              the bar surface (r_hand = radius of the wrist collision capsule, i.e. the capsule within ~``engage_dist`` of the bar) and slower than
              ``engage_speed``. The anchor is the bar surface point closest to the grip point, moved out along the surface normal by r_hand - ``press``
@@ -68,6 +71,9 @@ class GraspCfg:
     """No new hold of a hand for this long after a slip [s]."""
     contacts_command: str = "acp_reference_contacts"
     goal_command: str = "acp_goal"
+    goal_bar_types: tuple[str, ...] = ("ladder",)
+    """Stage 3 goal envs: the terrain types whose tiles have grippable bars (``goal_terrains``); the hands of a goal env on such a tile can hold
+    the bar of the tile nearest to their grip point (engage / hold / slip as above, no label release). () = no grasp in the goal envs."""
 
 
 # ------------------------------------------------------------------------------------------------
@@ -240,14 +246,16 @@ class HandGrasp:
         self.cmd = env.command_manager.get_term(cfg.contacts_command)
         self.goal = env.command_manager.get_term(cfg.goal_command) if cfg.goal_command in env.command_manager.active_terms else None
         self._build_tables()
+        self._build_goal_bars()
         N = env.num_envs
         self.core = GraspCore(cfg, N, 2, self.r_hand, env.physics_dt, self.device)
         self.bar_id = torch.full((N, 2), -1, dtype=torch.long, device=self.device)
         self.origin = torch.zeros(N, 3, device=self.device)
         self.grip_pos = torch.zeros(N, 2, 3, device=self.device)
-        # per-episode sums (substeps) for the episode log: eligible, held, force, slips, holds started
-        self.ep = {k: torch.zeros(N, 2, device=self.device) for k in ("eligible", "held", "force", "breaks", "engages")}
-        self.step_acc = {k: torch.zeros((), device=self.device) for k in ("eligible", "held", "force", "cap", "breaks", "n")}
+        # per-episode sums (substeps) for the episode log: eligible, held, force, slips, holds started (reference envs); goal envs: substeps on a
+        # tile with bars, held, slips
+        self.ep = {k: torch.zeros(N, 2, device=self.device) for k in ("eligible", "held", "force", "breaks", "engages", "goal_tile", "goal_held", "goal_breaks")}
+        self.step_acc = {k: torch.zeros((), device=self.device) for k in ("eligible", "held", "force", "cap", "breaks", "n", "goal_tile", "goal_held", "goal_breaks")}
 
     def _build_tables(self) -> None:
         mb_cfg = self.cmd.motion_buffer.cfg
@@ -292,6 +300,53 @@ class HandGrasp:
         print(f"[grasp] {self.num_clips} clips match '{self.cfg.clip_pattern}', {num_bars} bars; hand labels on a bar: {labelled} of {2 * frames} hand-frames; "
               f"max force {self.cfg.max_force:.0f} N, k {self.cfg.stiffness:.0f} N/m, break {self.cfg.break_dist * 100:.1f} cm", flush=True)
 
+    def _build_goal_bars(self) -> None:
+        """The bars of the goal arena tiles of ``cfg.goal_bar_types`` (world frame) appended to the bar tables; ``goal_tile_bars`` (tiles, K) the bar
+        ids of every tile (tile id = type * levels + level, ``GoalArenaTables.tile_id``; -1 padding), None without goal envs / such tiles."""
+        self.goal_tile_bars = None
+        goal, types = self.goal, tuple(self.cfg.goal_bar_types)
+        if goal is None or not types or not hasattr(goal, "arena") or not hasattr(goal, "is_goal"):
+            return
+        from instinct_mj.tasks.acp.goal_terrains import NUM_LEVELS
+
+        arena = goal.arena
+        per_tile, new, first = [], [], self.num_bars
+        for i, name in enumerate(arena.types):
+            for level in range(NUM_LEVELS):
+                ids = []
+                if name in types:
+                    c = arena.tile_center(i, level)
+                    geoms = [dict(type="box", pos=(np.asarray(b.pos) + c).tolist(), quat=np.asarray(b.quat).tolist(), size=np.asarray(b.half).tolist())
+                             for b in arena.tiles[i][level].boxes]  # fmt: skip
+                    bars = bars_from_geoms(geoms, self.cfg.bar_max_radius, self.cfg.bar_min_half_length)
+                    ids = list(range(first, first + len(bars["kind"])))
+                    first += len(ids)
+                    new.append(bars)
+                per_tile.append(ids)
+        if first == self.num_bars:
+            return
+        table = torch.full((len(per_tile), max(len(x) for x in per_tile)), -1, dtype=torch.long)
+        for t, ids in enumerate(per_tile):
+            table[t, : len(ids)] = torch.tensor(ids, dtype=torch.long)
+        cat = lambda k: torch.as_tensor(np.concatenate([b[k] for b in new]), device=self.device)  # noqa: E731
+        self.bar_center = torch.cat((self.bar_center, cat("center").float()))
+        self.bar_rot = torch.cat((self.bar_rot, cat("rot").float()))
+        self.bar_half = torch.cat((self.bar_half, cat("half").float()))
+        self.bar_kind = torch.cat((self.bar_kind, cat("kind").long()))
+        print(f"[grasp] goal envs: {first - self.num_bars} bars on {sum(1 for x in per_tile if x)} tiles of {types}", flush=True)
+        self.num_bars = first
+        self.goal_tile_bars = table.to(self.device)
+
+    def _grip_points(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Grip points (N, 2, 3) of the hands, their velocities and the offsets from the hand frames (world)."""
+        from mjlab.utils.lab_api.math import quat_apply
+
+        data = self.robot.data
+        pos, quat = data.body_link_pos_w[:, self.body_ids], data.body_link_quat_w[:, self.body_ids]
+        lin, ang = data.body_link_lin_vel_w[:, self.body_ids], data.body_link_ang_vel_w[:, self.body_ids]
+        off = quat_apply(quat, self.grip_offset.expand_as(pos))
+        return pos + off, lin + torch.cross(ang, off, dim=-1), off
+
     # -- hooks of the env step ------------------------------------------------------------------
     @torch.no_grad()
     def prepare(self) -> None:
@@ -301,25 +356,32 @@ class HandGrasp:
         frame = cmd.frame_index.clamp(max=self.table.shape[1] - 1)
         bar = self.table[row.clamp(min=0), frame]
         bar = torch.where((row >= 0).unsqueeze(-1), bar, torch.full_like(bar, -1))
-        if self.goal is not None and hasattr(self.goal, "is_goal"):
-            bar = torch.where(self.goal.is_goal.unsqueeze(-1), torch.full_like(bar, -1), bar)
-        self.bar_id = bar
         buffer = cmd.motion_buffer
-        self.origin = buffer._get_motion_based_origin(cmd.motion_reference.env_origins, cmd.motion_reference.ALL_INDICES)
+        origin = buffer._get_motion_based_origin(cmd.motion_reference.env_origins, cmd.motion_reference.ALL_INDICES)
+        if self.goal is not None and hasattr(self.goal, "is_goal"):
+            is_goal = self.goal.is_goal
+            goal_bar = torch.full_like(bar, -1)
+            if self.goal_tile_bars is not None:  # the bar of the tile nearest to each grip point; a holding hand keeps its bar
+                cand = self.goal_tile_bars[self.goal.tile_id]  # (N, K)
+                idx = cand.clamp(min=0)
+                p = self._grip_points()[0].unsqueeze(2)  # (N, 2, 1, 3)
+                pick = lambda x: x[idx].unsqueeze(1)  # noqa: E731  (N, 1, K, ...)
+                _, _, d = bar_closest(p, pick(self.bar_center), pick(self.bar_rot), pick(self.bar_half), pick(self.bar_kind))  # (N, 2, K)
+                d = torch.where((cand >= 0).unsqueeze(1), d, torch.full_like(d, float("inf")))
+                near = torch.gather(cand.unsqueeze(1).expand(-1, 2, -1), 2, d.argmin(-1, keepdim=True)).squeeze(-1)  # -1 on a tile without bars
+                goal_bar = torch.where(self.core.held, self.core.bar, near)
+            bar = torch.where(is_goal.unsqueeze(-1), goal_bar, bar)
+            origin = torch.where(is_goal.unsqueeze(-1), torch.zeros_like(origin), origin)  # the goal bars are in the world frame
+        self.bar_id = bar
+        self.origin = origin
 
     @torch.no_grad()
     def apply(self) -> None:
         """Before every physics substep (``apply_action``): grip points, hold update, wrench -> ``xfrc_applied`` of the hand bodies."""
-        from mjlab.utils.lab_api.math import quat_apply
-
         data = self.robot.data
-        pos = data.body_link_pos_w[:, self.body_ids]
-        quat = data.body_link_quat_w[:, self.body_ids]
-        lin, ang = data.body_link_lin_vel_w[:, self.body_ids], data.body_link_ang_vel_w[:, self.body_ids]
-        off = quat_apply(quat, self.grip_offset.expand_as(pos))
-        v = lin + torch.cross(ang, off, dim=-1)
+        p, v, _ = self._grip_points()
         dt = self.core.dt
-        p = pos + off + v * dt  # the kinematics are those of the state before the last substep: one substep ahead
+        p = p + v * dt  # the kinematics are those of the state before the last substep: one substep ahead
         com = data.body_com_pos_w[:, self.body_ids] + data.body_com_lin_vel_w[:, self.body_ids] * dt
         idx = self.bar_id.clamp(min=0)
         q, n, d = bar_closest(p, self.bar_center[idx] + self.origin.unsqueeze(1), self.bar_rot[idx], self.bar_half[idx], self.bar_kind[idx])
@@ -330,20 +392,30 @@ class HandGrasp:
         self.grip_pos = p
         # statistics (no host sync)
         core, ep, acc = self.core, self.ep, self.step_acc
-        elig = (self.bar_id >= 0).float()
-        held = core.held.float()
-        fn = core.force.norm(dim=-1)
+        is_goal = self.goal.is_goal.unsqueeze(-1) if self.goal is not None and hasattr(self.goal, "is_goal") else torch.zeros_like(core.held)
+        ref, gl = (~is_goal).float(), is_goal.float()
+        tile = (self.bar_id >= 0).float()
+        elig = tile * ref  # the reference statistics as before (goal envs excluded)
+        held = core.held.float() * ref
+        fn = core.force.norm(dim=-1) * ref
+        broke = core.broke.float()
         ep["eligible"] += elig
         ep["held"] += held
         ep["force"] += fn
-        ep["breaks"] += core.broke.float()
-        ep["engages"] += core.engaged.float()
+        ep["breaks"] += broke * ref
+        ep["engages"] += core.engaged.float() * ref
+        ep["goal_tile"] += tile * gl
+        ep["goal_held"] += core.held.float() * gl
+        ep["goal_breaks"] += broke * gl
         acc["eligible"] += elig.sum()
         acc["held"] += held.sum()
         acc["force"] += fn.sum()
         acc["cap"] += (fn >= 0.99 * self.cfg.max_force).float().sum()
-        acc["breaks"] += core.broke.float().sum()
-        acc["n"] += elig.numel()
+        acc["breaks"] += (broke * ref).sum()
+        acc["n"] += ref.expand_as(elig).sum()
+        acc["goal_tile"] += (tile * gl).sum()
+        acc["goal_held"] += (core.held.float() * gl).sum()
+        acc["goal_breaks"] += (broke * gl).sum()
 
     @torch.no_grad()
     def reset(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -358,6 +430,7 @@ class HandGrasp:
                 "Grasp/mean_force_held": ep["force"][env_ids].sum() / h_sum.clamp(min=1.0),
                 "Grasp/slips_per_episode": ep["breaks"][env_ids].sum(-1)[has].mean() if bool(has.any()) else torch.zeros((), device=self.device),
                 "Grasp/holds_per_episode": ep["engages"][env_ids].sum(-1)[has].mean() if bool(has.any()) else torch.zeros((), device=self.device),
+                "Grasp/goal_held_frac": ep["goal_held"][env_ids].sum() / ep["goal_tile"][env_ids].sum().clamp(min=1.0),
             }
         for v in ep.values():
             v[env_ids] = 0.0
@@ -372,7 +445,8 @@ class HandGrasp:
 
     def pop_step_stats(self) -> dict[str, torch.Tensor]:
         """Means since the last call (runner log): share of the hand-substeps that are eligible, share of the eligible ones holding, mean force of a
-        holding hand, share of the holding hands at the force cap, slips per holding hand-substep."""
+        holding hand, share of the holding hands at the force cap, slips per holding hand-substep (reference envs); goal envs: share of the
+        hand-substeps on a tile with bars that hold, slips per holding hand-substep."""
         a = self.step_acc
         out = {
             "grasp_eligible_frac": a["eligible"] / a["n"].clamp(min=1.0),
@@ -380,6 +454,8 @@ class HandGrasp:
             "grasp_force_mean_N": a["force"] / a["held"].clamp(min=1.0),
             "grasp_at_cap_frac": a["cap"] / a["held"].clamp(min=1.0),
             "grasp_slips_per_held": a["breaks"] / a["held"].clamp(min=1.0),
+            "grasp_goal_held_frac": a["goal_held"] / a["goal_tile"].clamp(min=1.0),
+            "grasp_goal_slips_per_held": a["goal_breaks"] / a["goal_held"].clamp(min=1.0),
         }
         for v in a.values():
             v.zero_()
@@ -404,6 +480,8 @@ class FingerGraspCfg(GraspCfg):
     reference releases. The fields of ``GraspCfg`` used: the hand label columns, clip pattern, bar / label tolerances, command names, ``hand_links`` (the
     wrist links the hands are welded to)."""
 
+    goal_bar_types: tuple[str, ...] = ()
+    """No finger grasp in the goal envs (the close / open follow the reference label)."""
     hand_entities: tuple[str, str] = ("left_hand", "right_hand")
     flexion_joints: tuple[str, ...] = (r".*_finger(12|21|31|41|51)$",)
     closed_angle: float = 1.40
