@@ -193,6 +193,30 @@ def pad_state_dict(state: dict, current: dict, pad: int, what: str) -> dict:
     return out
 
 
+class PlannerTargetVisualizer:
+    """Debug-vis overlay of the Attention Contact Planner's predicted contact points, for visual comparison in ``instinct-play``
+    videos (env var ``ACP_SHOW_PLANNER_TARGETS=1``; off by default, no cost to normal play/training). Draws a sphere at every
+    occupied (``occupancy > 0.5``, the planner's own top-1 decode) predicted contact point of the visualized env(s), refreshed
+    every ``policy()`` call of ``ACPRunner.get_inference_policy``. Registered into ``env.manager_visualizers`` (the same hook
+    ``ManagerBasedRlEnv.render`` uses for the motion-reference ghost robot), so it also renders into headless/EGL video capture."""
+
+    def __init__(self):
+        self._tgt_w: torch.Tensor | None = None
+        self._valid: torch.Tensor | None = None
+
+    def update(self, tgt_w: torch.Tensor, valid: torch.Tensor) -> None:
+        self._tgt_w, self._valid = tgt_w.detach(), valid.detach()
+
+    def debug_vis(self, visualizer) -> None:
+        if self._tgt_w is None:
+            return
+        for i in visualizer.get_env_indices(self._tgt_w.shape[0]):
+            pts, occ = self._tgt_w[i].cpu().numpy(), self._valid[i].cpu().numpy()
+            for b in range(pts.shape[0]):
+                if occ[b]:
+                    visualizer.add_sphere(center=pts[b], radius=0.035, color=(1.0, 0.1, 0.1, 0.9))
+
+
 class ACPRunner:
     """Trainer / play-time policy holder of the task (registered as the task's ``runner_entry_point``).
 
@@ -1727,7 +1751,8 @@ class ACPRunner:
     def get_inference_policy(self, device=None):
         """Observation (flat ``policy`` group) -> action, as ``OnPolicyRunner.get_inference_policy``. With ``contact_source`` != "reference"
         (Stage 2 / 3) the contact targets of the observation are replaced by the planner's from the env's current planner observation
-        (full planner -> tracker; the Stage 1 policy reads the reference targets of the env)."""
+        (full planner -> tracker; the Stage 1 policy reads the reference targets of the env). ``ACP_SHOW_PLANNER_TARGETS=1``: also decode
+        the planner's targets to world points and push them to a ``PlannerTargetVisualizer`` (see its docstring) for play videos."""
         self.eval_mode()
         if device is not None:
             self.ac.to(device)
@@ -1737,8 +1762,21 @@ class ACPRunner:
         if self.planner is None:
             return lambda x: self.ac.act_inference(self.normalizers["policy"](x))
 
+        show_targets = os.environ.get("ACP_SHOW_PLANNER_TARGETS", "0") == "1"
+        if show_targets:
+            self.unwrapped.manager_visualizers["acp_planner_targets"] = PlannerTargetVisualizer()
+
         def policy(x):
-            x, _ = self.plan_contacts(x, self.env.get_observations()[1]["observations"]["planner"], 1.0)
+            planner_obs = self.env.get_observations()[1]["observations"]["planner"]
+            points = planner_obs.view(-1, SCAN_DIM, 3)
+            tgt, valid = AttentionContactPlanner.decode(self.planner(x[:, :self.planner_proprio], x[:, self.goal_slice], points), points)
+            mixed, _ = mix_contacts(x[:, self.targets_slice], tgt.flatten(1), 1.0)
+            x = x.clone()
+            x[:, self.targets_slice] = mixed
+            if show_targets:  # same est_pos / est_yaw -> world conversion as sync_env_reward's track_planned_contact term
+                sensor = self.unwrapped.scene["height_scanner"]
+                tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt)
+                self.unwrapped.manager_visualizers["acp_planner_targets"].update(tgt_w, valid)
             return self.ac.act_inference(self.normalizers["policy"](x))
 
         return policy
