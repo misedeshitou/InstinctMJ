@@ -50,6 +50,7 @@ ap.add_argument("--hands-before", default="capsule", choices=("capsule", "dh116s
 ap.add_argument("--hands-after", default="dh116s", choices=("capsule", "dh116s"),
                 help="dh116s: draw the hand_grip.py hand geoms (closed while the hand holds, else open) instead of the wrist capsule")
 ap.add_argument("--gpu", type=int, default=None, help="physical GPU (must be in CUDA_VISIBLE_DEVICES); picks the matching EGL device")
+ap.add_argument("--no-overlay", action="store_true", help="skip the bottom per-frame text box (hand/hip/foot/joint readout), to see the feet and floor unobstructed")
 args = ap.parse_args()
 
 
@@ -215,20 +216,21 @@ class Clip:
                  f"joint {self.jfrac[f]:.2f} of range ({self.jworst[f][:16]})"]
         if self.dh:
             lines.append(f"grip-bar L {self.gbar[f, 0] * 100:4.1f} R {self.gbar[f, 1] * 100:4.1f} cm" + (" (held)" if self.closed[f].any() else ""))
-        dr.rectangle([0, S - 4 - 19 * len(lines), 340, S], fill=(0, 0, 0))
-        for i, ln in enumerate(lines):
-            col = (255, 255, 255)
-            if i == 2 and climb and yaw.max() > 25:
-                col = (255, 90, 90)
-            if i == 3 and climb and ((ang < 60) & fr).any():
-                col = (255, 90, 90)
-            if i == 1 and both_off:
-                col = (255, 90, 90)
-            if i == 4 and f >= tm and self.legc[f] < 0.03:
-                col = (255, 90, 90)
-            if i == 5 and f >= tm and self.jfrac[f] > 0.9:
-                col = (255, 90, 90)
-            dr.text((6, S - 2 - 19 * (len(lines) - i)), ln, fill=col, font=FONT)
+        if not args.no_overlay:
+            dr.rectangle([0, S - 4 - 19 * len(lines), 340, S], fill=(0, 0, 0))
+            for i, ln in enumerate(lines):
+                col = (255, 255, 255)
+                if i == 2 and climb and yaw.max() > 25:
+                    col = (255, 90, 90)
+                if i == 3 and climb and ((ang < 60) & fr).any():
+                    col = (255, 90, 90)
+                if i == 1 and both_off:
+                    col = (255, 90, 90)
+                if i == 4 and f >= tm and self.legc[f] < 0.03:
+                    col = (255, 90, 90)
+                if i == 5 and f >= tm and self.jfrac[f] > 0.9:
+                    col = (255, 90, 90)
+                dr.text((6, S - 2 - 19 * (len(lines) - i)), ln, fill=col, font=FONT)
         return np.asarray(img)
 
 
