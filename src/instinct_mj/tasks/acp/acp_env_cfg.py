@@ -469,24 +469,30 @@ def make_terminations() -> dict[str, DoneTermCfg]:
     }
 
 
-def fall_only_from_env() -> bool:
-    """``ACP_FALL_ONLY`` (this process only, read when the config is built): only a fall ends an episode (``apply_fall_only``); the RP1 Stage 1 reads it."""
-    return os.environ.get("ACP_FALL_ONLY", "0").strip().lower() in ("1", "on", "true", "yes")
+def eval_terminations_from_env() -> bool:
+    """``ACP_EVAL_TERMS`` (this process only, read when the config is built): the terminations are the evaluation's success test (``apply_eval_terminations``);
+    the RP1 Stage 1 reads it. Evaluate such a run with the same variable set (``eval_tracker --mode robust``)."""
+    return os.environ.get("ACP_EVAL_TERMS", "0").strip().lower() in ("1", "on", "true", "yes")
 
 
-def apply_fall_only(cfg: "AcpTrackEnvCfg", fall_z: float = 0.4, fall_tilt_deg: float = 70.0, ref_z_margin: float = 0.15, ref_tilt_margin_deg: float = 20.0) -> None:
-    """Only a fall ends an episode: the tracking terminations (``base_pos_too_far``, ``base_pg_too_far``, ``base_xy_too_far``, ``foot_pos_too_far``) and
-    ``contact_violation`` get unreachable thresholds (they stay registered: the imagination reads their parameters, the runner logs them) and
-    ``pelvis_fall`` ends the episodes (``terminations.pelvis_fall``); the imagination (``rl/acp/mdp.py``) mirrors it. The time-outs stay."""
+def apply_eval_terminations(cfg: "AcpTrackEnvCfg", xy_max: float = 1.0, xy_end: float = 0.5, fall_z: float = 0.4, fall_tilt_deg: float = 70.0,
+                            ref_z_margin: float = 0.15, ref_tilt_margin_deg: float = 20.0) -> None:
+    """The failures of training = the failures of ``eval_tracker --mode robust`` (success = no fall, the horizontal pelvis error below ``--xy-max`` 1.0 m at all
+    times and below ``--xy-end`` 0.5 m at the clip end): ``pelvis_fall`` (fell, as ``replay_episodes --free``), ``base_xy_too_far`` at ``xy_max`` and
+    ``clip_end_xy_far`` (the clip end reached ``xy_end`` or more from the final reference pelvis). The other tracking terminations (``base_pos_too_far``,
+    ``base_pg_too_far``, ``foot_pos_too_far``) and ``contact_violation`` get unreachable thresholds (they stay registered: the imagination reads their
+    parameters, the runner logs them); the imagination (``rl/acp/mdp.py``) mirrors all three. The time-outs (episode cap, ``illegal_reset_contact``) stay."""
     t = cfg.terminations
-    for name, key in (("base_pos_too_far", "distance_threshold"), ("base_xy_too_far", "distance_threshold"), ("foot_pos_too_far", "distance_threshold"),
+    for name, key in (("base_pos_too_far", "distance_threshold"), ("foot_pos_too_far", "distance_threshold"),
                       ("base_pg_too_far", "projected_gravity_threshold"), ("contact_violation", "threshold")):
         t[name].params[key] = 1e9
+    t["base_xy_too_far"].params["distance_threshold"] = xy_max
     t["pelvis_fall"] = DoneTermCfg(
         func=acp_mdp.pelvis_fall,
         time_out=False,
         params={"command_name": CONTACTS_COMMAND, "fall_z": fall_z, "fall_tilt_deg": fall_tilt_deg, "ref_z_margin": ref_z_margin, "ref_tilt_margin_deg": ref_tilt_margin_deg},
     )
+    t["clip_end_xy_far"] = DoneTermCfg(func=acp_mdp.clip_end_xy_far, time_out=False, params={"command_name": CONTACTS_COMMAND, "distance_threshold": xy_end})
 
 
 def make_sim() -> SimulationCfg:
