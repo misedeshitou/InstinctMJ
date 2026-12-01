@@ -185,8 +185,12 @@ class ACPStage3Runner(ACPRunner):
         ctx["stumble"] = goal_mdp.stumbling_links(self.unwrapped)  # measured during the step, read before the reset clears the sensor history
         gt = self.goal_term
         ended = done & self.is_goal
-        if ended.any():
-            self.s3_acc.setdefault("goal/episode_success", []).append(((gt.min_xy_ok <= 0.5) & ~terminated)[ended].float().mean())
+        success = (gt.min_xy_ok <= 0.5) & ~terminated
+        cur, kept = ended & ~gt.retain, ended & gt.retain  # curriculum episodes / retention episodes on the learned tiles
+        if cur.any():
+            self.s3_acc.setdefault("goal/episode_success", []).append(success[cur].float().mean())
+        if kept.any():
+            self.s3_acc.setdefault("goal/retention_success", []).append(success[kept].float().mean())
         self.contact_prev = torch.where(done[:, None], torch.zeros_like(contact), contact)  # the env's slippage timer restarts with the episode
 
     def recorder_fields(self, progress: torch.Tensor, ctx: dict) -> dict:
@@ -197,7 +201,7 @@ class ACPStage3Runner(ACPRunner):
         return dict(is_goal=self.is_goal, phase=torch.where(self.is_goal, torch.zeros_like(progress), progress.clamp(0.0, 1.0)),
                     goal_xy=ctx["goal_dist"], goal_dz=ctx["goal_dz"], work_power=work,
                     terrain_type=torch.where(self.is_goal, gt.terrain_type, ctx["ref_type"]),
-                    tile=torch.where(self.is_goal, gt.level, ctx["ref_tile"]))  # fmt: skip
+                    tile=torch.where(self.is_goal, gt.tile_level, ctx["ref_tile"]))  # fmt: skip
 
     def wm_update(self):
         """``ACPRunner.wm_update`` plus one step of the stumbling head on single real transitions of the goal-reaching envs."""
@@ -572,7 +576,9 @@ class ACPStage3Runner(ACPRunner):
             if sel.any():
                 row[f"terrain_level/{name}"] = float(gt.level[sel].float().mean())
                 row[f"terrain_success_ema/{name}"] = float(gt.success_ema[sel].mean())
+                row[f"terrain_max_level/{name}"] = float(gt.max_level[sel].float().mean())
         row["terrain_level/mean"] = float(gt.level[goal].float().mean())
+        row["terrain_retention/frac"] = float(gt.retain[goal].float().mean())
         if self.writer is not None:
             for k, v in row.items():
                 if not math.isnan(v):
@@ -591,7 +597,7 @@ class ACPStage3Runner(ACPRunner):
         ck.update({
             "critic_goal": self.critic_goal.state_dict(), "opt_vg": self.opt_vg.state_dict(), "ret_std": self.ret_std,
             "stumble_head": self.stumble_head.state_dict(), "opt_stumble": self.opt_stumble.state_dict(),
-            "goal_level": gt.level.cpu(), "goal_success_ema": gt.success_ema.cpu(), "goal_terrain_type": gt.terrain_type.cpu(),
+            "goal_level": gt.level.cpu(), "goal_success_ema": gt.success_ema.cpu(), "goal_max_level": gt.max_level.cpu(), "goal_terrain_type": gt.terrain_type.cpu(),
         })  # fmt: skip
         torch.save(ck, sidecar)
 
@@ -613,3 +619,5 @@ class ACPStage3Runner(ACPRunner):
         gt = self.goal_term
         if torch.equal(ck["goal_terrain_type"].to(self.device), gt.terrain_type):  # same env layout: the curriculum continues
             gt.level, gt.success_ema = ck["goal_level"].to(self.device), ck["goal_success_ema"].to(self.device)
+            # (a checkpoint saved before the retention replay: the levels reached so far are at least the current ones)
+            gt.max_level = ck["goal_max_level"].to(self.device) if "goal_max_level" in ck else gt.level.clone()

@@ -12,6 +12,7 @@ reference reward / termination is masked off for them.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -93,6 +94,14 @@ class AcpStage3GoalCommand(AcpGoalCommand):
         """Curriculum level (0 .. 9) of every goal env."""
         self.success_ema = torch.zeros(n, device=self.device)
         """Exponentially smoothed per-env success estimate s of the curriculum."""
+        self.max_level = torch.zeros(n, dtype=torch.long, device=self.device)
+        """Highest curriculum level every goal env has reached. The levels below it (it was promoted out of them) are the learned tiles of
+        its terrain type, the tiles of the retention replay."""
+        self.retain = torch.zeros(n, dtype=torch.bool, device=self.device)
+        """Whether the current episode of a goal env is a retention episode: it runs on the learned level ``retain_level`` instead of the
+        curriculum level and leaves the curriculum unchanged (set by ``GoalTerrainCurriculum``; always False without it, e.g. eval_goal)."""
+        self.retain_level = torch.zeros(n, dtype=torch.long, device=self.device)
+        """Level of the retention episode (meaningful where ``retain``)."""
         self.min_xy_ok = torch.full((n,), float("inf"), device=self.device)
         """Smallest horizontal goal distance of the episode over the steps with |dz| <= 0.1 m (inf if none)."""
         self.metrics["goal_min_xy_ok"] = torch.zeros(n, device=self.device)
@@ -103,9 +112,14 @@ class AcpStage3GoalCommand(AcpGoalCommand):
         return (~self.is_goal).float()
 
     @property
+    def tile_level(self) -> torch.Tensor:
+        """Level of the tile of the current episode: the retention level in a retention episode, the curriculum level otherwise."""
+        return torch.where(self.retain, self.retain_level, self.level)
+
+    @property
     def tile_id(self) -> torch.Tensor:
-        """Arena tile (terrain type * levels + level) of every env (meaningful for the goal envs)."""
-        return self.tables.tile_id(self.terrain_type, self.level)
+        """Arena tile (terrain type * levels + tile level) of every env (meaningful for the goal envs)."""
+        return self.tables.tile_id(self.terrain_type, self.tile_level)
 
     @property
     def radius(self) -> torch.Tensor:
@@ -179,12 +193,29 @@ class AcpStage3GoalCommand(AcpGoalCommand):
 # ----------------------------------------------------------------------------------------------------------------------------------
 # curriculum
 # ----------------------------------------------------------------------------------------------------------------------------------
+def retention_prob(default: float) -> float:
+    """Retention-replay probability of the terrain curriculum: ``ACP_S3_RETENTION`` if set ("off" / "0" disables), else ``default``."""
+    raw = os.environ.get("ACP_S3_RETENTION", "").strip().lower()
+    if raw == "":
+        return float(default)
+    p = 0.0 if raw in ("off", "false", "no") else float(raw)
+    if not 0.0 <= p <= 1.0:
+        raise ValueError(f"ACP_S3_RETENTION must be in [0, 1], got {raw!r}")
+    return p
+
+
 class GoalTerrainCurriculum(ManagerTermBase):
     """Terrain curriculum of the goal-reaching envs (supplement "Terrains and Curriculum", Table S4).
 
     After an episode: ``s <- 0.8 s + 0.2 I_success`` (success = within 0.5 m horizontally of the goal at the required height (|dz| <= 0.1 m)
     and the episode ended without early termination); promoted one level if it succeeded and ``s > 0.5``, demoted one level if its
-    minimum qualifying goal distance exceeded 1.0 m. Levels are clipped to [0, 9]."""
+    minimum qualifying goal distance exceeded 1.0 m. Levels are clipped to [0, 9].
+
+    Retention replay (ACP-unspecified, against forgetting the learned terrains): at every reset, a goal env that has been promoted at least
+    once runs its next episode with probability ``retention_prob`` on a learned tile of its terrain type, a level drawn uniformly from
+    [0, max_level - 1] (``max_level``: the highest level it has reached). A retention episode leaves the curriculum (level, EMA) unchanged;
+    its success is logged as ``retention_success``. ``retention_prob`` = 0 is the plain curriculum. The env var ``ACP_S3_RETENTION``
+    overrides it (a float in [0, 1]; "0" / "off" disables)."""
 
     def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv):
         super().__init__(env)
@@ -193,10 +224,12 @@ class GoalTerrainCurriculum(ManagerTermBase):
         self.promote_ema: float = p.get("promote_ema", 0.5)
         self.promote_distance: float = p.get("promote_distance", 0.5)
         self.demote_distance: float = p.get("demote_distance", 1.0)
+        self.retention_prob: float = retention_prob(p.get("retention_prob", 0.0))
         self.command: AcpStage3GoalCommand = env.command_manager.get_term(p.get("command_name", GOAL_COMMAND))
 
     def update(self, ended: torch.Tensor, terminated: torch.Tensor) -> torch.Tensor:
-        """Curriculum update of the goal envs ``ended`` (indices) given whether they ended in an early termination. Returns their success."""
+        """Curriculum update of the goal envs ``ended`` (indices, curriculum episodes) given whether they ended in an early termination.
+        Returns their success."""
         c = self.command
         min_xy = c.min_xy_ok[ended]
         success = (min_xy <= self.promote_distance) & ~terminated
@@ -204,7 +237,16 @@ class GoalTerrainCurriculum(ManagerTermBase):
         promote = success & (c.success_ema[ended] > self.promote_ema)
         demote = min_xy > self.demote_distance
         c.level[ended] = (c.level[ended] + promote.long() - demote.long()).clamp(0, NUM_LEVELS - 1)
+        c.max_level[ended] = torch.maximum(c.max_level[ended], c.level[ended])
         return success
+
+    def draw_retention(self, ids: torch.Tensor) -> None:
+        """Decide for the goal envs ``ids`` (about to reset) whether their next episode is a retention episode, and its level."""
+        c = self.command
+        learned = c.max_level[ids]
+        retain = (learned > 0) & (torch.rand(len(ids), device=c.device) < self.retention_prob)
+        c.retain[ids] = retain
+        c.retain_level[ids] = torch.where(retain, (torch.rand(len(ids), device=c.device) * learned).long().clamp(max=NUM_LEVELS - 1), 0)
 
     def __call__(self, env: ManagerBasedRlEnv, env_ids: torch.Tensor, **params) -> dict[str, float]:
         """Called before the reset of ``env_ids``."""
@@ -213,12 +255,22 @@ class GoalTerrainCurriculum(ManagerTermBase):
         ended = env_ids[(env.episode_length_buf[env_ids] > 0) & c.is_goal[env_ids]]
         out = {}
         if len(ended) > 0:
-            success = self.update(ended, env.termination_manager.terminated[ended])
-            out["episode_success"] = success.float().mean().item()
+            terminated = env.termination_manager.terminated[ended]
+            kept = c.retain[ended]
+            if kept.any():
+                out["retention_success"] = ((c.min_xy_ok[ended[kept]] <= self.promote_distance) & ~terminated[kept]).float().mean().item()
+            cur = ~kept
+            if cur.any():
+                success = self.update(ended[cur], terminated[cur])
+                out["episode_success"] = success.float().mean().item()
+        goal_ids = env_ids[c.is_goal[env_ids]]
+        if len(goal_ids) > 0:
+            self.draw_retention(goal_ids)
         goal = c.is_goal
         out["level_mean"] = c.level[goal].float().mean().item() if goal.any() else 0.0
         out["level_max"] = c.level[goal].max().item() if goal.any() else 0
         out["success_ema_mean"] = c.success_ema[goal].mean().item() if goal.any() else 0.0
+        out["retention_frac"] = c.retain[goal].float().mean().item() if goal.any() else 0.0
         return out
 
 

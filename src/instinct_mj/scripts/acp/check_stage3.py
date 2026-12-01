@@ -7,7 +7,7 @@
 3. goal reward terms: the env's reward manager vs the analytic ``ACPStage3MDP.reward_mixed`` (indicators exact) on real states, including
    envs teleported next to their goal so that the gates of ``move2goal`` / ``standatgoal`` switch on; soft (sigmoid) vs hard gates,
 4. terminations: the env's goal fall / time-out vs the analytic hard termination,
-5. terrain curriculum: EMA, promotion (success and s > 0.5), demotion (> 1.0 m), clipping.
+5. terrain curriculum: EMA, promotion (success and s > 0.5), demotion (> 1.0 m), clipping; the retention replay of the learned tiles.
 
     python -m instinct_mj.scripts.acp.check_stage3 [--num-envs 64] [--steps 200]
 """
@@ -409,6 +409,51 @@ def check_curriculum(env, failures: list) -> None:
         failures.append("curriculum clip at 0")
     gt.level[goal] = 0
     gt.success_ema[goal] = 0.0
+    gt.max_level[:] = 0
+
+
+def check_retention(env, failures: list) -> None:
+    """Retention replay of the learned tiles: only promoted envs are drawn, at a level below their highest one, the tile follows the retention
+    level, and a retention episode leaves the curriculum (level, EMA, highest level) unchanged while a curriculum episode updates it."""
+    print("\n== retention replay of the learned tiles ==")
+    gt = env.command_manager.get_term("acp_goal")
+    cur = env.curriculum_manager.get_term_cfg("goal_terrain").func
+    prob0 = cur.retention_prob
+    goal = gt.is_goal.nonzero().flatten()
+    ok = True
+    cur.retention_prob = 1.0
+    gt.max_level[goal] = torch.arange(len(goal), device=env.device) % NUM_LEVELS
+    gt.level[goal] = gt.max_level[goal]
+    for _ in range(20):
+        cur.draw_retention(goal)
+        learned, r = gt.max_level[goal], gt.retain[goal]
+        ok &= bool((r == (learned > 0)).all())
+        ok &= bool((gt.retain_level[goal][r] < learned[r]).all() and (gt.retain_level[goal][r] >= 0).all())
+        ok &= bool((gt.tile_id[goal] == gt.tables.tile_id(gt.terrain_type[goal], torch.where(r, gt.retain_level[goal], gt.level[goal]))).all())
+    print(f"draw (p = 1): only promoted envs, level in [0, max_level), tile of the retention level: {'OK' if ok else 'FAIL'}")
+    cur.retention_prob = 0.0
+    cur.draw_retention(goal)
+    ok0 = not bool(gt.retain[goal].any())
+    print(f"draw (p = 0): no retention episode: {'OK' if ok0 else 'FAIL'}")
+    # the curriculum call on ended episodes: every other one a retention episode, all far from the goal (a curriculum episode is demoted)
+    gt.level[goal], gt.max_level[goal], gt.success_ema[goal] = 5, 5, 0.3
+    gt.retain[goal] = torch.arange(len(goal), device=env.device) % 2 == 0
+    gt.retain_level[goal] = 2
+    gt.min_xy_ok[goal] = 5.0
+    length0 = env.episode_length_buf[goal].clone()
+    env.episode_length_buf[goal] = 10
+    kept = gt.retain[goal].clone()
+    out = cur(env, goal)
+    env.episode_length_buf[goal] = length0
+    lv, ema = gt.level[goal], gt.success_ema[goal]
+    ok1 = bool((lv[kept] == 5).all() and (lv[~kept] == 4).all() and torch.allclose(ema[kept], torch.full_like(ema[kept], 0.3))
+               and torch.allclose(ema[~kept], torch.full_like(ema[~kept], 0.24)) and (gt.max_level[goal] == 5).all())
+    ok1 &= out.get("retention_success") == 0.0 and out.get("episode_success") == 0.0
+    print(f"retention episodes keep level 5 / EMA 0.3, curriculum episodes demoted to 4 / EMA 0.24: {'OK' if ok1 else 'FAIL ' + str(out)}")
+    if not (ok and ok0 and ok1):
+        failures.append("retention replay")
+    cur.retention_prob = prob0
+    gt.level[goal], gt.max_level[goal], gt.success_ema[goal], gt.retain[goal] = 0, 0, 0.0, False
 
 
 def check_curriculum_wiring(env, vec, failures: list, steps: int = 820) -> None:
@@ -418,6 +463,8 @@ def check_curriculum_wiring(env, vec, failures: list, steps: int = 820) -> None:
     the supplement's rule applied to the pre-reset ``min_xy_ok`` / termination."""
     print("\n== curriculum through the env resets (zero action, 15 s episodes) ==")
     device = env.device
+    cur = env.curriculum_manager.get_term_cfg("goal_terrain").func
+    prob0, cur.retention_prob = cur.retention_prob, 0.0  # the plain rule (the retention replay: ``check_retention``)
     gt = env.command_manager.get_term("acp_goal")
     robot = env.scene["robot"]
     obs, _ = vec.reset()
@@ -462,6 +509,7 @@ def check_curriculum_wiring(env, vec, failures: list, steps: int = 820) -> None:
           f"successes {seen['success']}; mismatches with the rule: {bad}")
     if bad or seen["promoted"] == 0 or seen["demoted"] == 0:
         failures.append(f"curriculum through env resets: {seen}, mismatches {bad}")
+    cur.retention_prob = prob0
 
 
 def main() -> None:
@@ -499,6 +547,7 @@ def main() -> None:
     check_formulas(mdp, device, failures)
     check_rewards(env, vec, mdp, args, failures)
     check_curriculum(env, failures)
+    check_retention(env, failures)
     check_curriculum_wiring(env, vec, failures)
     if failures:
         print("\nFAILURES:")
