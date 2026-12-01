@@ -136,7 +136,8 @@ def main() -> None:
     head = (yaw - tables.face[tiles] + math.pi) % (2 * math.pi) - math.pi
     fwd = ~tables.heading_any[tiles]
     assert head[fwd].abs().max() <= 0.5 + 1e-5
-    assert yaw[~fwd].abs().max() <= math.pi + 1e-5
+    if (~fwd).any():
+        assert yaw[~fwd].abs().max() <= math.pi + 1e-5
     print(f"\n{tables.num_tiles} tiles, {sum(len(t.boxes) for row in arena.tiles for t in row)} boxes")
     if failures:
         print("FAILURES:")
