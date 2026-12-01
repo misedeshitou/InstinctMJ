@@ -167,6 +167,18 @@ def contact_target_mode() -> str:
     return mode
 
 
+def planned_contact_form() -> tuple[str, float]:
+    """``track_planned_contact`` form from ``ACP_PLANNED_CONTACT`` (this process only, read when the config is built; recorded in ``params/env.yaml``):
+    "legacy" (default, the paper's term: link origin -> target, all bodies in one kernel, sigma 1.0 m) or "surface" (per-body kernel, error = distance
+    of the target point to the collision surface of the link, sigma ``ACP_PLANNED_CONTACT_SIGMA``, default 0.2 m). Returns (form, sigma).
+    The term has weight 0 in Stage 1, so only Stages 2 / 3 change; set it for both (the Stage 3 run reads its own config)."""
+    form = os.environ.get("ACP_PLANNED_CONTACT", "legacy").strip().lower()
+    if form not in ("legacy", "surface"):
+        raise ValueError(f"ACP_PLANNED_CONTACT={form!r}: expected legacy / surface")
+    default = 1.0 if form == "legacy" else 0.2
+    return form, float(os.environ.get("ACP_PLANNED_CONTACT_SIGMA", default))
+
+
 def make_rewards() -> dict[str, RewTermCfg]:
     """Rewards of the v1 task (per-step reward = dt * sum_i w_i r_i; the regularizers sum over the 23 controlled joints): paper Table 3
     (``track_base_pos`` sigma 0.5, ``track_contact_pos_global`` sigma 1.0) plus the four SuperMimic r_track body terms (App. A Table A.2 /
@@ -212,10 +224,11 @@ def make_rewards() -> dict[str, RewTermCfg]:
             params={**command, "sigma": 1.0, "moving_speed_threshold": 0.1},
         ),
         # Stage 1: weight 0 (evaluated against the reference contact targets as a diagnostic); the runner gives it 1.5 * eta_rew in Stages 2 / 3.
+        # form (2026-12-01): ACP_PLANNED_CONTACT = legacy (default, sigma 1.0) / surface (per-body kernel to the link surface, sigma 0.2), read when the config is built
         "track_planned_contact": RewTermCfg(
             func=acp_mdp.track_planned_contact,
             weight=0.0,
-            params={**command, "sigma": 1.0},
+            params={**command, "sigma": planned_contact_form()[1], "form": planned_contact_form()[0]},
         ),
         # Contact-target pull (2026-12-01, scripts/acp/ladder/CONTACT_TARGET_REWARD.md): every contact body to the reference link position of its current
         # contact or of its next onset within ``link_target_approach_s``, per-body kernel, sigma 0.2 m. A reference-contact term: it fades with

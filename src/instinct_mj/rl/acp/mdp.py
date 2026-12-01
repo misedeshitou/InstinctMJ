@@ -180,6 +180,43 @@ def planned_contact_error(body_pos_w: torch.Tensor, pelvis_R: torch.Tensor, targ
     return (mask * (diff**2).sum(-1)).sum(-1)
 
 
+def planned_contact_reward(body_pos_w, body_R, pelvis_R, targets_w, mask, sigma: float, form: str = "legacy", surface=None, frozen=None, kappa=None) -> torch.Tensor:
+    """Value (B,) of ``track_planned_contact`` for world targets (B, 9, 3) and mask (B, 9) of the nine contact links at world poses ``body_pos_w`` (B, 9, 3) /
+    ``body_R`` (B, 9, 3, 3). The env (``rewards.track_planned_contact``), the runner's reward sync and the imagination all use this function.
+
+    "legacy": ``exp(-sum_b m_b |p_b - c_b|^2 / (sigma^2 max(1, sum_b m_b)))`` in the true pelvis yaw frame (``planned_contact_error``).
+
+    "surface" (``ACP_PLANNED_CONTACT=surface``, ``scripts/acp/ladder/PLANNED_CONTACT_SURFACE.md``): a body out of contact is pulled to its target
+    ``c_b`` (its next contact), a body in contact to its FROZEN target ``cbar_b`` (the target of its last step out of contact: where it should
+    have landed; ``frozen`` = (cbar (B, 9, 3), mbar (B, 9)), updated by ``freeze_targets``), each with its own kernel on the distance ``d`` of the
+    target to the collision surface of the link (``surface``: ``link_surface.LinkSurface``):
+    ``1 - sum_b [(1 - k_b) m_b (1 - exp(-d_b^2 / s^2)) + k_b mbar_b (1 - exp(-dbar_b^2 / s^2))] / max(1, sum_b [(1 - k_b) m_b + k_b mbar_b])``,
+    ``kappa`` (B, 9) = contact of the body (measured flags in the env, the world model's contact probability in imagination; a switch only: the
+    caller detaches it). Without ``frozen`` a body in contact has no target; without ``kappa`` every body counts as out of contact. 1 without targets."""
+    if form == "surface":
+        k = torch.zeros_like(mask, dtype=torch.float) if kappa is None else kappa.float()
+        R_T = body_R.transpose(-1, -2)
+        w = (1.0 - k) * mask.float()
+        pen = w * (1.0 - torch.exp(-surface.distance_local(mv(R_T, targets_w - body_pos_w)) ** 2 / sigma**2))
+        if frozen is not None:
+            wf = k * frozen[1].float()
+            pen = pen + wf * (1.0 - torch.exp(-surface.distance_local(mv(R_T, frozen[0] - body_pos_w)) ** 2 / sigma**2))
+            w = w + wf
+        return 1.0 - pen.sum(-1) / w.sum(-1).clamp(min=1.0)
+    err = planned_contact_error(body_pos_w, pelvis_R, targets_w, mask.float())
+    return torch.exp(-err / (sigma**2 * mask.float().sum(-1).clamp(min=1.0)))
+
+
+def freeze_targets(frozen, targets_w, mask, kappa) -> tuple[torch.Tensor, torch.Tensor]:
+    """One step of the frozen landing targets of ``track_planned_contact`` "surface": a body out of contact (``kappa`` < 0.5) takes its current
+    target, a body in contact keeps the one it had (so it stays at the target of its last step out of contact). ``frozen`` (cbar, mbar) or None
+    (no frozen target yet). Returns the new (cbar (B, 9, 3), mbar (B, 9) bool)."""
+    free = kappa < 0.5
+    if frozen is None:
+        frozen = (torch.zeros_like(targets_w), torch.zeros_like(mask, dtype=torch.bool))
+    return torch.where(free.unsqueeze(-1), targets_w, frozen[0]), torch.where(free, mask.bool(), frozen[1])
+
+
 def heading(R: torch.Tensor) -> torch.Tensor:
     """Yaw of a rotation matrix from its projected x axis (``yaw_of_quat``)."""
     return torch.atan2(R[..., 1, 0], R[..., 0, 0])
@@ -199,7 +236,8 @@ class ACPMDP:
         self.geo = None  # GeometricContact (set by the runner with ``geo_contact``)
         self.violation_sdf = get_violation_sdf(env)  # exact torso-terrain distance of the contact_violation termination
         profile = env_profile(env)
-        if self.p.get("track_contact_target", {}).get("target") == "surface":  # the collision surface of the contact links (``link_surface.py``)
+        self.planned_form = self.p["track_planned_contact"].get("form", "legacy")  # (tasks built before 2026-12-01: legacy)
+        if self.p.get("track_contact_target", {}).get("target") == "surface" or self.planned_form == "surface":  # the collision surface of the contact links (``link_surface.py``)
             from .link_surface import link_surface
 
             self.link_surface = link_surface(profile, device, bool(getattr(env.cfg, "simplified_collision", True)))
@@ -454,6 +492,21 @@ class ACPMDP:
         applied = clip(kp * (target - (q1 - self.physics_dt * qd1)) - kd * (qd1 - (qd1 - qd0) / self.decimation))
         return (applied[..., self.act_ids] ** 2).sum(-1), limit_excess
 
+    def planned_targets(self, P: list, contact: torch.Tensor, frozen0=None) -> tuple:
+        """The ``planned`` argument of ``reward`` for an imagined rollout: ``P`` the planner targets (world (B, 9, 3), mask (B, 9)) of the states 1 .. H, ``contact``
+        (H, B, 9) the contact probabilities of the same states (the world model's head; detached here). "legacy": (targets, mask) flattened (H*B, ...).
+        "surface": also the frozen landing targets of every step (``freeze_targets`` from ``frozen0`` = (cbar, mbar) of the start state, the runner's
+        bookkeeping of the real rollout stored in the replay; None: no frozen target at the start)."""
+        tw, tv = torch.stack([p[0] for p in P]), torch.stack([p[1] for p in P])
+        if self.planned_form != "surface":
+            return tw.flatten(0, 1), tv.flatten(0, 1)
+        contact = contact.detach()
+        frozen, F, M = frozen0, [], []
+        for t in range(tw.shape[0]):
+            frozen = freeze_targets(frozen, tw[t], tv[t], contact[t])
+            F.append(frozen[0]), M.append(frozen[1])
+        return tw.flatten(0, 1), tv.flatten(0, 1), torch.stack(F).flatten(0, 1), torch.stack(M).flatten(0, 1)
+
     def weights(self, eta_rew: torch.Tensor) -> dict[str, torch.Tensor | float]:
         """Reward weights of the env; with the Stage 2 reward schedule the three reference-contact terms of Table 3 are multiplied by
         ``1 - eta_rew`` and the planned-contact term is ``1.5 * eta_rew``. ``track_body_pos_anchor`` (a body POSITION term, like the
@@ -507,13 +560,15 @@ class ACPMDP:
         t["track_body_ori"] = torch.exp(-rot_angle_sq(mm(d_R.unsqueeze(1), trk_R), tR).mean(-1) / sq(P["track_body_ori"]["sigma"]))
         t["track_body_lin_vel"] = torch.exp(-((trk_v - tv) ** 2).sum(-1).mean(-1) / sq(P["track_body_lin_vel"]["sigma"]))
         t["track_body_ang_vel"] = torch.exp(-((trk_w - tw) ** 2).sum(-1).mean(-1) / sq(P["track_body_ang_vel"]["sigma"]))
-        if planned is None:  # the reference targets in the (true) pelvis frame, as the env evaluates the term
-            tgt_b, mask = self.targets(pel_p, pel_R, f, phase, origin)
-            err = (mask * ((exec_b - tgt_b) ** 2).sum(-1)).sum(-1)
-        else:  # planner targets: world points of the estimated frame they were generated in
-            tgt_w, mask = planned
-            err = planned_contact_error(bp, pel_R, tgt_w, mask)
-        t["track_planned_contact"] = torch.exp(-err / (sq(P["track_planned_contact"]["sigma"]) * mask.sum(-1).float().clamp(min=1.0)))
+        frozen = None
+        if planned is None:  # the reference targets (next onsets, true pelvis frame for the footprint test), as the env evaluates the term (no frozen targets here)
+            _, mask = self.targets(pel_p, pel_R, f, phase, origin)
+            tgt_w = m.next_pos(f, phase) + origin.unsqueeze(1)
+        else:  # planner targets: world points of the estimated frame they were generated in (+ the frozen landing targets of "surface": ``planned_targets``)
+            tgt_w, mask = planned[:2]
+            frozen = tuple(planned[2:4]) if len(planned) > 2 else None
+        t["track_planned_contact"] = planned_contact_reward(bp, bR, pel_R, tgt_w, mask, P["track_planned_contact"]["sigma"], self.planned_form,
+                                                            getattr(self, "link_surface", None), frozen, contact.detach() if self.planned_form == "surface" else None)
         if "track_contact_target" in P:  # per-body pull to the current / imminent contact (``rewards.track_contact_target``; target mode link / point / surface)
             mode = P["track_contact_target"].get("target", "link")
             tgt, tv = m.link_target(f, phase, mode)

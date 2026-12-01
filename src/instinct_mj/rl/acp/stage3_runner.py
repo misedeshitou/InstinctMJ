@@ -340,7 +340,8 @@ class ACPStage3Runner(ACPRunner):
             Ss.append(S), As.append(a), Ls.append(logits), Hard.append(hard.detach())
         return {"S0": unflatten_state(s["s"]), "S": S, "Ss": Ss, "As": As, "Aps": Aps, "Aps2": Aps2, "Ls": Ls, "Pw": Pw, "Pb": Pb, "Hard": Hard, "Fks": Fks,
                 "lp_hist": lp_hist, "ep0": s["ep_step"].float(), "xi": xi, "xi_n": xi_n, "gpos": gpos, "gyaw": gyaw, "tile": s["tile"],
-                "f0": s["f"], "phase": s["phase"], "origin": s["origin"], "contact_prev0": s["contact_prev"]}  # fmt: skip
+                "f0": s["f"], "phase": s["phase"], "origin": s["origin"], "contact_prev0": s["contact_prev"],
+                "frz0": (s["frz_w"], s["frz_m"]) if "frz_w" in s else None}  # fmt: skip
 
     # ------------------------------------------------------------------------------------------------
     def _fit_critic(self, critic, opt, X: torch.Tensor, targets: torch.Tensor, graph: bool = False) -> torch.Tensor:
@@ -383,7 +384,7 @@ class ACPStage3Runner(ACPRunner):
         rep = lambda x: x.unsqueeze(0).expand(HZ, *x.shape).flatten(0, 1)  # noqa: E731
         S_all = tuple(flat([St[i] for St in Ss]) for i in range(6))
         fk_all = tuple(torch.stack([F_[i] for F_ in im["Fk"]]).flatten(0, 1) for i in range(4))  # kin.forward_all of S_all
-        planned = (torch.stack([p[0] for p in im["Ptgt"][1:]]).flatten(0, 1), torch.stack([p[1] for p in im["Ptgt"][1:]]).flatten(0, 1))
+        planned = mdp.planned_targets(im["Ptgt"][1:], torch.sigmoid(torch.stack(Ls)), im["frz0"])
         eta_rew = im["eta_rew"] if torch.is_tensor(im["eta_rew"]) else torch.tensor(im["eta_rew"], device=dev)
         qd_start = torch.cat((S0[5].unsqueeze(0), torch.stack([St[5] for St in Ss[:-1]])), 0).flatten(0, 1)
         r, d, terms = self.reward_term(S_all, qd_start, flat(Fs), rep(phase), rep(origin), flat(As), flat(Aps), flat(Aps2), rep(xi), flat(Ls),
@@ -418,9 +419,9 @@ class ACPStage3Runner(ACPRunner):
         S_all = tuple(flat([St[i] for St in Ss]) for i in range(6))
         stack_fk = lambda fks: tuple(torch.stack([F_[i] for F_ in fks]).flatten(0, 1) for i in range(4))  # noqa: E731  (kin.forward_all of states, step-major)
         fk_all, fk_start = stack_fk(im["Fks"][1:]), stack_fk(im["Fks"][:-1])  # of S_all, and of S_start (S_0 .. S_{H-1})
-        planned = (torch.stack([p[0] for p in im["Pw"][1:]]).flatten(0, 1), torch.stack([p[1] for p in im["Pw"][1:]]).flatten(0, 1))
         qd_start = torch.cat((S0[5].unsqueeze(0), torch.stack([St[5] for St in Ss[:-1]])), 0).flatten(0, 1)
         C = torch.sigmoid(torch.stack(im["Ls"]))  # (H, B, 9) contact probabilities of the transitions' end states
+        planned = mdp.planned_targets(im["Pw"][1:], C, im["frz0"])  # (+ the frozen targets of "surface")
         C_prev = torch.cat((im["contact_prev0"].unsqueeze(0), C[:-1]), 0)  # the first transition: the measured contact of its start state
         S_start = tuple(torch.cat((S0[i].unsqueeze(0), torch.stack([St[i] for St in Ss[:-1]])), 0).flatten(0, 1) for i in range(6))
         bp_s, bR_s, _, _ = mdp.base_of(fk_start)

@@ -174,12 +174,37 @@ def track_body_ang_vel(env: ManagerBasedRlEnv, command_name: str, sigma: float =
     return torch.exp(-err / sigma**2)
 
 
-def track_planned_contact(env: ManagerBasedRlEnv, command_name: str, sigma: float = 1.0) -> torch.Tensor:
+def track_planned_contact(env: ManagerBasedRlEnv, command_name: str, sigma: float = 1.0, form: str = "legacy") -> torch.Tensor:
     """exp(-sum_b m_b |p_exec,B_b - p^_b|^2 / (sigma_c^2 max(1, sum_b m_b))), m_b = valid contact target mask.
 
-    Stage 1 evaluates it against the reference contact targets (``AcpReferenceContacts``); Stage 2/3 weight it (1.5)."""
+    Stage 1 evaluates it against the reference contact targets (``AcpReferenceContacts``); Stage 2/3 weight it (1.5).
+    ``form`` "surface" (``ACP_PLANNED_CONTACT=surface``): per-body kernel on the distance of the target to the collision surface of the link, a body in
+    contact (measured flags) held to its frozen landing target (``rl/acp/mdp.planned_contact_reward`` / ``freeze_targets``, the formula the runner and the
+    imagination use). The frozen targets live on the command term and advance once per call (a weight-0 term is not called by the reward manager);
+    they are cleared when the episode length of an env does not grow (a new episode)."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     robot: Entity = term.robot
+    if form == "surface":
+        from mjlab.utils.lab_api.math import matrix_from_quat
+
+        from instinct_mj.rl.acp.link_surface import link_surface
+        from instinct_mj.rl.acp.mdp import freeze_targets, planned_contact_reward
+        from instinct_mj.rl.acp.robot_profile import env_profile
+
+        surf = link_surface(env_profile(env), env.device, bool(getattr(env.cfg, "simplified_collision", True)))
+        _, mask = term.targets(estimated=False)
+        tgt_w = term.ref_target_pos_w
+        threshold = env.reward_manager.get_term_cfg("track_contact_label").params.get("force_threshold", 1.0)
+        kappa = measured_contact_flags(env, command_name, threshold).float()
+        length = env.episode_length_buf
+        frozen = getattr(term, "_ptc_frozen", None)
+        if frozen is not None:  # new episodes (the length did not grow) start without frozen targets
+            frozen = (frozen[0], frozen[1] & (length > term._ptc_length).unsqueeze(-1))
+        term._ptc_frozen = frozen = freeze_targets(frozen, tgt_w, mask, kappa)
+        term._ptc_length = length.clone()
+        ids = term.contact_body_ids
+        body_R = matrix_from_quat(robot.data.body_link_quat_w[:, ids])
+        return planned_contact_reward(robot.data.body_link_pos_w[:, ids], body_R, None, tgt_w, mask, sigma, "surface", surf, frozen, kappa)
     target_b, mask = term.targets(estimated=False)
     exec_b = to_base_yaw_frame(
         robot.data.body_link_pos_w[:, term.contact_body_ids], term.base_pos_w, term.base_quat_w
