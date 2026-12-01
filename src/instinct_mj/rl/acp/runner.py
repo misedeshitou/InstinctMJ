@@ -193,6 +193,30 @@ def pad_state_dict(state: dict, current: dict, pad: int, what: str) -> dict:
     return out
 
 
+class PlannerTargetVisualizer:
+    """Debug-vis overlay of the Attention Contact Planner's predicted contact points, for visual comparison in ``instinct-play``
+    videos (env var ``ACP_SHOW_PLANNER_TARGETS=1``; off by default, no cost to normal play/training). Draws a sphere at every
+    occupied (``occupancy > 0.5``, the planner's own top-1 decode) predicted contact point of the visualized env(s), refreshed
+    every ``policy()`` call of ``ACPRunner.get_inference_policy``. Registered into ``env.manager_visualizers`` (the same hook
+    ``ManagerBasedRlEnv.render`` uses for the motion-reference ghost robot), so it also renders into headless/EGL video capture."""
+
+    def __init__(self):
+        self._tgt_w: torch.Tensor | None = None
+        self._valid: torch.Tensor | None = None
+
+    def update(self, tgt_w: torch.Tensor, valid: torch.Tensor) -> None:
+        self._tgt_w, self._valid = tgt_w.detach(), valid.detach()
+
+    def debug_vis(self, visualizer) -> None:
+        if self._tgt_w is None:
+            return
+        for i in visualizer.get_env_indices(self._tgt_w.shape[0]):
+            pts, occ = self._tgt_w[i].cpu().numpy(), self._valid[i].cpu().numpy()
+            for b in range(pts.shape[0]):
+                if occ[b]:
+                    visualizer.add_sphere(center=pts[b], radius=0.035, color=(1.0, 0.1, 0.1, 0.9))
+
+
 class ACPRunner:
     """Trainer / play-time policy holder of the task (registered as the task's ``runner_entry_point``).
 
@@ -448,6 +472,7 @@ class ACPRunner:
         # which termination term ended the episodes, per clip family (a step can fire several terms; "nonfinite": the blown-up simulations)
         self._term_names = list(self.unwrapped.termination_manager.active_terms) + ["nonfinite"]
         self._family_terms = torch.zeros(len(self._term_names), len(self.family_names), device=device)
+        self._end_fail = "clip_end_xy_far" in self._term_names  # ACP_EVAL_TERMS: reaching the clip end off the goal is a failure, not a clip-end time-out
         self.hist_age =self.unwrapped.episode_length_buf.clone() if c["real_ref_inject_eps"] > 0 else None  # steps since the last reset OR injection
         self.writer = SummaryWriter(log_dir=self.log_dir) if self.log_dir is not None else None
         self._build_fns()
@@ -803,6 +828,9 @@ class ACPRunner:
             done_ids = done.nonzero(as_tuple=False).squeeze(-1)
             if self.reset_bins is not None:  # official ReturnSampler: the frame before the step, the reward and how the episode ended; a step that times out AND terminates counts as the time-out
                 fell, clip_end_hit, timed_out = episode_end_flags(terminated, time_out, at_clip_end | self.unwrapped.termination_manager.get_term("dataset_exhausted").bool(), done, bad)
+                if self._end_fail:  # (episode_end_flags counts a terminated clip-end step as the clip end)
+                    missed = self.unwrapped.termination_manager.get_term("clip_end_xy_far").bool() & done
+                    fell, clip_end_hit = fell | missed, clip_end_hit & ~missed
                 start = self.motion.clip_start[clip]
                 self.reset_bins.record(clip, f - start, f1 - start, r_sim, fell, clip_end_hit, timed_out)
             if self.recorder is not None:
@@ -1723,7 +1751,8 @@ class ACPRunner:
     def get_inference_policy(self, device=None):
         """Observation (flat ``policy`` group) -> action, as ``OnPolicyRunner.get_inference_policy``. With ``contact_source`` != "reference"
         (Stage 2 / 3) the contact targets of the observation are replaced by the planner's from the env's current planner observation
-        (full planner -> tracker; the Stage 1 policy reads the reference targets of the env)."""
+        (full planner -> tracker; the Stage 1 policy reads the reference targets of the env). ``ACP_SHOW_PLANNER_TARGETS=1``: also decode
+        the planner's targets to world points and push them to a ``PlannerTargetVisualizer`` (see its docstring) for play videos."""
         self.eval_mode()
         if device is not None:
             self.ac.to(device)
@@ -1733,8 +1762,21 @@ class ACPRunner:
         if self.planner is None:
             return lambda x: self.ac.act_inference(self.normalizers["policy"](x))
 
+        show_targets = os.environ.get("ACP_SHOW_PLANNER_TARGETS", "0") == "1"
+        if show_targets:
+            self.unwrapped.manager_visualizers["acp_planner_targets"] = PlannerTargetVisualizer()
+
         def policy(x):
-            x, _ = self.plan_contacts(x, self.env.get_observations()[1]["observations"]["planner"], 1.0)
+            planner_obs = self.env.get_observations()[1]["observations"]["planner"]
+            points = planner_obs.view(-1, SCAN_DIM, 3)
+            tgt, valid = AttentionContactPlanner.decode(self.planner(x[:, :self.planner_proprio], x[:, self.goal_slice], points), points)
+            mixed, _ = mix_contacts(x[:, self.targets_slice], tgt.flatten(1), 1.0)
+            x = x.clone()
+            x[:, self.targets_slice] = mixed
+            if show_targets:  # same est_pos / est_yaw -> world conversion as sync_env_reward's track_planned_contact term
+                sensor = self.unwrapped.scene["height_scanner"]
+                tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt)
+                self.unwrapped.manager_visualizers["acp_planner_targets"].update(tgt_w, valid)
             return self.ac.act_inference(self.normalizers["policy"](x))
 
         return policy
