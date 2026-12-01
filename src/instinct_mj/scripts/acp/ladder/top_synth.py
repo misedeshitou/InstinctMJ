@@ -381,6 +381,9 @@ def main():
     ap.add_argument("--blend", type=float, default=0.4)
     ap.add_argument("--depth", type=float, default=1.6, help="platform depth behind the ladder top [m]")
     ap.add_argument("--width", type=float, default=2.0)
+    ap.add_argument("--plat-shift", type=float, default=0.0, help="v9: move the platform part of the reference (root, feet, hands off the "
+                    "rails) this far towards the ladder, ramped in over the swing of the first foot onto the platform [m]: shorter "
+                    "step-over strides; the face moves with --edge")
     ap.add_argument("--edge", type=float, default=0.15, help="platform front face behind the rung line at the platform height [m]; the rails (3 cm deep) and a hand wrapped round them (wrist capsule r 3.9 cm) fit in front of it")
     ap.add_argument("--late-weight", type=float, default=4.0, help="cost per second of reversed reference climbing before the step-over")
     ap.add_argument("--reach", type=float, default=0.58, help="max shoulder-to-rail-grip distance during a rail hold [m]")
@@ -568,6 +571,7 @@ def main():
         Qm = np.zeros((n_top, Q.shape[1]))
         Pm = np.zeros((n_top, 4, 3))
         alpha_limb = np.repeat(alpha[:, None], 4, 1)
+        w_rail = np.zeros((Tr, 4))
         for kk_ in (2, 3):
             on_rail = sr[:, kk_] == RAIL
             last = -10 ** 6
@@ -575,7 +579,25 @@ def main():
                 if on_rail[t]:
                     last = t
                 w_ = 1.0 if on_rail[t] else max(0.0, 1.0 - (t - last) / 15.0)
+                w_rail[t, kk_] = w_
                 alpha_limb[t, kk_] = w_ * 1.0 + (1 - w_) * alpha[t]
+        # --plat-shift: ramp 0 -> 1 over the swing of the first foot that lands on the platform (reference frames)
+        ramp_sh = np.zeros(Tr)
+        if args.plat_shift > 0:
+            sw = []
+            for kk_ in (0, 1):
+                hs_ = rf["holds"][kk_]
+                p0_ = [h_[0] for h_ in hs_ if h_[2] == PLAT and h_[1] > tr]
+                if not p0_:
+                    continue
+                f0_ = min(p0_)
+                prev_ = [h_[1] for h_ in hs_ if h_[1] <= f0_ and h_[2] != PLAT]
+                sw.append((f0_, max(prev_) if prev_ else max(tr, f0_ - 25)))
+            if sw:
+                f0_, s0_ = min(sw)
+                s0_ = max(s0_, tr)
+                for t in range(Tr):
+                    ramp_sh[t] = float(min_jerk((t - s0_) / max(1, f0_ - s0_)))
         for i, t in enumerate(range(tr, Tr)):
             a = alpha[t]
             Qm[i, :3] = map_pos(rf["q"][t, :3], a)
@@ -583,6 +605,11 @@ def main():
             Qm[i, 7:] = rf["q"][t, 7:]
             for kk_ in range(4):
                 Pm[i, kk_] = map_pos(rf["P"][t, kk_], alpha_limb[t, kk_])
+            if args.plat_shift > 0 and ramp_sh[t] > 0:
+                sh3 = np.zeros(3); sh3[:2] = -args.plat_shift * ramp_sh[t] * np.asarray(dirh_o, float)[:2]
+                Qm[i, :3] += sh3
+                for kk_ in range(4):
+                    Pm[i, kk_] += sh3 * (1.0 - w_rail[t, kk_])
         # geometry of the top: platform top at E_w, rails extended, rungs below the platform
         zE = float(E_w[2])  # python float (yaml)
         face_u = float(E_w[:2] @ dirh_o) + args.edge

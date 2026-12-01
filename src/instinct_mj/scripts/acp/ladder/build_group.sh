@@ -3,7 +3,10 @@
 #   rp1_ladder_fit -> rp1_ladder_pin -> extend_climb -> top_synth -> mount_synth -> prepend_walk -> fix_rails -> depen -> check_pen
 #   -> label_contacts -> ladder_qa
 # usage: bash build_group.sh <name> <lean deg> [spacing scale]   e.g.  bash build_group.sh lean25 25   /  bash build_group.sh lean25_s08 25 0.8
-# EXT_ARGS: extra extend_climb options (v7 lean20: --max-rot 18). writes $WORK/ladder_<name>_$VER (default v6); the fit is shared ($WORK/ladder_<name>/fit, made once), the pinned clips go to
+# EXT_ARGS: extra extend_climb options (v7 lean20: --max-rot 18). EXT_FROM=<dir>: reuse that extend_climb output (e.g. a v7 stages/ext)
+# instead of fit / pin / extend. TOP_ARGS: extra top_synth options (v9: --edge 0.06). MOUNT=source (v6/v7) | synth (mount_synth) |
+# stair (v9, mount_stair: stand still, hands, stair step onto the first rung; MOUNT_ARGS). HANDS=capsule (v1-v7, v9: the training robot
+# has no hand, the wrist is attached when near a bar) | dh116s (v8): depen / check_pen / ladder_qa hand model. writes $WORK/ladder_<name>_$VER (default v6); the fit is shared ($WORK/ladder_<name>/fit, made once), the pinned clips go to
 # $WORK/ladder_<name>_pin_$VER and the intermediate stages (ext / top / mount / walk) to $WORK/ladder_<name>_${VER}_stages.
 set -e
 NAME=$1
@@ -21,6 +24,13 @@ PIN=$WORK/ladder_${NAME}_pin_$VER
 OUT=$WORK/ladder_${NAME}_$VER
 W=$WORK/ladder_${NAME}_${VER}_stages
 CLIPS=$(ls $SRC/ladder_climbing_up_start_*.npz | grep -v R_008)
+HANDS=${HANDS:-capsule}
+if [ -n "$EXT_FROM" ]; then
+  test ! -e $W || mv $W $W.old.$$
+  mkdir -p $W
+  echo "== [$NAME] extend_climb output reused: $EXT_FROM"
+  cp -r $EXT_FROM $W/ext
+else
 if [ ! -e $FIT/metadata.yaml ]; then
   echo "== [$NAME] rp1_ladder_fit --lean $LEAN --spacing-scale $SCALE"
   python $S/rp1_ladder_fit.py --out $FIT --lean $LEAN --spacing-scale $SCALE $CLIPS
@@ -66,9 +76,13 @@ for e in ms["motion_files"]:
 yaml.safe_dump(md, open(dst / "metadata.yaml", "w"), sort_keys=False)
 EOF2
 fi
-echo "== [$NAME] top_synth (top platform + climbing onto it, reversed soma down_start_over / through)"
-python $S/top_synth.py --data $W/ext --out $W/top --ref-dir $SRC
-if [ "${MOUNT:-source}" = synth ]; then
+fi
+echo "== [$NAME] top_synth (top platform + climbing onto it, reversed soma down_start_over / through) $TOP_ARGS"
+python $S/top_synth.py --data $W/ext --out $W/top --ref-dir $SRC $TOP_ARGS
+if [ "${MOUNT:-source}" = stair ]; then
+  echo "== [$NAME] mount_stair (stand still, hands grab, stair step onto the first rung) $MOUNT_ARGS"
+  python $S/mount_stair.py --data $W/top --out $W/mount --walk $WALK --walk-clip walk_forward_stop_003__A024 $MOUNT_ARGS
+elif [ "${MOUNT:-source}" = synth ]; then
   echo "== [$NAME] mount_synth (foot first, then the hands)"
   python $S/mount_synth.py --data $W/top --out $W/mount
 else
@@ -81,11 +95,11 @@ echo "== [$NAME] fix_rails"
 python $S/fix_rails.py $W/walk
 echo "== [$NAME] depen"
 test ! -e $OUT || mv $OUT $OUT.old.$$
-bash $S/depen_par.sh $W/walk $OUT  # one depen.py process per clip
+bash $S/depen_par.sh $W/walk $OUT --hands $HANDS $DEPEN_ARGS  # one depen.py process per clip
 echo "== [$NAME] check_pen"
-python $S/check_pen.py $OUT
+python $S/check_pen.py $OUT --hands $HANDS
 echo "== [$NAME] label_contacts"
 python -m instinct_mj.scripts.acp.label_contacts --dataset $OUT --robot rp1 --overwrite 2>&1 | grep -v "Warp CUDA" | tail -14
 echo "== [$NAME] ladder_qa"
-python $S/ladder_qa.py $OUT --frames --json $OUT/qa.json
+python $S/ladder_qa.py $OUT --frames --json $OUT/qa.json --hands $HANDS
 echo "== [$NAME] DONE"
