@@ -1,6 +1,6 @@
 """Grow the stones of a stepping-stone pit dataset (``stepstones_pit``) to at least two RP1 feet, the motions unchanged.
 
-    python -m instinct_mj.scripts.acp.stepstones_grow --data <stepstones pit dataset> --out <dir> [--x 0.27 --y 0.20 --gap 0.05]
+    python -m instinct_mj.scripts.acp.stepstones_grow --data <stepstones pit dataset> --out <dir> [--x 0.25 --y 0.18 --gap 0.20]
 
 An RP1 foot (its collision capsules) is 0.23 m x 0.08 m, the stones of the AMASS stepping-stone clips are 0.04-0.26 m x 0.02-0.14 m (median 0.20 x 0.08).
 Per clip (the platforms and the pit floor stay):
@@ -8,9 +8,11 @@ Per clip (the platforms and the pit floor stay):
 1. Stones = the boxes standing on the pit floor. Foot stances = the contact runs of the sidecar (bridged over 3 frames, at least 4 frames) whose mean
    contact point is within the stone footprint + ``--margin`` and whose median contact height is within ``--top-band`` of its top.
 2. Required box of a stone = its footprint united with the xy extent of the foot capsules of its stances that are within ``--top-band`` of its top
-   (heel / toe while the foot rolls). It never shrinks below that.
-3. Target: at least ``--x`` (fore-aft) x ``--y`` (lateral), centred on the required box. Two stones closer than ``--gap`` (edge to edge) are split
-   along the axis they are more apart on, half way between their required boxes; a stone blocked on one side grows to the other.
+   (heel / toe while the foot rolls). It gives way only to a split (3.) or a clearance cut (4.), never below the old footprint.
+3. Target: at least ``--x`` (fore-aft) x ``--y`` (lateral) and ``--area`` (two RP1 feet), centred on the required box. Two stones closer than
+   ``--gap`` (edge to edge) are split along the axis their old footprints are more apart on, half way between them: never into an old
+   footprint (old stones closer than that stay as close), but into the stance feet around it if needed (a toe / heel then overhangs the
+   edge, as on the old stone). A stone blocked on one side grows to the other; one cut short on one axis grows longer on the other to keep --area.
 4. Clearance: every frame of the reference is posed and the signed distance of every collision geom of the robot to every stone is measured
    (``mj_geomDistance``). A stone that the reference now enters, at a point over its grown part, deeper than ``--pen`` past what it entered the
    original stone (a swing foot over a grown corner, a foot on a platform or a lower stone beside a grown higher one) loses the side facing that
@@ -130,27 +132,38 @@ class Robot:
         return dist, wit
 
 
-def resolve(req: np.ndarray, B: np.ndarray, lim: np.ndarray, args) -> np.ndarray:
-    """Grow every stone to the target within its limits; split stones closer than --gap along the axis they are more apart on."""
+def resolve(req: np.ndarray, old: np.ndarray, B: np.ndarray, lim: np.ndarray, args) -> np.ndarray:
+    """Grow every stone to the target within its limits; split stones closer than --gap along the axis they are more apart on.
+    A stone cut short on one axis grows longer on the other to keep --area."""
     S = len(req)
+
+    def put(j: int, ax: int, length: float) -> None:
+        B[j, 2 * ax: 2 * ax + 2] = place(tuple(req[j, 2 * ax: 2 * ax + 2]), length, tuple(lim[j, 2 * ax: 2 * ax + 2]))
+
     for _ in range(50):
         for j in range(S):
-            for ax, length in ((0, args.x), (1, args.y)):
-                B[j, 2 * ax: 2 * ax + 2] = place(tuple(req[j, 2 * ax: 2 * ax + 2]), length, tuple(lim[j, 2 * ax: 2 * ax + 2]))
+            put(j, 0, args.x)
+            put(j, 1, args.y)
+            for ax in (0, 1, 0):  # area: the longer side first, then the other one
+                lx, ly = B[j, 1] - B[j, 0], B[j, 3] - B[j, 2]
+                if lx * ly < args.area - 1e-9:
+                    put(j, ax, args.area / (ly if ax == 0 else lx))
         changed = False
         for i in range(S):
             for j in range(i + 1, S):
                 if max(axis_gap(B[i], B[j], 0), axis_gap(B[i], B[j], 1)) >= args.gap - 1e-9:
                     continue
-                # split along the axis the required boxes are more apart on, half way between them; never into a required box
-                # (required boxes closer than --gap stay as close: each stone then only grows away from the other)
-                ax = int(axis_gap(req[i], req[j], 1) > axis_gap(req[i], req[j], 0))
-                a, b = (i, j) if req[i, 2 * ax] + req[i, 2 * ax + 1] < req[j, 2 * ax] + req[j, 2 * ax + 1] else (j, i)  # a below b on the axis
-                mid = (req[a, 2 * ax + 1] + req[b, 2 * ax]) / 2
-                hi_a = min(lim[a, 2 * ax + 1], max(mid - args.gap / 2, req[a, 2 * ax + 1]))
-                lo_b = max(lim[b, 2 * ax], min(mid + args.gap / 2, req[b, 2 * ax]))
+                # split along the axis the old stones are more apart on, half way between them; never into an old footprint (old stones
+                # closer than --gap stay as close), but into the stance feet around it if needed (a toe / heel then overhangs, as on the old stones)
+                ax = int(axis_gap(old[i], old[j], 1) > axis_gap(old[i], old[j], 0))
+                a, b = (i, j) if old[i, 2 * ax] + old[i, 2 * ax + 1] < old[j, 2 * ax] + old[j, 2 * ax + 1] else (j, i)  # a below b on the axis
+                mid = (old[a, 2 * ax + 1] + old[b, 2 * ax]) / 2
+                hi_a = min(lim[a, 2 * ax + 1], max(mid - args.gap / 2, old[a, 2 * ax + 1]))
+                lo_b = max(lim[b, 2 * ax], min(mid + args.gap / 2, old[b, 2 * ax]))
                 if hi_a < lim[a, 2 * ax + 1] - 1e-9 or lo_b > lim[b, 2 * ax] + 1e-9:
                     lim[a, 2 * ax + 1], lim[b, 2 * ax] = hi_a, lo_b
+                    req[a, 2 * ax + 1] = min(req[a, 2 * ax + 1], hi_a)
+                    req[b, 2 * ax] = max(req[b, 2 * ax], lo_b)
                     changed = True
         if not changed:
             return B
@@ -218,7 +231,7 @@ def grow_clip(name: str, geoms: list[dict], mo: dict, con, args, problems: list)
     cuts: list[list] = [[] for _ in range(S)]
     stuck: set[int] = set()
     for it in range(40):
-        B = resolve(req, old[:, :4].copy(), lim, args)
+        B = resolve(req, old, old[:, :4].copy(), lim, args)
         for j in stuck:  # an unclearable stone keeps its old footprint
             B[j] = old[j, :4]
         B6 = np.concatenate([B, old[:, 4:]], axis=1)
@@ -254,7 +267,7 @@ def grow_clip(name: str, geoms: list[dict], mo: dict, con, args, problems: list)
         sz = (b[1] - b[0], b[3] - b[2])
         stones.append(dict(old=[round(float(old[j, 1] - old[j, 0]), 3), round(float(old[j, 3] - old[j, 2]), 3)], new=[round(float(s), 3) for s in sz],
                            top=round(float(old[j, 5]), 4), stances=int(n_st[j]), cuts=cuts[j], kept_old=j in stuck,
-                           short=bool(sz[0] < args.x - 1e-3 or sz[1] < args.y - 1e-3)))
+                           short=bool(sz[0] * sz[1] < args.area - 1e-4)))
     # smallest gap between grown stones whose old stones were at least --gap apart (old stones that touch, e.g. one stone split in two boxes, stay touching)
     gaps = [max(axis_gap(B[i], B[j], 0), axis_gap(B[i], B[j], 1)) for i in range(S) for j in range(i + 1, S)
             if max(axis_gap(old[i], old[j], 0), axis_gap(old[i], old[j], 1)) >= args.gap]
@@ -269,7 +282,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--x", type=float, default=0.25, help="m: smallest stone length (fore-aft); an RP1 foot is 0.23 m long")
     ap.add_argument("--y", type=float, default=0.18, help="m: smallest stone width (lateral); two RP1 feet side by side are 0.16 m")
-    ap.add_argument("--gap", type=float, default=0.05, help="m: smallest edge-to-edge gap between two grown stones (closer old stones stay as close)")
+    ap.add_argument("--area", type=float, default=2 * 0.23 * 0.08, help="m2: smallest stone area (default two RP1 feet); a stone cut short on one axis grows on the other")
+    ap.add_argument("--gap", type=float, default=0.20, help="m: smallest edge-to-edge gap between two grown stones (closer old stones stay as close)")
     ap.add_argument("--margin", type=float, default=0.03, help="m: a stance is on a stone within its footprint + margin")
     ap.add_argument("--top-band", type=float, default=0.03, help="m: stance / foot parts within this of the stone top belong to it")
     ap.add_argument("--pen", type=float, default=0.005, help="m: allowed extra penetration of the reference into a grown stone")
