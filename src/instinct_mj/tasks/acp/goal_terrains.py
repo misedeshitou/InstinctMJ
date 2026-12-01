@@ -267,7 +267,7 @@ def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:
 
 def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     """Ladder leaning against a platform: 50 - 65 deg, 0.20 - 0.30 m rung distance, 1 - 2 m rung length (paper)."""
-    height = lerp(1.20, 2.00, d)  # ACP-unspecified; from 1.20 m: at 0.70 m (the top box_ascent height) the platform was mounted like a box, arm on the top, rungs unused
+    height = lerp(0.70, 1.50, d)  # ACP-unspecified
     theta = math.radians(rng.uniform(50.0, 65.0))
     pitch, length = rng.uniform(0.20, 0.30), rng.uniform(1.0, 2.0)
     x_t = 2.0

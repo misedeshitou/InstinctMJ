@@ -93,14 +93,21 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # floor, floor before / after, a 1.5 m pit along it. Per-clip beam weight 3.409460, so the beam keeps its 10.6 % share; every other source as
 # v8. 618 clips. v9 was the unfinalized intermediate step, not trained on.
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v11 (current, finalized 2026-12-01, README.md of the folder): v10 with the
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v11 (finalized 2026-12-01, trained on until v13; README.md of the folder): v10 with the
 # stepping-stone source stepstones_v4 (v1 = leg_ik_fix, then start fix and IK glitch repair) replaced by stepstones_v7 (user decision
 # 2026-12-01): the raw hhtools interaction-mesh retarget with NO IK repair at all, only the frame jumps interpolated (100 Hz despike, then
 # ``repair_glitch_frames --no-ik`` at 50 Hz), on the unchanged terrains of v4 (scripts/acp/stepstones_raw_to_acp.py); 37 clips (11 of the 48
 # retargeted clips left out by the user after the video check: joint steps of 6-16 deg per frame, and the 5 that v1 left out too). Per-clip
 # weight 40 * 4.992424 / 37 = 5.397215, so the stepping stones keep their 15.2 % share; every other source, weight, LAFAN exclusion and
 # held-out take as v10. 615 clips.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v11"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v13 (current, finalized 2026-12-01, README.md of the folder): v11 with the
+# stepping-stone terrains rebuilt (user decision 2026-12-01), the motions unchanged: stepstones_v7 -> stepstones_v10 = a pit between the stones
+# like the beam (start / end platform at the old ground height, a 1.5 m pit, every stone a column from the pit floor to its old top;
+# scripts/acp/stepstones_pit.py, = stepstones_v8) and every stone grown to at least two RP1 feet (target 0.25 x 0.18 m, area >= 0.0368 m2)
+# with >= 0.20 m between stones, cut back wherever the reference would enter it (scripts/acp/stepstones_grow.py). Same 37 clips and weights,
+# every other source, weight, LAFAN exclusion and held-out take as v11. 615 clips. v12 (pit, stones not grown) was not trained on.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v13"
 
 
 def motion_folder() -> str:
@@ -241,15 +248,14 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     episode_length_s: float = 10.0
     commands: dict = field(default_factory=lambda: acp_cfg.make_commands(require_full_clip=False))
     grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
-    eval_terminations: bool = field(default_factory=acp_cfg.eval_terminations_from_env)
-    """The terminations are the robust evaluation's success test: fall, pelvis xy > 1.0 m, xy >= 0.5 m at the clip end (``ACP_EVAL_TERMS=1``,
-    ``acp_cfg.apply_eval_terminations``); Stage 2 turns it off."""
+    fall_only: bool = field(default_factory=acp_cfg.fall_only_from_env)
+    """Only a fall ends an episode, the tracking terminations are off (``ACP_FALL_ONLY=1``, ``acp_cfg.apply_fall_only``); Stage 2 turns it off."""
     run_name: str = "rp1AcpTrackV1"
 
     def __post_init__(self):
         apply_rp1_terms(self)
-        if self.eval_terminations:
-            acp_cfg.apply_eval_terminations(self)
+        if self.fall_only:
+            acp_cfg.apply_fall_only(self)
         _set_motion_terrain(self)
         if isinstance(self.grasp, FingerGraspCfg):
             apply_finger_grasp(self)
@@ -261,8 +267,8 @@ class RP1AcpStage2V1EnvCfg(RP1AcpTrackV1EnvCfg):
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
     episode_length_s: float = 20.0
-    eval_terminations: bool = False
-    """``ACP_EVAL_TERMS`` applies to Stage 1 only: Stage 2 keeps the tracking terminations."""
+    fall_only: bool = False
+    """``ACP_FALL_ONLY`` applies to Stage 1 only: Stage 2 keeps the tracking terminations."""
     run_name: str = "rp1AcpStage2V1"
 
 

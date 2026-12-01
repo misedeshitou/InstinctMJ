@@ -105,31 +105,10 @@ def pelvis_fall(
     ref_z_margin: float = 0.15,
     ref_tilt_margin_deg: float = 20.0,
 ) -> torch.Tensor:
-    """The robot fell, however well it tracks (``ACP_EVAL_TERMS``, ``acp_env_cfg.apply_eval_terminations``): the pelvis is lower than ``fall_z`` above the motion origin
+    """The robot fell, however well it tracks (the fall-only Stage 1, ``ACP_FALL_ONLY``): the pelvis is lower than ``fall_z`` above the motion origin
     (the ground of the clip terrain) or tilted more than ``fall_tilt_deg`` from upright, as ``replay_episodes --free``. Where the reference itself is
     that low / tilted (LAFAN crouches down to 0.29 m, the lean-40 ladder clips tilt 76 deg) the limits follow it (``fall_limits``)."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     z0 = reference_origin(term.motion_reference)[:, 2]
     z_lim, cos_lim = fall_limits(term.ref_base_pos_w[:, 2] - z0, upright_cos(term.ref_base_quat_w), fall_z, fall_tilt_deg, ref_z_margin, ref_tilt_margin_deg)
     return (term.base_pos_w[:, 2] - z0 < z_lim) | (upright_cos(term.base_quat_w) < cos_lim)
-
-
-def reference_at_last_frame(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
-    """The reference of the env is at the last valid frame of its clip (N,) (``MotionLib.current_frame`` rounding, the runner's ``at_clip_end``; past the clip
-    the buffer keeps returning that frame, so ``ref_base_pos_w`` is the final reference pose)."""
-    manager = env.command_manager.get_term(command_name).motion_reference
-    buffers = list(manager.motion_buffers.values())
-    assert len(buffers) == 1, "reference_at_last_frame: one TerrainMotion buffer (as MotionLib)"
-    buf = buffers[0]
-    motion_id = buf._assigned_env_motion_selection
-    seq = buf._all_motion_sequences
-    x = (buf._motion_buffer_start_time_s + manager._timestamp.to(buf._motion_buffer_start_time_s.device)) * seq.framerate[motion_id]
-    return (torch.round(x).long() >= seq.buffer_length[motion_id].long() - 1).to(env.device)
-
-
-def clip_end_xy_far(env: ManagerBasedRlEnv, command_name: str, distance_threshold: float = 0.5) -> torch.Tensor:
-    """At the last frame of the clip the pelvis is horizontally ``distance_threshold`` or more from the final reference pelvis: the episode reached the clip
-    end but missed the goal, a FAILURE (``eval_tracker``: success = reached the end with the horizontal error below ``--xy-end`` 0.5 m)."""
-    term: AcpReferenceContacts = env.command_manager.get_term(command_name)
-    xy = (term.base_pos_w[:, :2] - term.ref_base_pos_w[:, :2]).norm(dim=-1)
-    return reference_at_last_frame(env, command_name) & (xy >= distance_threshold)
