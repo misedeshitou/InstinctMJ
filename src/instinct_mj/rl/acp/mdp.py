@@ -16,6 +16,7 @@ are those of the G1 (23 joints), kept for the scripts and the Stage 3 runner.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -29,6 +30,7 @@ from .motion import NUM_CONTACT, PELVIS, ACPMotion
 from .robot_profile import FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, wide_scan_offsets
+from instinct_mj.tasks.acp.mdp.terminations import fall_limits
 
 SCAN_NY, SCAN_NX = 11, 17  # planner scan, y-major (y outer, x inner), as the env
 TRACKER_Y, TRACKER_X = slice(2, 9), slice(4, 13)  # tracker scan = central 7 (y) x 9 (x) block
@@ -206,6 +208,8 @@ class ACPMDP:
         self.stopgrad: tuple[str, ...] = ()  # reward terms whose gradient is cut in ``reward`` (the runner sets it from ``bptt_stopgrad_terms``)
         self.soft_softness = 0.05  # softness of the imagined termination sigmoid (the runner sets it from soft_term_softness; official supermimic 0.05)
         self.tp = {n: tm.get_term_cfg(n).params for n in ("base_pos_too_far", "base_pg_too_far", "base_xy_too_far", "foot_pos_too_far")}  # the v1 failure terminations
+        # fall-only Stage 1 (``ACP_FALL_ONLY``): ``pelvis_fall`` ends the episodes, the tracking thresholds above are unreachable and contact_violation is off
+        self.fall = dict(tm.get_term_cfg("pelvis_fall").params) if "pelvis_fall" in tm.active_terms else None
         self.num_track = motion.track_p.shape[1]  # the SuperMimic tracked bodies (the contact links first); the kinematics evaluate all of them
         # nominal joint data (xi carries the per-env encoder bias)
         self.default_q = robot.data.default_joint_pos[0].to(device)
@@ -565,13 +569,26 @@ class ACPMDP:
         e_pg = self.projected_gravity_error(bR, f)
         e_xy, e_foot = self.tracking_errors(bp, f, origin, bR)
         d_v = self.violation_distance(S)
-        return {
+        out = {
             "contact_violation": torch.where(self.violation_active(f, origin), VIOLATION_D - d_v, torch.full_like(d_v, -1.0)),
             "base_pos_too_far": e_z - self.tp["base_pos_too_far"]["distance_threshold"],
             "base_pg_too_far": e_pg - self.tp["base_pg_too_far"]["projected_gravity_threshold"],
             "base_xy_too_far": e_xy - self.tp["base_xy_too_far"]["distance_threshold"],
             "foot_pos_too_far": e_foot - self.tp["foot_pos_too_far"]["distance_threshold"],
         }
+        if self.fall is not None:
+            out["contact_violation"] = torch.full_like(d_v, -1.0)
+            out["pelvis_fall"] = self.fall_excess(bp, bR, f, origin)
+        return out
+
+    def fall_excess(self, bp, bR, f, origin) -> torch.Tensor:
+        """``pelvis_fall`` of the fall-only Stage 1 (``tasks/acp/mdp/terminations.py``): the larger normalized excess (B,) of the pelvis height below its
+        limit (/ ``fall_z``) and of the tilt cosine below its limit (/ (1 - cos ``fall_tilt_deg``)); > 0 = fallen, 0 at a limit."""
+        p, m = self.fall, self.motion
+        z_lim, cos_lim = fall_limits(m.link_p[f][:, PELVIS, 2], m.link_R[f][:, PELVIS, 2, 2], p["fall_z"], p["fall_tilt_deg"], p["ref_z_margin"], p["ref_tilt_margin_deg"])
+        dz = (z_lim - (bp[:, PELVIS, 2] - origin[..., 2])) / p["fall_z"]
+        dc = (cos_lim - bR[:, PELVIS, 2, 2]) / (1.0 - math.cos(math.radians(p["fall_tilt_deg"])))
+        return torch.maximum(dz, dc)
 
     def violation_distance(self, S, fk=None) -> torch.Tensor:
         """Smallest terrain distance (B,) of the ``contact_violation`` bodies (the torso) from the exact SDF of their collision primitives (``fk``: ``kin.forward_all``)."""
@@ -627,8 +644,11 @@ class ACPMDP:
         tp = self.tp
         worst = torch.maximum(torch.maximum(e_z / tp["base_pos_too_far"]["distance_threshold"], e_pg / tp["base_pg_too_far"]["projected_gravity_threshold"]),
                               torch.maximum(e_xy / tp["base_xy_too_far"]["distance_threshold"], e_foot / tp["foot_pos_too_far"]["distance_threshold"]))
+        if self.fall is not None:  # fall-only: the tracking ratios are ~0 (thresholds 1e9); the fall as a ratio, 1 at its limit
+            worst = torch.maximum(worst, 1.0 + self.fall_excess(bp, bR, f, origin))
         alive = 1 - torch.sigmoid((worst - 1.0) / softness)
-        alive = alive * (1 - torch.sigmoid((VIOLATION_D - self.violation_distance(S, fk)) / VIOLATION_TAU) * self.violation_active(f, origin).float())
+        if self.fall is None:
+            alive = alive * (1 - torch.sigmoid((VIOLATION_D - self.violation_distance(S, fk)) / VIOLATION_TAU) * self.violation_active(f, origin).float())
         return 1 - alive
 
     def max_step_reward(self, eta_rew: float, names=None) -> float:

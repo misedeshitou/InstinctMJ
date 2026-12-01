@@ -241,10 +241,14 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     episode_length_s: float = 10.0
     commands: dict = field(default_factory=lambda: acp_cfg.make_commands(require_full_clip=False))
     grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
+    fall_only: bool = field(default_factory=acp_cfg.fall_only_from_env)
+    """Only a fall ends an episode, the tracking terminations are off (``ACP_FALL_ONLY=1``, ``acp_cfg.apply_fall_only``); Stage 2 turns it off."""
     run_name: str = "rp1AcpTrackV1"
 
     def __post_init__(self):
         apply_rp1_terms(self)
+        if self.fall_only:
+            acp_cfg.apply_fall_only(self)
         _set_motion_terrain(self)
         if isinstance(self.grasp, FingerGraspCfg):
             apply_finger_grasp(self)
@@ -256,6 +260,8 @@ class RP1AcpStage2V1EnvCfg(RP1AcpTrackV1EnvCfg):
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
     episode_length_s: float = 20.0
+    fall_only: bool = False
+    """``ACP_FALL_ONLY`` applies to Stage 1 only: Stage 2 keeps the tracking terminations."""
     run_name: str = "rp1AcpStage2V1"
 
 

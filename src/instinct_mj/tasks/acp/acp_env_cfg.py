@@ -469,6 +469,26 @@ def make_terminations() -> dict[str, DoneTermCfg]:
     }
 
 
+def fall_only_from_env() -> bool:
+    """``ACP_FALL_ONLY`` (this process only, read when the config is built): only a fall ends an episode (``apply_fall_only``); the RP1 Stage 1 reads it."""
+    return os.environ.get("ACP_FALL_ONLY", "0").strip().lower() in ("1", "on", "true", "yes")
+
+
+def apply_fall_only(cfg: "AcpTrackEnvCfg", fall_z: float = 0.4, fall_tilt_deg: float = 70.0, ref_z_margin: float = 0.15, ref_tilt_margin_deg: float = 20.0) -> None:
+    """Only a fall ends an episode: the tracking terminations (``base_pos_too_far``, ``base_pg_too_far``, ``base_xy_too_far``, ``foot_pos_too_far``) and
+    ``contact_violation`` get unreachable thresholds (they stay registered: the imagination reads their parameters, the runner logs them) and
+    ``pelvis_fall`` ends the episodes (``terminations.pelvis_fall``); the imagination (``rl/acp/mdp.py``) mirrors it. The time-outs stay."""
+    t = cfg.terminations
+    for name, key in (("base_pos_too_far", "distance_threshold"), ("base_xy_too_far", "distance_threshold"), ("foot_pos_too_far", "distance_threshold"),
+                      ("base_pg_too_far", "projected_gravity_threshold"), ("contact_violation", "threshold")):
+        t[name].params[key] = 1e9
+    t["pelvis_fall"] = DoneTermCfg(
+        func=acp_mdp.pelvis_fall,
+        time_out=False,
+        params={"command_name": CONTACTS_COMMAND, "fall_z": fall_z, "fall_tilt_deg": fall_tilt_deg, "ref_z_margin": ref_z_margin, "ref_tilt_margin_deg": ref_tilt_margin_deg},
+    )
+
+
 def make_sim() -> SimulationCfg:
     """Physics of the ACP tasks, all values explicit: 200 Hz, implicit-fast Newton solver with 10 iterations / 20 line-search iterations (the authors' MJCF
     has 50; v1 keeps the 10 / 20 of the mjlab scene layer, ``scripts/acp/measure_solver.py`` compares both), pyramidal cone, sparse Jacobian, 128 CCD

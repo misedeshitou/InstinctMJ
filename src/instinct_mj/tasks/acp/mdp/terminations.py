@@ -13,7 +13,7 @@ from mjlab.utils.lab_api.math import matrix_from_quat
 from instinct_mj.rl.acp.robot_profile import FEET, env_profile
 from instinct_mj.rl.acp.sdf_contact import VIOLATION_REF_CLEARANCE, get_violation_sdf
 
-from .commands import AcpReferenceContacts
+from .commands import AcpReferenceContacts, reference_origin
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
@@ -81,3 +81,34 @@ def projected_gravity_far_from_ref(
     ref_pg = quat_apply_inverse(term.ref_base_quat_w, gravity)
     diff = (pg[:, 2] - ref_pg[:, 2]).abs() if z_only else torch.norm(pg - ref_pg, dim=-1)
     return diff > projected_gravity_threshold
+
+
+def upright_cos(quat_w: torch.Tensor) -> torch.Tensor:
+    """Cosine of the tilt from upright (R_zz) of the orientations ``quat_w`` (w, x, y, z)."""
+    return 1.0 - 2.0 * (quat_w[..., 1] ** 2 + quat_w[..., 2] ** 2)
+
+
+def fall_limits(z_ref: torch.Tensor, cos_ref: torch.Tensor, fall_z: float, fall_tilt_deg: float, ref_z_margin: float, ref_tilt_margin_deg: float):
+    """Limits of ``pelvis_fall`` from the reference pelvis height above the motion origin and its upright cosine: (pelvis height limit, R_zz limit).
+    Where the reference itself is low / tilted the limit follows it: ``min(fall_z, z_ref - ref_z_margin)``, ``max(fall_tilt_deg, tilt_ref + ref_tilt_margin_deg)``."""
+    z_lim = torch.clamp(z_ref - ref_z_margin, max=fall_z)
+    tilt_ref = torch.rad2deg(torch.acos(cos_ref.clamp(-1.0, 1.0)))
+    cos_lim = torch.cos(torch.deg2rad(torch.clamp(tilt_ref + ref_tilt_margin_deg, min=fall_tilt_deg, max=180.0)))
+    return z_lim, cos_lim
+
+
+def pelvis_fall(
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    fall_z: float = 0.4,
+    fall_tilt_deg: float = 70.0,
+    ref_z_margin: float = 0.15,
+    ref_tilt_margin_deg: float = 20.0,
+) -> torch.Tensor:
+    """The robot fell, however well it tracks (the fall-only Stage 1, ``ACP_FALL_ONLY``): the pelvis is lower than ``fall_z`` above the motion origin
+    (the ground of the clip terrain) or tilted more than ``fall_tilt_deg`` from upright, as ``replay_episodes --free``. Where the reference itself is
+    that low / tilted (LAFAN crouches down to 0.29 m, the lean-40 ladder clips tilt 76 deg) the limits follow it (``fall_limits``)."""
+    term: AcpReferenceContacts = env.command_manager.get_term(command_name)
+    z0 = reference_origin(term.motion_reference)[:, 2]
+    z_lim, cos_lim = fall_limits(term.ref_base_pos_w[:, 2] - z0, upright_cos(term.ref_base_quat_w), fall_z, fall_tilt_deg, ref_z_margin, ref_tilt_margin_deg)
+    return (term.base_pos_w[:, 2] - z0 < z_lim) | (upright_cos(term.base_quat_w) < cos_lim)
