@@ -10,13 +10,21 @@ Per clip (pinned motion + .targets.npz):
   lead foot  = the foot that holds a rung first; second foot = the other one;
   ta         = last frame before the second foot's first rung hold with that foot on the floor (both hands and the lead foot already
                hold at ta) -> the anchor where the source climb is resumed;
-  start pose = the source frame 0 (upright standing) translated so its second foot stands where the second foot stands at ta.
+  start pose = the source frame 0 (upright standing) translated so its second foot stands where the second foot stands at ta, then
+               pushed back (away from the ladder, along out_dir) so the lead foot's horizontal reach to the first rung is at least
+               ``--min-step`` m -- the mocap often stood almost under the first rung, stepping onto it like a short hop rather than a
+               stair step. The push is capped by feasibility: the whole mount is re-solved at the full push and, if that increases the
+               worst pin error (lead foot / hands landing off their target) by more than a small margin over the un-pushed solve, at
+               3/4, 1/2, 1/4 of the push instead, keeping the largest that stays within budget (never worse than the un-pushed clip);
+               clips that already stood farther than --min-step are left alone. The 0.6 m skip guard below uses the un-pushed distance,
+               so the push itself can never cause a skip.
 Synthesised frames (``--stand`` s, ``--step`` s, then hands: ``--stagger`` s apart, ``--reach`` s each, ``--settle`` s):
-  second foot pinned on the floor all along; lead foot pinned on the floor, then a minimum-jerk step (bowed up / away from the ladder) onto
-  its rung pin of ta, then pinned; hands kept at the standing pose, then each reaches (min-jerk, bowed towards the body) onto its grip pin
-  of ta, then pinned; pelvis position min-jerk from the start pose to ta over step + hands, pelvis rotation (the tilt) only during the
-  hands phase; joints referenced by the same interpolation. Whole-body IK per frame (as rp1_ladder_pin), then the residual to the source
-  frame ta is faded in over the last ``--fade`` s so the synthesised head ends exactly on frame ta.
+  second foot pinned on the floor all along; lead foot pinned on the floor, then a minimum-jerk step (bowed up / away from the ladder,
+  the bow scaling with the step length so a pushed-back step still clears the ladder on the way up) onto its rung pin of ta, then
+  pinned; hands kept at the standing pose, then each reaches (min-jerk, bowed towards the body) onto its grip pin of ta, then pinned;
+  pelvis position min-jerk from the start pose to ta over step + hands, pelvis rotation (the tilt) only during the hands phase; joints
+  referenced by the same interpolation. Whole-body IK per frame (as rp1_ladder_pin), then the residual to the source frame ta is faded
+  in over the last ``--fade`` s so the synthesised head ends exactly on frame ta.
 Writes motions/<clip>.npz + .targets.npz (pin / track, shifted), terrains, metadata.yaml.
 """
 from __future__ import annotations
@@ -53,6 +61,10 @@ def main():
     ap.add_argument("clips", nargs="*")
     ap.add_argument("--stand", type=float, default=0.3)
     ap.add_argument("--step", type=float, default=0.8)
+    ap.add_argument("--min-step", type=float, default=0.4, help="push the stand point back from the ladder until the lead foot's step "
+                     "onto the first rung is at least this far horizontally [m], capped by IK feasibility (see module docstring)")
+    ap.add_argument("--err-margin", type=float, default=0.02, help="the pushed-back mount may land this much worse (max pin error, m) "
+                     "than the un-pushed one before the push is reduced")
     ap.add_argument("--reach", type=float, default=0.6)
     ap.add_argument("--stagger", type=float, default=0.15)
     ap.add_argument("--settle", type=float, default=0.15)
@@ -134,19 +146,22 @@ def main():
             print(f"{stem}: second foot on its rung before the hands / lead foot hold (first {first}), skipped")
             continue
         # start pose: source frame 0 translated so its second foot stands where the second foot last stood on the floor
-        q0 = q[0].copy()
-        F0 = limb_pts(q0)
+        q0_base = q[0].copy()
+        F0_base = limb_pts(q0_base)
         hang = ta > t_floor + round(0.2 * fps)  # the source second foot hangs in the air before ta: stand it below its ta position
-        G = (P[ta, kS] if hang else P[t_floor, kS]).copy(); G[2] = 0.0
-        q0[:2] += G[:2] - F0[kS, :2]
-        F0 = limb_pts(q0)
-        SL = F0[kL].copy(); SL[2] = 0.0
-        E = [track[ta, k] for k in range(4)]  # the pins of ta (lead foot rung, second foot floor, both grips)
-        E[kS] = G
-        if np.linalg.norm(E[kL] - SL) > 0.6:
-            print(f"{stem}: lead foot step {np.linalg.norm(E[kL] - SL) * 100:.0f} cm onto the first rung, skipped")
+        G0 = (P[ta, kS] if hang else P[t_floor, kS]).copy(); G0[2] = 0.0
+        q0_base[:2] += G0[:2] - F0_base[kS, :2]
+        F0_base = limb_pts(q0_base)
+        SL0 = F0_base[kL].copy(); SL0[2] = 0.0
+        E0 = [track[ta, k] for k in range(4)]  # the pins of ta (lead foot rung, second foot floor, both grips)
+        E0[kS] = G0
+        out_dir = q[ta, :3] - E0[kL]; out_dir[2] = 0.0; out_dir /= max(np.linalg.norm(out_dir), 1e-6)  # from the ladder towards the body
+        d0 = np.linalg.norm((E0[kL] - SL0)[:2])
+        if d0 > 0.6:
+            print(f"{stem}: lead foot step {d0 * 100:.0f} cm onto the first rung, skipped")
             continue
-        # timeline
+        target_back = max(0.0, args.min_step - d0)
+        # timeline (independent of the push-back)
         ns, na = round(args.stand * fps), round(args.step * fps)
         nh, nst, nse = round(args.reach * fps), round(args.stagger * fps), round(args.settle * fps)
         nb = nst + nh + nse
@@ -155,35 +170,7 @@ def main():
         N = max(N, ns + na + nst + nh + round(args.lift_after * fps) + nl)  # both hands hold before the second foot lifts
         hand_order = sorted((2, 3), key=lambda k: first[k])
         h_start = {hand_order[0]: ns + na, hand_order[1]: ns + na + nst}
-        out_dir = q[ta, :3] - E[kL]; out_dir[2] = 0.0; out_dir /= max(np.linalg.norm(out_dir), 1e-6)  # from the ladder towards the body
-        X = np.zeros((N, 4, 3)); hold = np.zeros((N, 4), bool)
-        for t in range(N):
-            X[t, kS], hold[t, kS] = G, True
-            if t < ns:
-                X[t, kL], hold[t, kL] = SL, True
-            elif t < ns + na:
-                s = (t - ns + 1) / (na + 1)
-                X[t, kL] = SL + min_jerk(s) * (E[kL] - SL) + np.sin(np.pi * s) * (np.array([0, 0, 0.10]) + 0.04 * out_dir)
-            else:
-                X[t, kL], hold[t, kL] = E[kL], True
-            for k in (2, 3):
-                t0 = h_start[k]
-                if t < t0:
-                    X[t, k] = F0[k]
-                elif t < t0 + nh:
-                    s = (t - t0 + 1) / (nh + 1)
-                    X[t, k] = F0[k] + min_jerk(s) * (E[k] - F0[k]) + np.sin(np.pi * s) * 0.05 * out_dir
-                else:
-                    X[t, k], hold[t, k] = E[k], True
-        if ta > t_floor:  # the second foot lifts at the end (min-jerk, unpinned) onto the source foot of ta
-            hold[N - nl:, kS] = False
-            for i, t in enumerate(range(N - nl, N)):
-                X[t, kS] = G + min_jerk((i + 1) / nl) * (P[ta, kS] - G)
-        # pelvis / joint references. The pelvis moves towards the ladder during the step (like stepping up a stair; an upright
-        # pelvis far from the rung leaves the lead leg straight at its knee limit); the tilt starts late in the step and ends
-        # with the hands. Joint references: lead leg over the step (bent knee as at ta), arms over the hands phase, the rest
-        # over the whole mount.
-        rot = Slerp([0, 1], Rotation.concatenate([R(q0[3:7]), R(q[ta, 3:7])]))
+        rot = Slerp([0, 1], Rotation.concatenate([R(q0_base[3:7]), R(q[ta, 3:7])]))  # push-back is translation only, rotation unaffected
         jn = [model.joint(i).name for i in range(1, model.njnt)]
         side = "left" if kL == 0 else "right"
         g_lead = np.array([n.startswith(side) and any(s in n for s in ("hip", "knee", "ankle")) for n in jn])
@@ -196,25 +183,83 @@ def main():
             if g_lead[i] and ("knee" in n or "hip_pitch" in n):
                 lo, hi = model.jnt_range[i + 1]
                 flex[i] = np.radians(args.swing_knee if "knee" in n else args.swing_hip) * (1.0 if hi > -lo else -1.0)
-        Q = np.zeros((N, q.shape[1]))
-        qi = q0.copy()
-        for t in range(N):
-            sp = min_jerk((t - ns + 1) / (na + nb // 2))
-            sr = min_jerk((t - (ns + na // 2) + 1) / (N - ns - na // 2))
-            s_lead = min_jerk((t - ns + 1) / na)
-            s_arm = min_jerk((t - (ns + na) + 1) / nb)
-            s_all = min_jerk((t - ns + 1) / (N - ns))
-            sj = np.where(g_lead, s_lead, np.where(g_arm, s_arm, s_all))
-            rp = (1 - sp) * q0[:3] + sp * q[ta, :3]
-            rq = rot([sr]).as_quat(scalar_first=True)[0]
-            jj = (1 - sj) * q0[7:] + sj * q[ta, 7:]
-            # flexion rises over the first half of the step and is released only towards the end of the mount (the pelvis
-            # reaches its rung-standing height there); a straight-knee reference with a low pelvis traps the IK at the
-            # knee-extension singularity
-            w_flex = min_jerk((t - ns + 1) / max(1, na // 2)) * (1 - min_jerk((t - (ns + na) + 1) / (N - (ns + na))))
-            jj = jj + w_flex * flex
-            qi = ik(qi, rp, rq, jj, X[t], hold[t])
-            Q[t] = qi
+
+        def attempt(back):
+            """Synthesise the mount with the stand point pushed back by ``back`` m; returns the frames and the resulting pin error."""
+            q0 = q0_base.copy()
+            G = G0.copy()
+            if back > 0:
+                q0[:2] += back * out_dir[:2]
+                G = G + back * out_dir; G[2] = 0.0
+            F0 = limb_pts(q0)
+            SL = F0[kL].copy(); SL[2] = 0.0
+            E = list(E0); E[kS] = G
+            d_step = np.linalg.norm((E[kL] - SL)[:2])
+            # the swing bow (lift + push away from the ladder) scales with the step length, so a push-back step still clears the
+            # ladder's rails/rungs on the way up instead of keeping the short step's small bow over a longer reach
+            bow_z, bow_out = 0.25 * d_step, 0.10 * d_step
+            X = np.zeros((N, 4, 3)); hold = np.zeros((N, 4), bool)
+            for t in range(N):
+                X[t, kS], hold[t, kS] = G, True
+                if t < ns:
+                    X[t, kL], hold[t, kL] = SL, True
+                elif t < ns + na:
+                    s = (t - ns + 1) / (na + 1)
+                    X[t, kL] = SL + min_jerk(s) * (E[kL] - SL) + np.sin(np.pi * s) * (np.array([0, 0, bow_z]) + bow_out * out_dir)
+                else:
+                    X[t, kL], hold[t, kL] = E[kL], True
+                for k in (2, 3):
+                    t0 = h_start[k]
+                    if t < t0:
+                        X[t, k] = F0[k]
+                    elif t < t0 + nh:
+                        s = (t - t0 + 1) / (nh + 1)
+                        X[t, k] = F0[k] + min_jerk(s) * (E[k] - F0[k]) + np.sin(np.pi * s) * 0.05 * out_dir
+                    else:
+                        X[t, k], hold[t, k] = E[k], True
+            if ta > t_floor:  # the second foot lifts at the end (min-jerk, unpinned) onto the source foot of ta
+                hold[N - nl:, kS] = False
+                for i, t in enumerate(range(N - nl, N)):
+                    X[t, kS] = G + min_jerk((i + 1) / nl) * (P[ta, kS] - G)
+            # pelvis / joint references. The pelvis moves towards the ladder during the step (like stepping up a stair; an upright
+            # pelvis far from the rung leaves the lead leg straight at its knee limit); the tilt starts late in the step and ends
+            # with the hands. Joint references: lead leg over the step (bent knee as at ta), arms over the hands phase, the rest
+            # over the whole mount.
+            Q = np.zeros((N, q.shape[1]))
+            qi = q0.copy()
+            for t in range(N):
+                sp = min_jerk((t - ns + 1) / (na + nb // 2))
+                sr = min_jerk((t - (ns + na // 2) + 1) / (N - ns - na // 2))
+                s_lead = min_jerk((t - ns + 1) / na)
+                s_arm = min_jerk((t - (ns + na) + 1) / nb)
+                s_all = min_jerk((t - ns + 1) / (N - ns))
+                sj = np.where(g_lead, s_lead, np.where(g_arm, s_arm, s_all))
+                rp = (1 - sp) * q0[:3] + sp * q[ta, :3]
+                rq = rot([sr]).as_quat(scalar_first=True)[0]
+                jj = (1 - sj) * q0[7:] + sj * q[ta, 7:]
+                # flexion rises over the first half of the step and is released only towards the end of the mount (the pelvis
+                # reaches its rung-standing height there); a straight-knee reference with a low pelvis traps the IK at the
+                # knee-extension singularity
+                w_flex = min_jerk((t - ns + 1) / max(1, na // 2)) * (1 - min_jerk((t - (ns + na) + 1) / (N - (ns + na))))
+                jj = jj + w_flex * flex
+                qi = ik(qi, rp, rq, jj, X[t], hold[t])
+                Q[t] = qi
+            Po = np.array([limb_pts(Q[t]) for t in range(N)])
+            perr = np.linalg.norm(Po - X, axis=2)[hold]
+            return {"back": back, "q0": q0, "SL": SL, "E": E, "d_step": d_step, "X": X, "hold": hold, "Q": Q, "perr": perr, "Po": Po}
+
+        base = attempt(0.0)
+        base_max = float(base["perr"].max()) if len(base["perr"]) else 0.0
+        tol = base_max + args.err_margin
+        best = base
+        if target_back > 1e-6:
+            for frac in (1.0, 0.75, 0.5, 0.25):
+                cand = attempt(target_back * frac)
+                cand_max = float(cand["perr"].max()) if len(cand["perr"]) else 0.0
+                if cand_max <= tol:
+                    best = cand
+                    break
+        q0, SL, E, d_step, X, hold, Q, perr, back = (best[k] for k in ("q0", "SL", "E", "d_step", "X", "hold", "Q", "perr", "back"))
         # fade the residual to the source frame ta in over the last --fade s (root pos, root rot, joints)
         nf = min(N - 1, round(args.fade * fps))
         d_p = q[ta, :3] - Q[-1, :3]
@@ -237,15 +282,14 @@ def main():
         tid = len(out_meta["terrains"])
         out_meta["terrains"].append({"terrain_id": tid, "terrain_file": ter["terrain_file"], "terrain_geoms": ter["terrain_geoms"]})
         out_meta["motion_files"].append({"terrain_id": tid, "motion_file": f"motions/{stem}.npz"})
-        # report: pin error of the synthesised part, residual faded in, peak limb speed
-        Po = np.array([limb_pts(Q[t]) for t in range(N)])
-        perr = np.linalg.norm(Po - X, axis=2)[hold]
-        sp = np.linalg.norm(np.diff(np.concatenate([Po, P[ta + 1:ta + 2]], 0), axis=0), axis=2).max(0) * fps
+        # report: pin error of the synthesised part (after the chosen push-back), residual faded in, peak limb speed
+        sp = np.linalg.norm(np.diff(np.concatenate([np.array([limb_pts(Q[t]) for t in range(N)]), P[ta + 1:ta + 2]], 0), axis=0), axis=2).max(0) * fps
         print(f"{stem}: lead {NAMES[kL]}, hands {NAMES[hand_order[0]]}->{NAMES[hand_order[1]]} | source head 0..{ta} ({ta / fps:.1f} s) -> "
-              f"{N} synth frames ({N / fps:.1f} s); total {len(new)} | lead step {np.linalg.norm(E[kL] - SL) * 100:.0f} cm, "
-              f"pin err p95 {np.quantile(perr, .95) * 100:.1f} max {perr.max() * 100:.1f} cm | residual faded {np.linalg.norm(d_p) * 100:.1f} cm "
-              f"{np.degrees(np.linalg.norm(d_r)):.1f} deg joints {np.degrees(np.abs(d_j).max()):.1f} deg | peak speed "
-              f"{' '.join(f'{v:.1f}' for v in sp)} m/s", flush=True)
+              f"{N} synth frames ({N / fps:.1f} s); total {len(new)} | lead step {d_step * 100:.0f} cm (+{back * 100:.0f} back, target "
+              f"+{target_back * 100:.0f}), base err {base_max * 100:.1f} cm -> chosen err {(perr.max() * 100 if len(perr) else 0.0):.1f} cm | "
+              f"pin err p95 {(np.quantile(perr, .95) * 100 if len(perr) else 0.0):.1f} max {(perr.max() * 100 if len(perr) else 0.0):.1f} cm | "
+              f"residual faded {np.linalg.norm(d_p) * 100:.1f} cm {np.degrees(np.linalg.norm(d_r)):.1f} deg joints "
+              f"{np.degrees(np.abs(d_j).max()):.1f} deg | peak speed {' '.join(f'{v:.1f}' for v in sp)} m/s", flush=True)
     with open(args.out / "metadata.yaml", "w") as fh:
         yaml.safe_dump(out_meta, fh, sort_keys=False)
 
