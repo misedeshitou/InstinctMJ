@@ -195,7 +195,7 @@ def pad_state_dict(state: dict, current: dict, pad: int, what: str) -> dict:
 
 class PlannerTargetVisualizer:
     """Debug-vis overlay of the Attention Contact Planner's predicted contact points, for visual comparison in ``instinct-play``
-    videos (env var ``ACP_SHOW_PLANNER_TARGETS=1``; off by default, no cost to normal play/training). Draws a sphere at every
+    videos (on by default for Stage 2/3 play; set ``ACP_SHOW_PLANNER_TARGETS=0`` to disable). Draws a sphere at every
     occupied (``occupancy > 0.5``, the planner's own top-1 decode) predicted contact point of the visualized env(s), refreshed
     every ``policy()`` call of ``ACPRunner.get_inference_policy``. Registered into ``env.manager_visualizers`` (the same hook
     ``ManagerBasedRlEnv.render`` uses for the motion-reference ghost robot), so it also renders into headless/EGL video capture."""
@@ -1751,8 +1751,9 @@ class ACPRunner:
     def get_inference_policy(self, device=None):
         """Observation (flat ``policy`` group) -> action, as ``OnPolicyRunner.get_inference_policy``. With ``contact_source`` != "reference"
         (Stage 2 / 3) the contact targets of the observation are replaced by the planner's from the env's current planner observation
-        (full planner -> tracker; the Stage 1 policy reads the reference targets of the env). ``ACP_SHOW_PLANNER_TARGETS=1``: also decode
-        the planner's targets to world points and push them to a ``PlannerTargetVisualizer`` (see its docstring) for play videos."""
+        (full planner -> tracker; the Stage 1 policy reads the reference targets of the env). On by default this also decodes
+        the planner's targets to world points and pushes them to a ``PlannerTargetVisualizer`` (see its docstring) for play videos;
+        ``ACP_SHOW_PLANNER_TARGETS=0`` disables it."""
         self.eval_mode()
         if device is not None:
             self.ac.to(device)
@@ -1762,7 +1763,7 @@ class ACPRunner:
         if self.planner is None:
             return lambda x: self.ac.act_inference(self.normalizers["policy"](x))
 
-        show_targets = os.environ.get("ACP_SHOW_PLANNER_TARGETS", "0") == "1"
+        show_targets = os.environ.get("ACP_SHOW_PLANNER_TARGETS", "1") == "1"  # on by default for play/eval; "0" disables
         if show_targets:
             self.unwrapped.manager_visualizers["acp_planner_targets"] = PlannerTargetVisualizer()
 
