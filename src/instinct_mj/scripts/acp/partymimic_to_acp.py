@@ -8,7 +8,7 @@ body of ``body_pos_w`` / ``body_quat_w`` (wxyz), ``terrain`` [N, 10] rows ``[cx,
   * joints: the 24-DoF RP1 (``assets/acp_rp1``) keeps the wrist roll as its single wrist joint; the 28-DoF wrist yaw / pitch are dropped
     (as ``r2r_to_acp``).
   * frame: the ACP terrain geoms are axis-aligned boxes, so the whole clip is rotated about z by minus the yaw of its first box and shifted so
-    that this box is centred at the origin (--centre path: the middle of the pelvis path instead). The heights are kept: the box was fitted to this motion, floor at z = 0.
+    that this box is centred at the origin (``--centre path``: the middle of the pelvis path instead). The heights are kept: the box was fitted to this motion, floor at z = 0.
     ``--flat``: a clip without a box (flat-ground motions, e.g. getting up) is kept: no rotation, its first base position at the origin.
   * terrain: the floor slab (top at z = 0, the whole ACP tile) and the clip's boxes, as ``terrains/<clip>.geoms.yaml`` and the matching STL; one terrain per clip.
   * height check: the median gap of the stance feet (``*_ankle_roll_link`` capsules, speed < ``STATIC_SPEED``) to the terrain under them and the
