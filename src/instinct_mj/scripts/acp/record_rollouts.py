@@ -67,7 +67,7 @@ def main() -> None:
     env = load_env_cls(args.task)(cfg=cfg, device=device)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
-    agent.update(compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
+    agent.update(planner_record_steps=1, compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
     runner.load(args.checkpoint)
     runner.setup_training()

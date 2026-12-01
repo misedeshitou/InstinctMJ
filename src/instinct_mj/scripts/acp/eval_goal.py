@@ -139,7 +139,7 @@ def main() -> None:
         import yaml
 
         agent.update({k: v for k, v in yaml.safe_load(open(saved)).items() if not isinstance(v, dict) and k in agent})
-    agent.update(compile=False, compile_policy=False)
+    agent.update(planner_record_steps=1, compile=False, compile_policy=False)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
     runner.load(args.checkpoint)
     if runner.planner is None:

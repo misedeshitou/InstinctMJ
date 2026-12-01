@@ -238,6 +238,13 @@ class ACPRunnerCfg:
     """GPU memory bound [GiB] of the (terrain type, tile) rings of the reference partition: with one tile per clip, the ring capacity is lowered to
     ``budget / (clips x sample bytes)`` when ``planner_ref_tile_capacity`` rings would not fit (RP1, 1307 clips: 1622 samples per ring instead of 5000,
     which would grow to 12 GiB and run the 32 GB card out of memory in Stage 2)."""
+    planner_record_steps: int = 0
+    """Steps of an episode the planner's recorder keeps for the hindsight labels (paper: at most 500 = 10 s). 0 (default): the longest
+    episode that can pass the success filter, min(episode cap, longest clip + 1) (``ACPRunner.longest_successful_episode``; RP1 v11 Stage 2:
+    1000 steps = 20 s), so a long clip tracked to its end is labelled to its end. The steps of a longer episode that the record cannot label
+    are dropped (``stage2.Episode.truncated``)."""
+    planner_record_budget_gb: float = 6.0
+    """GPU memory bound [GiB] of the recorder (~2 KB per env and step: 2048 envs x 1000 steps = 3.9 GiB); a longer record is cut to it."""
     planner_success_only: bool = True
     """Keep only successful episodes for the planner (paper filter). False: label every episode, a test switch for runs whose tracker
     does not finish clips yet (default True)."""

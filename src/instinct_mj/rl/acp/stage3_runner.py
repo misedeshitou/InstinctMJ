@@ -149,6 +149,11 @@ class ACPStage3Runner(ACPRunner):
         field, which nothing reads, so the reward manager is not evaluated (~17 % of an env step at 2048 envs)."""
         return self.reset_bins is not None
 
+    def longest_successful_episode(self) -> int:
+        """The reference episodes (phase 0 to the clip end, ``ACPRunner.longest_successful_episode``) or the goal episodes (``goal_episode_s``, 15 s)."""
+        goal_steps = int(round(self.goal_term.cfg.goal_episode_s / self.unwrapped.step_dt)) + 1
+        return min(int(self.unwrapped.max_episode_length), max(super().longest_successful_episode(), goal_steps))
+
     def build_analytic_mdp(self):
         c = self.cfg
         self.goal_term = self.unwrapped.command_manager.get_term("acp_goal")

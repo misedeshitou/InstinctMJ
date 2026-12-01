@@ -243,7 +243,8 @@ class G1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
 @dataclass(kw_only=True)
 class G1AcpStage2V1EnvCfg(G1AcpTrackV1EnvCfg):
     """Stage 2 (``Instinct-ACP-Stage2-G1-v1``): Stage 1 with an episode cap of 20 s. The hindsight planner labels need episodes that progress >= 90 % of a clip and
-    the longest clip is 18.7 s (with 10 s, the clips longer than 11.1 s would never produce planner samples). The planner / eta schedules live in the runner."""
+    the longest clip is 18.7 s (with 10 s, the clips longer than 11.1 s would never produce planner samples; the planner's episode record is as long, ``planner_record_steps``).
+    The planner / eta schedules live in the runner."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
     episode_length_s: float = 20.0

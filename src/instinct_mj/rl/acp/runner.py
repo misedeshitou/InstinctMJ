@@ -56,7 +56,7 @@ from .rays import ScanFloorRunningNorm
 from .robot_profile import G1, env_profile
 from .term_head import TerminationHead
 from .planner import AttentionContactPlanner, points_physical
-from .hindsight import HindsightReplay
+from .hindsight import LABEL_HORIZON, LABEL_MIN_SEGMENT, HindsightReplay
 from .stage2 import EpisodeRecorder, PartitionedReplay, PlannerTrainer, add_episodes, eta as eta_schedule, label_episode_samples, mix_contacts
 from .sim import ACPSimReader, build_mdp, dr_range_xi_stats
 from . import wm_features
@@ -396,7 +396,7 @@ class ACPRunner:
                 device, lr=c["planner_lr"], planner=self.planner, updates_per_iter=c["planner_updates_per_iter"],
                 batch_size=c["planner_batch"], sub_batches=c["planner_sub_batches"], min_entries=c["planner_min_entries"],
             )  # fmt: skip
-            self.recorder = EpisodeRecorder(self.N, device, proprio_dim=self.planner_proprio)
+            self.recorder = EpisodeRecorder(self.N, device, max_steps=self.planner_record_steps(), proprio_dim=self.planner_proprio)
             points_sensor = self.unwrapped.scene["acp_contact_points"]
             self.contact_point_ids = [points_sensor.primary_names.index(name) for name in profile.contact_links]
             self.last_contact_pos = torch.zeros(self.N, NUM_CONTACT, 3, device=device)
@@ -549,6 +549,27 @@ class ACPRunner:
         obs[:, self.targets_slice] = mixed
         return obs, use
 
+    def longest_successful_episode(self) -> int:
+        """Steps of the longest episode that can pass the planner's success filter: a reference episode starts in the first 10 % of its clip
+        and advances one frame per step (``framerate * step_dt == 1``), so it is at most the longest clip (+ 1 for the clip-end step), and the
+        episode cap bounds it. The Stage 3 runner adds its goal episodes."""
+        return min(int(self.unwrapped.max_episode_length), int(self.motion.clip_len.max()) + 1)
+
+    def planner_record_steps(self) -> int:
+        """Length of the planner's episode record (``EpisodeRecorder.max_steps``): ``planner_record_steps`` if set, else the longest episode
+        that can succeed (``longest_successful_episode``), capped by ``planner_record_budget_gb``. A shorter record still labels correctly,
+        it drops the steps of a longer episode that it cannot label (``Episode.truncated``)."""
+        c = self.cfg
+        steps = c["planner_record_steps"] or self.longest_successful_episode()
+        per_step = self.N * EpisodeRecorder.bytes_per_step(self.planner_proprio)
+        cap = max(1, int(c["planner_record_budget_gb"] * 2**30 // per_step))
+        if steps > cap:
+            print(f"[planner record] {steps} steps would need {steps * per_step / 2**30:.2f} GiB > planner_record_budget_gb {c['planner_record_budget_gb']}: "
+                  f"recording the first {cap} steps (the longer episodes are labelled up to {cap - LABEL_HORIZON - LABEL_MIN_SEGMENT} steps)", flush=True)
+            steps = cap
+        print(f"[planner record] {steps} steps ({steps * self.unwrapped.step_dt:.1f} s) x {self.N} envs = {steps * per_step / 2**30:.2f} GiB", flush=True)
+        return steps
+
     def record_episodes(self, done_ids: torch.Tensor, stats: dict) -> None:
         """Hindsight-label the episodes that just ended (successful ones, paper filter) into the planner replay."""
         c = self.cfg
@@ -559,6 +580,8 @@ class ACPRunner:
             added = dict(ref_episodes=0, goal_episodes=0, samples=0)
             for ep in episodes:
                 batch = label_episode_samples(ep)
+                if batch is None:  # truncated with no labelable step left
+                    continue
                 if ep.is_goal:
                     added["goal_episodes"] += int(self.replay.add_goal(batch, ep.terrain_type, ep.tile, ep.quality))
                 else:

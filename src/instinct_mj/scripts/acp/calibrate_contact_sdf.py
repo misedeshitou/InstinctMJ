@@ -113,7 +113,7 @@ def reference(env, out: str | None) -> None:
 def rollout(env, vec, checkpoint: str, steps: int, out: str | None) -> None:
     device = str(env.device)
     agent = load_instinct_rl_cfg(TASK).to_dict()
-    agent.update(compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32, wm_scan="planner")  # (the checkpoint was trained with the 17 x 11 world-model scan)
+    agent.update(planner_record_steps=1, compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32, wm_scan="planner")  # (the checkpoint was trained with the 17 x 11 world-model scan)
     runner = load_runner_cls(TASK)(vec, agent, None, device)
     runner.load(checkpoint)
     runner.resume_path = None  # the policy only: no sidecar (world model, bins) of the checkpoint's own dataset

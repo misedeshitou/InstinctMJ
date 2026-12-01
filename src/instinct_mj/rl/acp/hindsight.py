@@ -7,14 +7,20 @@ import math
 import torch
 
 
+LABEL_MIN_SEGMENT = 10
+"""Contact segments shorter than this many steps are dropped (Table S5)."""
+LABEL_HORIZON = 75
+"""Lookahead [steps] of the next contact onset (Table S5: 1.5 s)."""
+
+
 def label_episode(
     contact_force_z: torch.Tensor,
     body_pos_w: torch.Tensor,
     base_pos_w: torch.Tensor,
     base_yaw: torch.Tensor,
     force_threshold: float = 1.0,
-    min_segment: int = 10,
-    horizon: int = 75,
+    min_segment: int = LABEL_MIN_SEGMENT,
+    horizon: int = LABEL_HORIZON,
     footprint: tuple[tuple[float, float], tuple[float, float]] = ((-0.8, 0.8), (-0.5, 0.5)),
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """contact_force_z (T, 9), body_pos_w (T, 9, 3), base_pos_w (T, 3), base_yaw (T,), all at 50 Hz. ``contact_force_z`` is the vertical contact force [N] (paper: Fz > 1 N);

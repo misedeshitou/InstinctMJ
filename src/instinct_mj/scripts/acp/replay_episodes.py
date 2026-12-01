@@ -112,7 +112,7 @@ def main() -> None:
     saved = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "params", "agent.yaml")
     if os.path.isfile(saved):
         agent.update({k: v for k, v in yaml.safe_load(open(saved)).items() if not isinstance(v, dict) and k in agent})
-    agent.update(compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
+    agent.update(planner_record_steps=1, compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
     runner.load(args.checkpoint)
     runner.resume_path = None  # the policy only (as eval_tracker)

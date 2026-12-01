@@ -5,7 +5,7 @@ Integration contract (runner hooks)
 -----------------------------------
 Construction (``ACPRunner.setup_training``)::
 
-    self.recorder = EpisodeRecorder(N, device, max_steps=500)           # float16 proprio / points, see its docstring
+    self.recorder = EpisodeRecorder(N, device, max_steps=T)             # T: ``ACPRunner.planner_record_steps``; float16 proprio / points
     self.replay = PartitionedReplay(ref_capacity, tile_capacity, device)
     self.planner_trainer = PlannerTrainer(device, planner=self.planner)  # shares the module the frozen imagination planner uses
 
@@ -30,7 +30,10 @@ Construction (``ACPRunner.setup_training``)::
         self.unwrapped.reset(env_ids=done_ids)
 
 Reference progress must be the clip fraction at s1 (the end of a clip counts as 1.0). The recorder keeps the first ``max_steps``
-steps of an episode (paper: at most 500); the success statistics keep running on the whole episode.
+steps of an episode (paper: at most 500); the success statistics keep running on the whole episode. The runner sizes it to the longest
+episode that can succeed (``ACPRunner.planner_record_steps``: the episode cap or the longest clip, 20 s = 1000 steps for the RP1 Stage 2),
+so a long clip that is tracked to its end is labelled to its end. An episode longer than the record is ``Episode.truncated``: its last
+``LABEL_HORIZON + LABEL_MIN_SEGMENT`` stored steps are dropped, because their next contact onset may lie past the record.
 
 ``planner_update`` (once per iteration, after ``collect``, paper: ten optimizer updates per PPO iteration)::
 
@@ -59,11 +62,11 @@ from dataclasses import dataclass
 
 import torch
 
-from .hindsight import HindsightReplay, episode_success_goal, episode_success_reference, label_episode
+from .hindsight import LABEL_HORIZON, LABEL_MIN_SEGMENT, HindsightReplay, episode_success_goal, episode_success_reference, label_episode
 from .planner import NUM_BODIES, NUM_POINTS, PROPRIO_DIM, AttentionContactPlanner, GOAL_DIM, planner_loss
 
 # Table S5 / S4 constants
-MAX_EPISODE_STEPS = 500
+MAX_EPISODE_STEPS = 500  # the paper's record length (10 s), the default of ``EpisodeRecorder``; the runner passes its own
 GOAL_TRUNCATE_DIST = 0.2
 GOAL_QUALITY_MIN_DIST = 0.5
 GOAL_Z_TOL = 0.1
@@ -96,6 +99,9 @@ class Episode:
     tile: int
     num_steps: int
     """Steps of the whole episode (the stored segment holds the first ``min(num_steps, max_steps)``)."""
+    truncated: bool = False
+    """The episode ran on past the stored segment (``num_steps > max_steps`` of the recorder): the last steps of the segment cannot be
+    labelled, their next contact onset may lie beyond it (``label_episode_samples`` drops them)."""
 
     @property
     def success(self) -> bool:
@@ -113,7 +119,8 @@ class Episode:
         if not self.is_goal or self.near_idx < 0 or self.near_idx >= self.proprio.shape[0]:
             return self
         L = self.near_idx
-        return Episode(**{**self.__dict__, **{k: getattr(self, k)[:L] for k in _STEP_KEYS}})
+        # a deliberate cut inside the record (paper: the steps after reaching the goal are not supervised), not a truncation
+        return Episode(**{**self.__dict__, "truncated": False, **{k: getattr(self, k)[:L] for k in _STEP_KEYS}})
 
 
 _STEP_KEYS = ("proprio", "goal", "points", "contact_force_z", "body_pos_w", "pelvis_pos_w", "pelvis_yaw")
@@ -127,8 +134,15 @@ def goal_quality(work: float, init_xy: float) -> float:
 class EpisodeRecorder:
     """GPU-resident per-env record of the current episode (first ``max_steps`` steps) plus running success statistics.
 
-    Memory per env: ``max_steps * (939 * 2 + 40 * 4)`` bytes with the default float16 ``store_dtype`` of the planner inputs (proprio, goal,
-    points), i.e. ~1 MB; the label geometry (forces, positions, pelvis pose) stays float32."""
+    Memory: ``num_envs * max_steps * bytes_per_step`` (``bytes_per_step``: the planner inputs (proprio, goal, points) in the float16
+    ``store_dtype``, the label geometry (forces, positions, pelvis pose) float32; ~2 KB: 2048 envs x 1000 steps ~ 4 GiB)."""
+
+    @staticmethod
+    def bytes_per_step(proprio_dim: int = PROPRIO_DIM, store_dtype: torch.dtype = torch.float16) -> int:
+        """Bytes of one recorded step of one env."""
+        stored = proprio_dim + GOAL_DIM + NUM_POINTS * 3
+        label = NUM_BODIES + NUM_BODIES * 3 + 3 + 1
+        return stored * torch.empty((), dtype=store_dtype).element_size() + label * 4
 
     def __init__(self, num_envs: int, device: str = "cpu", max_steps: int = MAX_EPISODE_STEPS, store_dtype: torch.dtype = torch.float16, proprio_dim: int = PROPRIO_DIM):
         self.N, self.T, self.device = num_envs, max_steps, device
@@ -225,7 +239,7 @@ class EpisodeRecorder:
                 proprio=self.proprio[e, :L], goal=self.goal[e, :L], points=self.points[e, :L], contact_force_z=self.force[e, :L],
                 body_pos_w=self.body_pos[e, :L], pelvis_pos_w=self.pelvis[e, :L], pelvis_yaw=self.yaw[e, :L], is_goal=bool(g),
                 start_phase=sp, end_phase=mp, min_xy_ok=mx, near_idx=int(ni), init_xy=ix, work=w, terrain_type=int(tt), tile=int(ti),
-                num_steps=int(n),
+                num_steps=int(n), truncated=int(n) > self.T,
             )  # fmt: skip
             if only_successful and not ep.success:
                 continue
@@ -242,10 +256,20 @@ class EpisodeRecorder:
 # Labeling into the replay
 # ----------------------------------------------------------------------------------------------------------------------
 @torch.no_grad()
-def label_episode_samples(ep: Episode, **label_kwargs) -> dict[str, torch.Tensor]:
-    """Hindsight labels of one (already truncated) episode as a replay batch."""
+def label_episode_samples(ep: Episode, **label_kwargs) -> dict[str, torch.Tensor] | None:
+    """Hindsight labels of one (already segmented) episode as a replay batch, None if no step can be labelled.
+
+    ``ep.truncated`` (the episode ran on past the record): the label of step t needs the onsets in (t, t + horizon], and an onset needs
+    ``min_segment`` contact steps to count, so only the steps t <= L - 1 - horizon - min_segment of the L stored ones are labelled
+    correctly; the rest would read "no contact ahead" where the record merely ends. They are dropped (labelled on the whole record first,
+    so the kept labels are those of the full episode)."""
     target_pos, target_flag = label_episode(ep.contact_force_z, ep.body_pos_w, ep.pelvis_pos_w, ep.pelvis_yaw, **label_kwargs)
-    return dict(proprio=ep.proprio.float(), goal=ep.goal.float(), points=ep.points.float(), target_pos=target_pos, target_flag=target_flag)
+    L = ep.proprio.shape[0]
+    if ep.truncated:
+        L -= label_kwargs.get("horizon", LABEL_HORIZON) + label_kwargs.get("min_segment", LABEL_MIN_SEGMENT)
+        if L <= 0:
+            return None
+    return dict(proprio=ep.proprio[:L].float(), goal=ep.goal[:L].float(), points=ep.points[:L].float(), target_pos=target_pos[:L], target_flag=target_flag[:L])
 
 
 def add_episodes(replay: "PartitionedReplay", episodes: list[Episode], **label_kwargs) -> dict[str, float]:
@@ -255,6 +279,8 @@ def add_episodes(replay: "PartitionedReplay", episodes: list[Episode], **label_k
         if not ep.success or ep.proprio.shape[0] == 0:
             continue
         batch = label_episode_samples(ep, **label_kwargs)
+        if batch is None:  # truncated with no labelable step left
+            continue
         if ep.is_goal:
             kept = replay.add_goal(batch, ep.terrain_type, ep.tile, ep.quality)
             stats["goal_episodes"] += int(kept)

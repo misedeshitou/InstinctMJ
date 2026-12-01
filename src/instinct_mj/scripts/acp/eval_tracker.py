@@ -73,7 +73,7 @@ def main() -> None:
     if os.path.isfile(_saved):  # the runner options of the run the checkpoint comes from (world-model inputs, critic size, termination source)
         import yaml
         agent.update({k: v for k, v in yaml.safe_load(open(_saved)).items() if not isinstance(v, dict) and k in agent})
-    agent.update(compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
+    agent.update(planner_record_steps=1, compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
     runner.load(args.checkpoint)
     runner.resume_path = None  # the policy only: the sidecar (world model, critic, bins) is not needed and its DR-range xi encoding does not match a --mode paper env (no DR)
