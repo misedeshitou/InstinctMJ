@@ -20,7 +20,7 @@ from mjlab.managers import ManagerTermBase, SceneEntityCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse, quat_from_euler_xyz, wrap_to_pi
 
 from instinct_mj.envs.mdp.events.motion_reference import reset_robot_state_by_reference
-from instinct_mj.envs.mdp.terminations.general import dataset_exhausted
+from instinct_mj.envs.mdp.terminations.general import dataset_exhausted, illegal_reset_contact
 from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES, FEET, env_profile
 from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, NUM_LEVELS, GoalArena, GoalArenaTables
 
@@ -429,6 +429,21 @@ def projected_gravity_far_from_ref_ref_only(env: ManagerBasedRlEnv, command_name
 
 def pos_xy_far_from_ref_ref_only(env: ManagerBasedRlEnv, command_name: str, goal_command_name: str = GOAL_COMMAND, **params) -> torch.Tensor:
     return acp_terminations.pos_xy_far_from_ref(env, command_name, **params) & ~_goal_term(env, goal_command_name).is_goal
+
+
+def contact_violation_ref_only(env: ManagerBasedRlEnv, command_name: str, goal_command_name: str = GOAL_COMMAND, **params) -> torch.Tensor:
+    """``body_contact_violation`` of the reference envs only. A goal env has no reference of its own (its reference clip runs unused), so the
+    test "the reference torso is clear of the terrain" means nothing there: the get-up tiles start lying on the floor and would end at step 1.
+    The imagination of the goal rows has no such term either (``ACPStage3MDP.goal_termination``)."""
+    return acp_terminations.body_contact_violation(env, command_name, **params) & ~_goal_term(env, goal_command_name).is_goal
+
+
+class illegal_reset_contact_ref_only(illegal_reset_contact):
+    """``illegal_reset_contact`` of the reference envs only: the guard catches reference starts inside the terrain (reset noise on a contact pose).
+    The goal envs spawn on the spawn patches of their tile; on the get-up tiles they are dropped lying (``lying_height``), torso and pelvis on the floor."""
+
+    def __call__(self, env: ManagerBasedRlEnv, goal_command_name: str = GOAL_COMMAND, **params) -> torch.Tensor:
+        return super().__call__(env, **params) & ~_goal_term(env, goal_command_name).is_goal
 
 
 def feet_far_from_ref_ref_only(env: ManagerBasedRlEnv, command_name: str, goal_command_name: str = GOAL_COMMAND, **params) -> torch.Tensor:

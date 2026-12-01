@@ -120,13 +120,17 @@ def make_stage3_curriculum() -> dict[str, CurriculumTermCfg]:
 
 
 def make_stage3_terminations() -> dict[str, DoneTermCfg]:
-    """The v1 reference terminations (``acp_cfg.make_terminations``) masked to the reference envs; goal envs: the 15 s time-out and the fall."""
+    """The v1 reference terminations (``acp_cfg.make_terminations``) masked to the reference envs; goal envs: the 15 s time-out, the fall and the
+    episode cap (``time_out``, 120 s, never reached by them). ``contact_violation`` and ``illegal_reset_contact`` are masked too: the get-up tiles
+    start lying, torso and pelvis on the floor, and the goal rows of the imagination end on the fall only (``goal_termination``)."""
     terminations = acp_cfg.make_terminations()
     terminations["dataset_exhausted"].func = goal_mdp.dataset_exhausted_ref_only
     terminations["base_pos_too_far"].func = goal_mdp.pos_far_from_ref_ref_only
     terminations["base_pg_too_far"].func = goal_mdp.projected_gravity_far_from_ref_ref_only
     terminations["base_xy_too_far"].func = goal_mdp.pos_xy_far_from_ref_ref_only
     terminations["foot_pos_too_far"].func = goal_mdp.feet_far_from_ref_ref_only
+    terminations["contact_violation"].func = goal_mdp.contact_violation_ref_only
+    terminations["illegal_reset_contact"].func = goal_mdp.illegal_reset_contact_ref_only
     terminations["goal_time_out"] = DoneTermCfg(func=goal_mdp.goal_time_out, time_out=True)
     terminations["goal_fall"] = DoneTermCfg(func=goal_mdp.goal_fall, time_out=False)
     return terminations
