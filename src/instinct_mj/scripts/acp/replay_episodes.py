@@ -17,6 +17,11 @@ diagnostics of the contact / perception analysis as well: ``contact_force`` (T, 
 observation (estimated pelvis yaw frame, before the observation noise), ``ref_target`` (T, 9, 3) their world position, ``scan`` (T, 63) the
 tracker height scan of the observation, ``scan_hit`` (T, 187, 3) the hit points of the 17 x 11 critic scan (true pose; NaN for a miss).
 
+``--ref-pd``: no policy; every step the joint position targets are the reference joint positions of the current reference frame (the action that makes
+the action term's target equal to them; one control step behind with num_frames = 1), so the robot is driven by its PD actuators along the reference (no feedforward torque, the root is not
+actuated): a feasibility test of a clip in this simulation (with the hand grasp of the task), e.g. whether the ladder can be climbed at all.
+Use with ``--mode paper`` (no action delay / noise); the mode tag gets ``_refpd``.
+
 With the hand grasp of the ladder clips (``tasks/acp/grasp.py``; ``--grasp cfg`` keeps the task's setting, ``on`` / ``off`` force it) every episode also has
 ``grasp_eligible`` (T, 2) (the reference label of the hand holds a bar), ``grasp_held`` (T, 2), ``grasp_force`` (T, 2, 3) world grip force [N] of the last
 substep, ``grasp_anchor`` (T, 2, 3) and ``grip_pos`` (T, 2, 3) (terrain frame), hands in the order left / right; the summary adds the hold share, the force and
@@ -67,6 +72,7 @@ def main() -> None:
     parser.add_argument("--fall-tilt", type=float, default=70.0)
     parser.add_argument("--start-times", default=None, help="comma-separated clip times [s], one per clip of --clips (default: 0 = phase 0 for all)")
     parser.add_argument("--extra", action="store_true", help="also record the contact forces / points, torques, actions, contact targets and scans (see the docstring)")
+    parser.add_argument("--ref-pd", action="store_true", help="no policy: the joint targets are the reference joint positions (feasibility test, see the docstring)")
     parser.add_argument("--tag", default="", help="suffix of the mode tag of the output files (e.g. the start time)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--grasp", default="cfg", choices=("cfg", "on", "force", "finger", "off"),
@@ -130,8 +136,16 @@ def main() -> None:
     tm = env.termination_manager
     term_names = [n for n in tm.active_terms if n not in ("time_out", "dataset_exhausted")]
     thresholds = train_thresholds  # the training thresholds (also in --free mode, for the would-have-fired analysis)
-    mode_tag = args.mode + ("_free" if args.free else "") + args.tag
+    mode_tag = args.mode + ("_free" if args.free else "") + ("_refpd" if args.ref_pd else "") + args.tag
     joint_names = list(env.scene["robot"].joint_names)
+    if args.ref_pd:  # the action that puts the joint targets on the reference: target = scale * a + offset (mjlab JointPositionAction)
+        act_term = env.action_manager.get_term("joint_pos")
+        act_idx = torch.tensor([joint_names.index(n) for n in act_term.target_names], device=device)
+
+        def ref_action() -> torch.Tensor:
+            ref_q = cmd.motion_reference.reference_frame.joint_pos  # (N, frames, J), robot joint order
+            q = ref_q[:, min(1, ref_q.shape[1] - 1)][:, act_idx]  # the next control step when the reference carries it
+            return (q - act_term.offset) / act_term.scale
     free_q, joint_q = reader.free_q, reader.joint_q
     weights0 = mb._motion_weights.clone()
 
@@ -226,10 +240,10 @@ def main() -> None:
     steps = 0
     while steps < args.max_steps and bool(active.any()):
         S0 = reader.state()
-        a = policy(obs)
+        a = ref_action() if args.ref_pd else policy(obs)
         if args.extra:
             last_action[0] = a.clone()
-        obs, _, _, _ = vec.step(torch.clamp(a + noise * torch.randn_like(a), -20, 20))
+        obs, _, _, _ = vec.step(a + noise * torch.randn_like(a) if args.ref_pd else torch.clamp(a + noise * torch.randn_like(a), -20, 20))
         steps += 1
         S1 = reader.state()
         bad = ~torch.stack([torch.isfinite(x).flatten(1).all(-1) for x in S1]).all(0)
