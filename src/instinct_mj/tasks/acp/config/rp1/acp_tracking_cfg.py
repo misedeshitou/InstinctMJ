@@ -253,7 +253,7 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
     eval_terminations: bool = field(default_factory=acp_cfg.eval_terminations_from_env)
     """The terminations are the robust evaluation's success test: fall, pelvis xy > 1.0 m, xy >= 0.5 m at the clip end (``ACP_EVAL_TERMS``, on by default; 0 = the tracking terminations,
-    ``acp_cfg.apply_eval_terminations``); Stage 2 turns it off."""
+    ``acp_cfg.apply_eval_terminations``). Stage 2 inherits it and Stage 3 applies it to its reference envs (2026-12-02: one failure definition in all three stages)."""
     run_name: str = "rp1AcpTrackV1"
 
     def __post_init__(self):
@@ -267,12 +267,11 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
 
 @dataclass(kw_only=True)
 class RP1AcpStage2V1EnvCfg(RP1AcpTrackV1EnvCfg):
-    """Stage 2 (``Instinct-ACP-Stage2-RP1-v1``): Stage 1 with the episode cap of 20 s of ``G1AcpStage2V1EnvCfg``."""
+    """Stage 2 (``Instinct-ACP-Stage2-RP1-v1``): Stage 1 with the episode cap of 20 s of ``G1AcpStage2V1EnvCfg``. The terminations are Stage 1's
+    (``eval_terminations`` from ``ACP_EVAL_TERMS``, inherited; until 2026-12-02 Stage 2 forced the tracking terminations)."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
     episode_length_s: float = 20.0
-    eval_terminations: bool = False
-    """``ACP_EVAL_TERMS`` applies to Stage 1 only: Stage 2 keeps the tracking terminations."""
     run_name: str = "rp1AcpStage2V1"
 
 

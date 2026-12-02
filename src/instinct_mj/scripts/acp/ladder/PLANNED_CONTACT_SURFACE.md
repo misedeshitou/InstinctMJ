@@ -270,3 +270,10 @@ $$r = 1 - \frac{\sum_b \big[(1-\kappa_b)\,m_b\,(1 - e^{-d_b^2/\sigma^2}) + \kapp
 
 `ACP_CONTACT_TARGET` 默认 `surface`，`ACP_PLANNED_CONTACT` 默认 `surface`（σ 0.2），RP1 Stage 1 的 `ACP_EVAL_TERMS` 默认开。
 要旧行为：`ACP_CONTACT_TARGET=link`、`ACP_PLANNED_CONTACT=legacy`、`ACP_EVAL_TERMS=0`。这之前启动、没设这些变量的 run 都是旧行为，评测或续训时要显式设上。
+
+## 2026-12-02：修复 Stage 3 的冻结目标
+
+冻结目标（`frz_w` / `frz_m`）原来只在 `ACPRunner.sync_env_reward` 里推进。Stage 3 没有 reset bins，不算 env reward，也就从不调用它，
+所以 Stage 3 的 buffer 里冻结目标全是空的：想象 rollout 起点已经在接触中的身体（支撑脚、握着横档的手）没有落点目标，
+直到它抬起再落下。现在 `collect` 每一步都用 planner 在 S1 的目标推进冻结目标（有 planner 的 Stage 2 / 3 都一样），
+`sync_env_reward` 只读取；episode 结束或瞬移时清空（目标点也置零）。Stage 1 没有 planner，不受影响。

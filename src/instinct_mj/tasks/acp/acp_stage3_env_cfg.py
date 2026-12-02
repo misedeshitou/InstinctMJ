@@ -146,3 +146,13 @@ class AcpStage3EnvCfg(acp_cfg.AcpTrackEnvCfg):
     events: dict = field(default_factory=make_stage3_events)
     curriculum: dict = field(default_factory=make_stage3_curriculum)
     terminations: dict = field(default_factory=make_stage3_terminations)
+
+
+def apply_stage3_eval_terminations(cfg: AcpStage3EnvCfg) -> None:
+    """``ACP_EVAL_TERMS`` in Stage 3 (as Stages 1 / 2, 2026-12-02): the reference envs fail as in the robust evaluation (``acp_cfg.apply_eval_terminations``:
+    fall, pelvis xy > 1.0 m, xy >= 0.5 m at the clip end; the tracking thresholds unreachable, no contact violation). ``pelvis_fall`` / ``clip_end_xy_far`` are
+    masked to the reference envs; the goal envs keep ``goal_fall`` / ``goal_time_out``. The imagination of the reference starts mirrors the terms (``ACPMDP``
+    reads the active terminations), the goal starts keep ``goal_termination``."""
+    acp_cfg.apply_eval_terminations(cfg)
+    cfg.terminations["pelvis_fall"].func = goal_mdp.pelvis_fall_ref_only
+    cfg.terminations["clip_end_xy_far"].func = goal_mdp.clip_end_xy_far_ref_only

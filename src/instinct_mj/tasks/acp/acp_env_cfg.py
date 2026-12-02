@@ -484,7 +484,7 @@ def make_terminations() -> dict[str, DoneTermCfg]:
 
 def eval_terminations_from_env() -> bool:
     """``ACP_EVAL_TERMS`` (this process only, read when the config is built): the terminations are the evaluation's success test (``apply_eval_terminations``);
-    the RP1 Stage 1 reads it. ON by default since 2026-12-02 (unset / "1" / "on"); "0" / "off" restores the tracking terminations (runs started before
+    the RP1 Stages 1 and 2 read it, Stage 3 applies it to its reference envs (``acp_stage3_env_cfg.apply_stage3_eval_terminations``). ON by default since 2026-12-02 (unset / "1" / "on"); "0" / "off" restores the tracking terminations (runs started before
     2026-12-02 without the variable). eval_tracker / replay_episodes build the task from the current code: to evaluate such an old run under its own
     terminations, set ``ACP_EVAL_TERMS=0``."""
     raw = os.environ.get("ACP_EVAL_TERMS", "1").strip().lower()

@@ -826,8 +826,14 @@ class ACPRunner:
             goal1 = reader.goal(fps)
             r_sim = rew.sum(-1).clone()
             frz0 = (self.frz_w.clone(), self.frz_m.clone()) if self.frozen_surface else None  # the frozen targets of the start state s (the replay's imagination starts)
+            planned1 = None  # the planner's world targets at the end state S1: the frozen landing targets and the reward sync read them
+            if self.planner is not None and (self.frozen_surface or (self.env_reward and self.eta()[1] > 0)):
+                planned1 = self.planner_targets_world(obs1, extras1["observations"]["planner"])
+            if self.frozen_surface and planned1 is not None:  # advanced at every step of every stage with a planner (until 2026-12-02 only inside the reward sync,
+                # which Stage 3 never runs: its buffer held no frozen targets)
+                self.frz_w, self.frz_m = freeze_targets((self.frz_w, self.frz_m), planned1[0], planned1[1], contact)
             if self.planner is not None and self.env_reward:  # Stages 2 / 3: the env reward of the stage's own weights (eta_rew) and of the planner's targets, as the imagination (bins)
-                r_sim = self.sync_env_reward(obs1, extras1["observations"]["planner"], S1, contact)
+                r_sim = self.sync_env_reward(obs1, extras1["observations"]["planner"], S1, contact, planned1)
             if any_bad:
                 contact, goal1, r_sim = torch.where(bad[:, None], torch.zeros_like(contact), contact), torch.where(bad[:, None], goal, goal1), torch.where(bad, torch.zeros_like(r_sim), r_sim)
             f1, phase1, origin1 = self.motion.current_frame()
@@ -866,6 +872,7 @@ class ACPRunner:
                 self.hist_age = torch.where(done | inj, torch.zeros_like(ep_step), ep_step + 1)  # steps of real history since the episode start / injection
             if self.frozen_surface:  # a new episode (or a teleport) starts without frozen targets
                 self.frz_m = self.frz_m & ~(done | inj).unsqueeze(-1)
+                self.frz_w = torch.where((done | inj).view(-1, 1, 1), torch.zeros_like(self.frz_w), self.frz_w)
             self.buffer.add({
                 **({"frz_w": frz0[0], "frz_m": frz0[1]} if self.frozen_surface else {}),
                 "s": flatten_state(S), "s1": flatten_state(S1), "a": a, "a_prev": a_prev, "a_prev2": a_prev2, "contact": contact,
@@ -911,13 +918,24 @@ class ACPRunner:
             self.wm.in_norm.update(wm_in_real)
 
     @torch.no_grad()
-    def sync_env_reward(self, obs1: torch.Tensor, planner_obs1: torch.Tensor, S1, contact: torch.Tensor | None = None) -> torch.Tensor:
+    def planner_targets_world(self, obs1: torch.Tensor, planner_obs1: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """World targets (N, 9, 3) and validity (N, 9) of the planner on the observation ``obs1`` / ``planner_obs1`` (the pre-reset observation of the step's end
+        state), in the frame of the estimated pelvis pose of that state. Non-finite targets (a blown-up env) are zeroed and invalid."""
+        points = planner_obs1.view(-1, SCAN_DIM, 3)
+        tgt, valid = AttentionContactPlanner.decode(self.planner(obs1[:, :self.planner_proprio], obs1[:, self.goal_slice], points), points)
+        sensor = self.unwrapped.scene["height_scanner"]
+        tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt)
+        finite = torch.isfinite(tgt_w).all(-1)
+        return torch.where(finite.unsqueeze(-1), tgt_w, torch.zeros_like(tgt_w)), valid.bool() & finite
+
+    @torch.no_grad()
+    def sync_env_reward(self, obs1: torch.Tensor, planner_obs1: torch.Tensor, S1, contact: torch.Tensor | None = None, planned1=None) -> torch.Tensor:
         """Step reward of the real transitions with the SAME objective as the imagination (``ACPMDP.reward`` with ``eta_rew``): the env's weighted per-term rewards are rescaled by
         ``weights(eta_rew) / env weight`` (the reference-contact terms and ``track_body_pos_anchor`` fade with ``1 - eta_rew``), the env's own ``track_planned_contact`` (reference
         targets; weight 0 in Stage 2, 1.5 in Stage 3) is replaced by ``1.5 eta_rew`` x the term evaluated with the PLANNER's targets of the end state ``S1`` (planner on the
         pre-reset observation of the step, the estimated pelvis pose of the same state). Replaces the raw env reward in ``r_sim`` (replay, bins).
-        "surface" form: ``contact`` (the measured c_meas of ``S1``) switches every body between its target and its frozen landing target, and the
-        frozen targets of the envs (``frz_w`` / ``frz_m``) advance to ``S1`` (``freeze_targets``; ``collect`` clears them at the episode ends)."""
+        "surface" form: ``contact`` (the measured c_meas of ``S1``) switches every body between its target and its frozen landing target (``frz_w`` / ``frz_m``,
+        which ``collect`` has advanced to ``S1`` already and clears at the episode ends). ``planned1``: ``planner_targets_world`` of the step (None: computed here)."""
         mdp, eta = self.mdp, self.eta()[1]
         w_img = mdp.weights(torch.tensor(eta, device=self.device))
         terms = self.unwrapped.reward_manager._termwise_reward_buf["rewards"]
@@ -934,15 +952,12 @@ class ACPRunner:
                 self._warned_sync = True
                 print(f"[sync_env_reward] term {n}: env weight 0 but weight {w_new} at eta_rew={eta}: cannot be recovered from the env reward (missing in r_sim)", flush=True)
         if eta > 0:
-            points = planner_obs1.view(-1, SCAN_DIM, 3)
-            tgt, valid = AttentionContactPlanner.decode(self.planner(obs1[:, :self.planner_proprio], obs1[:, self.goal_slice], points), points)
-            sensor = self.unwrapped.scene["height_scanner"]
-            tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt)
+            tgt_w, valid = self.planner_targets_world(obs1, planner_obs1) if planned1 is None else planned1
             bp, bR = self.kin.forward(*S1)[:2]
             frozen, kappa = None, None
-            if self.frozen_surface:
+            if self.frozen_surface:  # (advanced to S1 by ``collect``)
                 kappa = self.no_contact if contact is None else contact
-                self.frz_w, self.frz_m = frozen = freeze_targets((self.frz_w, self.frz_m), tgt_w, valid, kappa)
+                frozen = (self.frz_w, self.frz_m)
             value = planned_contact_reward(bp, bR, bR[:, PELVIS], tgt_w, valid, mdp.p["track_planned_contact"]["sigma"], mdp.planned_form,
                                            getattr(mdp, "link_surface", None), frozen, kappa)
             r = r + float(w_img["track_planned_contact"]) * mdp.dt * value
