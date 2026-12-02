@@ -268,27 +268,41 @@ def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:
                     stumble=False, slip=True, params=dict(height=hb, roughness=delta))  # fmt: skip
 
 
+LADDER_RAIL_ABOVE = 1.0
+"""The ladder rails run on this far (along the ladder) above the platform top: the hands hold them while stepping onto the platform."""
+LADDER_EDGE = 0.10
+"""The platform face is this far behind the rung line at the platform height (toe room behind the top rungs)."""
+LADDER_FIRST_RUNG_MIN = 0.10
+"""Lowest rung height [m] (the rungs are laid out downwards from the platform)."""
+
+
 def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
-    """Ladder leaning against a platform: 50 - 65 deg, 0.20 - 0.30 m rung distance, 1 - 2 m rung length (paper)."""
+    """Ladder leaning against a platform: 50 - 65 deg, 0.20 - 0.30 m rung distance, 1 - 2 m rung length (paper). Laid out as the RP1 ladder
+    reference data (``scripts/acp/ladder/top_stair.py``, v10): the platform takes the place of a rung (the rungs are spaced down from the
+    platform height, so the last step onto it is one rung distance and no rung is at or above it), the rails run on ``LADDER_RAIL_ABOVE`` m
+    above the platform (leaning over it, clear of its top), and the platform face is ``LADDER_EDGE`` m behind the rung line at its height."""
     height = lerp(1.20, 2.00, d)  # ACP-unspecified; from 1.20 m: at 0.70 m (the top box_ascent height) the platform was mounted like a box, arm on the top, rungs unused
     theta = math.radians(rng.uniform(50.0, 65.0))
     pitch, length = rng.uniform(0.20, 0.30), rng.uniform(1.0, 2.0)
-    x_t = 2.0
+    x_t = 2.0  # the rung line at the platform height
     x_b = x_t - height / math.tan(theta)
-    rail_len = height / math.sin(theta)
+    top_len = height / math.sin(theta)  # along the ladder, floor -> platform height
+    rail_len = top_len + LADDER_RAIL_ABOVE
     u = np.array([math.cos(theta), math.sin(theta)])
-    boxes = [slab(-HX, HX), block(x_t, x_t + 3.5, -1.2, 1.2, 0.0, height)]
+    boxes = [slab(-HX, HX), block(x_t + LADDER_EDGE, x_t + LADDER_EDGE + 3.5, -1.2, 1.2, 0.0, height)]
     for s in (-1, 1):  # side rails 4 cm square
         c = np.array([x_b, 0.0]) + u * rail_len / 2
         boxes.append(Box(np.array([c[0], s * length / 2, c[1]]), np.array([rail_len / 2, 0.02, 0.02]), pitch_quat(-theta)))
-    t = pitch
-    while t < rail_len - 0.05:  # rungs 4 cm square
+    t, n_rungs = top_len - pitch, 0
+    while t * math.sin(theta) >= LADDER_FIRST_RUNG_MIN:  # rungs 4 cm square, downwards from the platform height
         c = np.array([x_b, 0.0]) + u * t
         boxes.append(Box(np.array([c[0], 0.0, c[1]]), np.array([0.02, length / 2, 0.02])))
-        t += pitch
+        n_rungs += 1
+        t -= pitch
     return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, 0.8))], [Patch((x_t + 1.8, 0.0, height), (0.9, 0.8))], foot=False,
                     stumble=False, slip=False, heading_any=False,
-                    params=dict(height=height, inclination_deg=math.degrees(theta), rung_distance=pitch, rung_length=length))  # fmt: skip
+                    params=dict(height=height, inclination_deg=math.degrees(theta), rung_distance=pitch, rung_length=length, rungs=n_rungs,
+                                first_rung=(t + pitch) * math.sin(theta), rail_above=LADDER_RAIL_ABOVE, edge=LADDER_EDGE))  # fmt: skip
 
 
 def build_vault(d: float, rng: np.random.Generator) -> GoalTile:

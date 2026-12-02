@@ -24,7 +24,8 @@ class RP1AcpStage3V1EnvCfg(AcpStage3EnvCfg):
     scene: AcpStage3SceneCfg = field(default_factory=lambda: make_scene_cfg(AcpStage3SceneCfg, num_envs=2048))
     robot_profile: str = RP1.name
     grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
-    """The hand grasp of the reference envs' ladder clips (the goal-reaching envs never grasp)."""
+    """The hand grasp (``ACP_GRASP``, default on): the reference envs hold the bars their ladder clips' hand labels point at, the goal-reaching envs
+    on a ladder tile the rung / rail nearest to each grip point (``GraspCfg.goal_bar_types``)."""
     run_name: str = "rp1AcpStage3V1"
 
     def __post_init__(self):

@@ -101,7 +101,7 @@ def main() -> None:
     elif args.grasp in ("on", "force") and type(getattr(cfg, "grasp", None)).__name__ != "GraspCfg":
         from instinct_mj.tasks.acp.grasp import GraspCfg
 
-        assert getattr(cfg, "grasp", None) is None, "--grasp force: run with ACP_GRASP unset (the finger hands are already in the cfg)"
+        assert getattr(cfg, "grasp", None) is None, "--grasp force: run with ACP_GRASP=1 / unset (the finger hands are already in the cfg)"
         cfg.grasp = GraspCfg()
     elif args.grasp == "finger" and type(getattr(cfg, "grasp", None)).__name__ != "FingerGraspCfg":
         raise SystemExit("--grasp finger: set ACP_GRASP=finger (the hand entities are added when the task cfg is built)")

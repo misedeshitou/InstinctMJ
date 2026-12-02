@@ -117,16 +117,19 @@ def motion_folder() -> str:
 
 
 def rp1_grasp_cfg() -> GraspCfg | None:
-    """The hand grasp of the ladder clips, ``ACP_GRASP`` (for this process only; read when the config is built), default off:
+    """The hand grasp of the ladder clips, ``ACP_GRASP`` (for this process only; read when the config is built), default on (``1``, since
+    2026-12-02; Stage 1, Stage 2 and Stage 3 all build their grasp here):
     ``finger``: the DH116S hands welded to the wrists, closing on the bar on contact, opening with the reference (``grasp.FingerGraspCfg``; adds the hand
     entities and 4 policy observations); ``1`` / ``force``: the external-force grasp (``grasp.GraspCfg``: a capped spring on xfrc_applied, 250 N per hand,
-    no hand model); ``0`` / unset: the hands push only (the capsule of the 24-DoF wrist)."""
-    mode = os.environ.get("ACP_GRASP", "0").strip().lower()
+    no hand model; also when unset); ``0`` / ``off``: the hands push only (the capsule of the 24-DoF wrist)."""
+    mode = os.environ.get("ACP_GRASP", "1").strip().lower()
     if mode == "finger":
         return FingerGraspCfg()
-    if mode in ("1", "on", "true", "yes", "force"):
+    if mode in ("0", "off", "false", "no", "none"):
+        return None
+    if mode in ("1", "on", "true", "yes", "force", ""):
         return GraspCfg()
-    return None
+    raise ValueError(f"ACP_GRASP={mode!r}: use 1 / force (default), finger or 0 / off")
 
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
@@ -241,7 +244,7 @@ def apply_rp1_terms(cfg: acp_cfg.AcpTrackEnvCfg) -> None:
 @dataclass(kw_only=True)
 class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     """Stage 1 on RP1 (``Instinct-ACP-Track-RP1-v1``): ``G1AcpTrackV1EnvCfg`` with the RP1 robot. The RP1 collision geometry is capsules only, so
-    there is no simplified-collision switch. ``grasp``: the external-force hand grasp, off unless ``ACP_GRASP=1`` (``rp1_grasp_cfg``; Stage 2 and the play cfg inherit it)."""
+    there is no simplified-collision switch. ``grasp``: the external-force hand grasp, on unless ``ACP_GRASP=0`` (``rp1_grasp_cfg``; Stage 2 and the play cfg inherit it)."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=4096))
     robot_profile: str = RP1.name

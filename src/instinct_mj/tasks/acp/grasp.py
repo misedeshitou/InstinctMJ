@@ -53,8 +53,9 @@ class GraspCfg:
     bar_min_half_length: float = 0.15
     label_bar_tol: float = 0.03
     """A labelled hand contact point within this of a bar surface is a hold on that bar [m] (label_contacts projects the point onto the terrain surface)."""
-    engage_dist: float = 0.04
-    """The grip point engages within r_hand + engage_dist of the bar surface [m]."""
+    engage_dist: float = 0.06
+    """The grip point engages within r_hand + engage_dist of the bar surface [m] (0.04 until 2026-12-02: the ladder data pins the grip point 6 cm
+    off the rung surface and depen pushes the wrist capsule out of the rung by 2-4 cm, so 10-40 % of the reference rung holds never engaged)."""
     engage_speed: float = 0.5
     """... and slower than this [m/s] (the label's v_max: a hand sweeping past is no hold)."""
     press: float = 0.0
@@ -65,8 +66,9 @@ class GraspCfg:
     """Damper [N s/m] on the grip point velocity (the bar is static)."""
     max_force: float = 250.0
     """Grip strength per hand [N]: the spring force is capped at this (RP1 39.1 kg: 0.65 mg per hand, 1.3 mg with both hands; see DESIGN.md)."""
-    break_dist: float = 0.06
-    """The hold is lost when the grip point is pulled more than this from the anchor [m] (> max_force / stiffness: only a load above max_force gets there)."""
+    break_dist: float = 0.08
+    """The hold is lost when the grip point is pulled more than this from the anchor [m] (> max_force / stiffness: only a load above max_force gets there;
+    > engage_dist: a hand that engages at the edge of the engage range is not lost at once)."""
     regrasp_delay_s: float = 0.2
     """No new hold of a hand for this long after a slip [s]."""
     contacts_command: str = "acp_reference_contacts"

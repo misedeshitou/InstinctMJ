@@ -553,7 +553,7 @@ class AcpTrackEnvCfg(InstinctRlEnvCfg):
     together with the robot entity."""
     grasp: GraspCfg | FingerGraspCfg | None = None
     """Hand grasp of the ladder bars (``grasp.py``: a capped spring between the grip point of a hand and the bar its reference contact label holds,
-    applied by ``AcpRlEnv`` before every physics substep). None (default, the G1): the hands can only push. The RP1 tasks read ``ACP_GRASP`` (default off)."""
+    applied by ``AcpRlEnv`` before every physics substep). None (default, the G1): the hands can only push. The RP1 tasks read ``ACP_GRASP`` (default on: ``1``, the external-force grasp)."""
     contact_detect: str = "force_head"
     """How c^meas of the nine contact bodies is decided (``track_contact_label``, the slippage / foot terms of Stage 3, the planner's hindsight labels): "force_head" (default) =
     the contact sensor's |F_z| > 1 N (the imagination then uses the world model's contact head, as the ACP authors' SuperMimic), "sdf" = the signed distance of the body collision
