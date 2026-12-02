@@ -4,7 +4,8 @@
 #   -> label_contacts -> ladder_qa
 # usage: bash build_group.sh <name> <lean deg> [spacing scale]   e.g.  bash build_group.sh lean25 25   /  bash build_group.sh lean25_s08 25 0.8
 # EXT_ARGS: extra extend_climb options (v7 lean20: --max-rot 18). EXT_FROM=<dir>: reuse that extend_climb output (e.g. a v7 stages/ext)
-# instead of fit / pin / extend. TOP_ARGS: extra top_synth options (v9: --edge 0.06). MOUNT=source (v6/v7) | synth (mount_synth) |
+# instead of fit / pin / extend. TOP=synth (top_synth, reversed soma descent) | stair (v10, top_stair: synthesised stair-like step-over);
+# TOP_ARGS: extra top_synth / top_stair options (v9 top_synth: --edge 0.10 --plat-shift 0.10). MOUNT=source (v6/v7) | synth (mount_synth) |
 # stair (v9, mount_stair: stand still, hands, stair step onto the first rung; MOUNT_ARGS). HANDS=capsule (v1-v7, v9: the training robot
 # has no hand, the wrist is attached when near a bar) | dh116s (v8): depen / check_pen / ladder_qa hand model. writes $WORK/ladder_<name>_$VER (default v6); the fit is shared ($WORK/ladder_<name>/fit, made once), the pinned clips go to
 # $WORK/ladder_<name>_pin_$VER and the intermediate stages (ext / top / mount / walk) to $WORK/ladder_<name>_${VER}_stages.
@@ -77,8 +78,13 @@ yaml.safe_dump(md, open(dst / "metadata.yaml", "w"), sort_keys=False)
 EOF2
 fi
 fi
-echo "== [$NAME] top_synth (top platform + climbing onto it, reversed soma down_start_over / through) $TOP_ARGS"
-python $S/top_synth.py --data $W/ext --out $W/top --ref-dir $SRC $TOP_ARGS
+if [ "${TOP:-synth}" = stair ]; then
+  echo "== [$NAME] top_stair (top platform, stepped onto like stairs: hands up the rails, rung K, platform, let go, step in) $TOP_ARGS"
+  python $S/top_stair.py --data $W/ext --out $W/top --walk $WALK $TOP_ARGS
+else
+  echo "== [$NAME] top_synth (top platform + climbing onto it, reversed soma down_start_over / through) $TOP_ARGS"
+  python $S/top_synth.py --data $W/ext --out $W/top --ref-dir $SRC $TOP_ARGS
+fi
 if [ "${MOUNT:-source}" = stair ]; then
   echo "== [$NAME] mount_stair (stand still, hands grab, stair step onto the first rung) $MOUNT_ARGS"
   python $S/mount_stair.py --data $W/top --out $W/mount --walk $WALK --walk-clip walk_forward_stop_003__A024 $MOUNT_ARGS
