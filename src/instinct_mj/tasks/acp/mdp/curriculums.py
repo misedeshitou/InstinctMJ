@@ -7,9 +7,10 @@ from typing import TYPE_CHECKING
 import torch
 from mjlab.managers import ManagerTermBase
 
+from . import failure
 from .reset_bins import ResetBins, ReturnBins
 
-CSI_SUCCESS_XY = 0.5  # m, horizontal pelvis error at the episode end below which a CSI episode can count as a success (the evaluation's ``--xy-end``)
+CSI_SUCCESS_XY = failure.FailureSpec.xy_end  # m, horizontal pelvis error at the episode end below which a CSI episode can count as a success (``clip_end_xy_far``)
 _CONTACTS_COMMAND = "acp_reference_contacts"  # (private: the package star-imports this module)
 
 if TYPE_CHECKING:
@@ -31,7 +32,7 @@ class EpisodeStart(ManagerTermBase):
     averaged (ACP-unspecified: with many parallel envs per clip, summing them makes the phases oscillate between the bounds). ACP-unspecified ``success_on_timeout``: the v1
     tasks cap the episodes at 10 s, so an episode that starts earlier than 10 s before the clip end of a long clip can never reach phase 0.99; an episode that ends by the cap
     without a failure termination counts as a success too (otherwise the phases of long clips never go below 1 - 10 s / length). ACP-unspecified: a success also needs the pelvis
-    within ``CSI_SUCCESS_XY`` (0.5 m, ``eval_tracker --xy-end``) of the reference pelvis horizontally at the episode end; the v1 terminations have no horizontal term, so without it
+    within ``CSI_SUCCESS_XY`` (0.5 m, ``clip_end_xy_far`` of the evaluation failure set) of the reference pelvis horizontally at the episode end; the v1 terminations have no horizontal term, so without it
     an episode that stays alive but stalls (e.g. in front of a vault box while the reference goes over it) would move the phase back."""
 
     def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv):
@@ -101,7 +102,7 @@ class EpisodeStart(ManagerTermBase):
                 # counted: the real episode ends (failure, clip end, cap); illegal_reset_contact and external / manual resets (no done flag) do not move the phase
                 counted = (failed | exhausted | capped) & ~term("illegal_reset_contact")
                 contacts = env.command_manager.get_term(_CONTACTS_COMMAND)
-                tracked = (contacts.base_pos_w[ended, :2] - contacts.ref_base_pos_w[ended, :2]).norm(dim=-1) < CSI_SUCCESS_XY  # ACP-unspecified: alive AND on the reference
+                tracked = ~failure.failed(failure.xy_error(contacts.base_pos_w[ended], contacts.ref_base_pos_w[ended]) / CSI_SUCCESS_XY)  # ACP-unspecified: alive AND on the reference
                 # success: no failure, on the reference, and the target phase / the clip end (short clips never reach .99 of their last frame) / the cap (``csi_success_on_timeout``)
                 success = counted & ~failed & tracked & ((end_phase >= self.csi_success_phase) | exhausted | (capped & self.csi_success_on_timeout))
                 if counted.any():

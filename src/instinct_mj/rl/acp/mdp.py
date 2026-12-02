@@ -4,7 +4,7 @@ State tuple ``S = (p, R, v, w, q, qd)`` as in ``instinct_mj.rl.supermimic.mdp`` 
 order). The *base* of the task is the PELVIS (IMU, scans, goal and contact frames, base rewards / terminations): pelvis quantities
 come from the forward kinematics of the 9 contact links (``CONTACT_LINKS``, the pelvis is one of them). Everything mirrors
 ``instinct_mj.tasks.acp``: the ``policy`` observation group (``acp_env_cfg.make_observations``), the Table 3 rewards
-(``tasks/acp/mdp/rewards.py``) and the terminations (``tasks/acp/mdp/terminations.py``); the weights, kernel scales, thresholds
+(``tasks/acp/mdp/rewards.py``) and the terminations (``tasks/acp/mdp/failure.py``, the failure tests the env terminations and the evaluation use); the weights, kernel scales, thresholds
 and noise ranges are read from the live env.
 
 The domain-randomization context ``xi`` of an env (what the world model conditions on) is laid out in ``AcpDims.xi_*``: the encoder bias
@@ -30,7 +30,7 @@ from .motion import NUM_CONTACT, PELVIS, ACPMotion
 from .robot_profile import FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, wide_scan_offsets
-from instinct_mj.tasks.acp.mdp.terminations import fall_limits
+from instinct_mj.tasks.acp.mdp import failure
 
 SCAN_NY, SCAN_NX = 11, 17  # planner scan, y-major (y outer, x inner), as the env
 TRACKER_Y, TRACKER_X = slice(2, 9), slice(4, 13)  # tracker scan = central 7 (y) x 9 (x) block
@@ -245,12 +245,12 @@ class ACPMDP:
         self.contact_acc_vel = self.p["contact_acc"].get("mode", "pos2") == "vel1"  # contact_acc from the link velocities: ``lp_hist`` carries the velocities of the states -1 and 0
         self.stopgrad: tuple[str, ...] = ()  # reward terms whose gradient is cut in ``reward`` (the runner sets it from ``bptt_stopgrad_terms``)
         self.soft_softness = 0.05  # softness of the imagined termination sigmoid (the runner sets it from soft_term_softness; official supermimic 0.05)
-        self.tp = {n: tm.get_term_cfg(n).params for n in ("base_pos_too_far", "base_pg_too_far", "base_xy_too_far", "foot_pos_too_far")}  # the v1 failure terminations
-        # evaluation terminations (``ACP_EVAL_TERMS``): ``pelvis_fall``, ``clip_end_xy_far`` and (``ACP_EVAL_Z``) ``clip_end_z_far`` added, base_xy_too_far at 1.0 m,
-        # base_pos_too_far at 1.0 m (``ACP_EVAL_Z``) or unreachable, the other thresholds above unreachable, contact_violation off
-        self.fall = dict(tm.get_term_cfg("pelvis_fall").params) if "pelvis_fall" in tm.active_terms else None
-        self.end_xy = float(tm.get_term_cfg("clip_end_xy_far").params["distance_threshold"]) if "clip_end_xy_far" in tm.active_terms else None
-        self.end_z = float(tm.get_term_cfg("clip_end_z_far").params["distance_threshold"]) if "clip_end_z_far" in tm.active_terms else None
+        # the failure terminations of the env, tested by ``tasks/acp/mdp/failure.py`` (the one definition of the env terms, this imagination and eval_tracker):
+        # the tracking set (``ACP_EVAL_TERMS=0``) or the evaluation set (pelvis_fall, pelvis xy / height, clip end); the terms switched off by an unreachable
+        # threshold are left out. contact_violation has its own smooth hazard (``violation_on``; off under ``ACP_EVAL_TERMS``)
+        self.fail_params = failure.term_params_of(tm)
+        cv = tm.get_term_cfg("contact_violation").params if "contact_violation" in tm.active_terms else None
+        self.violation_on = cv is not None and cv["threshold"] < failure.UNREACHABLE
         self.num_track = motion.track_p.shape[1]  # the SuperMimic tracked bodies (the contact links first); the kinematics evaluate all of them
         # nominal joint data (xi carries the per-env encoder bias)
         self.default_q = robot.data.default_joint_pos[0].to(device)
@@ -610,55 +610,29 @@ class ACPMDP:
         anchor = torch.cat((pel_p[..., :2], rp[..., 2:3]), -1).unsqueeze(1)
         return d_R, anchor + mv(d_R.unsqueeze(1), self.motion.track_p[f] + origin.unsqueeze(1) - rp.unsqueeze(1))
 
-    def pelvis_height_error(self, bp, f, origin) -> torch.Tensor:
-        """Distance of the pelvis from the reference pelvis for ``base_pos_too_far`` (its ``height_only`` flag: the vertical component only, else 3-D)."""
-        diff = bp[:, PELVIS] - (self.motion.link_p[f][:, PELVIS] + origin)
-        return diff[..., 2].abs() if self.tp["base_pos_too_far"].get("height_only", True) else diff.norm(dim=-1)
+    def failure_inputs(self, fk, f, origin) -> failure.FailureInputs:
+        """``failure.FailureInputs`` of the states (``fk``: ``kin.forward`` / ``forward_all`` of them, contact links first) against the reference frames ``f``."""
+        bp, bR = fk[0], fk[1]
+        m, feet = self.motion, list(FEET)
+        return failure.FailureInputs(p=bp[:, PELVIS], R=bR[:, PELVIS], p_ref=m.link_p[f][:, PELVIS] + origin, R_ref=m.link_R[f][:, PELVIS], z0=origin[..., 2],
+                                     at_end=self.at_clip_end(f), feet=bp[:, feet], feet_ref=m.link_p[f][:, feet] + origin.unsqueeze(1))
 
-    def pelvis_vertical_error(self, bp, f, origin) -> torch.Tensor:
-        """|pelvis height - reference pelvis height| (B,) for ``clip_end_z_far``."""
-        return (bp[:, PELVIS, 2] - (self.motion.link_p[f][:, PELVIS, 2] + origin[..., 2])).abs()
-
-    def projected_gravity_error(self, bR, f) -> torch.Tensor:
-        """Distance of the pelvis projected gravity from the reference's, as the env's ``base_pg_too_far`` (``z_only``: only the z component, the tilt test of the SuperMimic reference)."""
-        diff = -bR[:, PELVIS, 2, :] + self.motion.link_R[f][:, PELVIS, 2, :]
-        return diff[..., 2].abs() if self.tp["base_pg_too_far"]["z_only"] else diff.norm(dim=-1)
+    def failure_ratios(self, S, f, origin, fk=None) -> dict[str, torch.Tensor]:
+        """Error / threshold of every failure termination of the env (``failure.term_ratio``; > 1: fired). ``fk``: ``kin.forward(_all)(*S)`` if the caller has it."""
+        return failure.failure_ratios(self.fail_params, self.failure_inputs(self.kin.forward(*S) if fk is None else fk, f, origin))
 
     def termination(self, S, f, origin, phase) -> dict[str, torch.Tensor]:
-        """Hard versions of the failure terminations (margin to the threshold)."""
-        bp, bR = self.kin.forward(*S)[:2]
-        e_z = self.pelvis_height_error(bp, f, origin)
-        e_pg = self.projected_gravity_error(bR, f)
-        e_xy, e_foot = self.tracking_errors(bp, f, origin, bR)
-        d_v = self.violation_distance(S)
-        out = {
-            "contact_violation": torch.where(self.violation_active(f, origin), VIOLATION_D - d_v, torch.full_like(d_v, -1.0)),
-            "base_pos_too_far": e_z - self.tp["base_pos_too_far"]["distance_threshold"],
-            "base_pg_too_far": e_pg - self.tp["base_pg_too_far"]["projected_gravity_threshold"],
-            "base_xy_too_far": e_xy - self.tp["base_xy_too_far"]["distance_threshold"],
-            "foot_pos_too_far": e_foot - self.tp["foot_pos_too_far"]["distance_threshold"],
-        }
-        if self.fall is not None:
-            out["contact_violation"] = torch.full_like(d_v, -1.0)
-            out["pelvis_fall"] = self.fall_excess(bp, bR, f, origin)
-        if self.end_xy is not None:
-            out["clip_end_xy_far"] = torch.where(self.at_clip_end(f), e_xy - self.end_xy, torch.full_like(e_xy, -1.0))
-        if self.end_z is not None:
-            out["clip_end_z_far"] = torch.where(self.at_clip_end(f), self.pelvis_vertical_error(bp, f, origin) - self.end_z, torch.full_like(e_xy, -1.0))
+        """Hard versions of the failure terminations: ratio - 1 of every failure term (> 0: fired, as the env's ``failure.failed``) and the margin of the
+        contact violation."""
+        out = {n: r - 1.0 for n, r in self.failure_ratios(S, f, origin).items()}
+        if self.violation_on:
+            d_v = self.violation_distance(S)
+            out["contact_violation"] = torch.where(self.violation_active(f, origin), VIOLATION_D - d_v, torch.full_like(d_v, -1.0))
         return out
 
     def at_clip_end(self, f) -> torch.Tensor:
         """The reference frame ``f`` is the last frame of its clip (the imagined reference stays there, ``advance_reference_frame``) (B,)."""
         return f >= self.motion.clip_end[self.motion.clip_id[f]]
-
-    def fall_excess(self, bp, bR, f, origin) -> torch.Tensor:
-        """``pelvis_fall`` of the fall-only Stage 1 (``tasks/acp/mdp/terminations.py``): the larger normalized excess (B,) of the pelvis height below its
-        limit (/ ``fall_z``) and of the tilt cosine below its limit (/ (1 - cos ``fall_tilt_deg``)); > 0 = fallen, 0 at a limit."""
-        p, m = self.fall, self.motion
-        z_lim, cos_lim = fall_limits(m.link_p[f][:, PELVIS, 2], m.link_R[f][:, PELVIS, 2, 2], p["fall_z"], p["fall_tilt_deg"], p["ref_z_margin"], p["ref_tilt_margin_deg"])
-        dz = (z_lim - (bp[:, PELVIS, 2] - origin[..., 2])) / p["fall_z"]
-        dc = (cos_lim - bR[:, PELVIS, 2, 2]) / (1.0 - math.cos(math.radians(p["fall_tilt_deg"])))
-        return torch.maximum(dz, dc)
 
     def violation_distance(self, S, fk=None) -> torch.Tensor:
         """Smallest terrain distance (B,) of the ``contact_violation`` bodies (the torso) from the exact SDF of their collision primitives (``fk``: ``kin.forward_all``)."""
@@ -670,22 +644,6 @@ class ACPMDP:
         m = self.motion
         d = self.violation_sdf.distance(m.track_p[f][:, self.violation_ids] + origin.unsqueeze(1), m.track_R[f][:, self.violation_ids]).min(-1).values
         return d > VIOLATION_REF_CLEARANCE
-
-    def tracking_errors(self, bp, f, origin, bR=None) -> tuple[torch.Tensor, torch.Tensor]:
-        """``base_xy_too_far`` / ``foot_pos_too_far`` errors: horizontal pelvis distance to the reference pelvis, largest 3-D foot distance to the reference foot
-        (world frame, or with the term's ``frame="pelvis"`` each foot relative to its pelvis in the pelvis yaw frame, as ``feet_far_from_ref``; ``bR``: the
-        link rotations of ``kin.forward``, needed for the pelvis frame)."""
-        ref = self.motion.link_p[f] + origin.unsqueeze(1)
-        e_xy = (bp[:, PELVIS, :2] - ref[:, PELVIS, :2]).norm(dim=-1)
-        if self.tp["foot_pos_too_far"].get("frame", "world") == "pelvis":
-            assert bR is not None, "tracking_errors: the pelvis-frame foot error needs the link rotations"
-            Ry, Ry_ref = yaw_mat(bR[:, PELVIS]), yaw_mat(self.motion.link_R[f][:, PELVIS])
-            l = torch.einsum("bji,bfj->bfi", Ry, bp[:, FEET] - bp[:, PELVIS : PELVIS + 1])
-            l_ref = torch.einsum("bji,bfj->bfi", Ry_ref, ref[:, FEET] - ref[:, PELVIS : PELVIS + 1])
-            e_foot = (l - l_ref).norm(dim=-1).max(-1).values
-        else:
-            e_foot = (bp[:, FEET] - ref[:, FEET]).norm(dim=-1).max(-1).values
-        return e_xy, e_foot
 
     def link_deviation(self, S, f, origin, fk=None) -> torch.Tensor:
         """Largest height deviation (B,) of the nine contact links from the reference (the quantity of the ``link_pos_too_far`` termination).
@@ -703,25 +661,14 @@ class ACPMDP:
 
     def soft_termination(self, S, f, origin, phase, softness: float | None = None, fk=None) -> torch.Tensor:
         """Differentiable termination probability for imagined rollouts (official supermimic ``WorldModelEnv._compute_term_prob``): ONE sigmoid of the largest
-        threshold-normalized error of the failure terminations, ``sigmoid((max_i e_i / theta_i - 1) / softness)`` (0.5 exactly at a threshold), combined with the
+        ratio of the failure terminations (``failure_ratios``), ``sigmoid((max_i e_i / theta_i - 1) / softness)`` (0.5 exactly at a threshold), combined with the
         smooth hazard of the contact-violation termination. ``fk``: ``kin.forward_all(*S)`` (or ``kin.forward``) when the caller has it already."""
         softness = self.soft_softness if softness is None else softness
         fk = self.kin.forward_all(*S) if fk is None else fk
-        bp, bR = fk[:2]
-        e_z = self.pelvis_height_error(bp, f, origin)
-        e_pg = self.projected_gravity_error(bR, f)
-        e_xy, e_foot = self.tracking_errors(bp, f, origin, bR)
-        tp = self.tp
-        worst = torch.maximum(torch.maximum(e_z / tp["base_pos_too_far"]["distance_threshold"], e_pg / tp["base_pg_too_far"]["projected_gravity_threshold"]),
-                              torch.maximum(e_xy / tp["base_xy_too_far"]["distance_threshold"], e_foot / tp["foot_pos_too_far"]["distance_threshold"]))
-        if self.fall is not None:  # evaluation terminations: the disabled ratios are ~0 (thresholds 1e9; base_pos_too_far at 1.0 m with ACP_EVAL_Z); the fall as a ratio, 1 at its limit
-            worst = torch.maximum(worst, 1.0 + self.fall_excess(bp, bR, f, origin))
-        if self.end_xy is not None:  # clip_end_xy_far: at the last reference frame the horizontal error over 0.5 m
-            worst = torch.maximum(worst, torch.where(self.at_clip_end(f), e_xy / self.end_xy, torch.zeros_like(e_xy)))
-        if self.end_z is not None:  # clip_end_z_far: at the last reference frame the vertical error over end_z (0.25 m)
-            worst = torch.maximum(worst, torch.where(self.at_clip_end(f), self.pelvis_vertical_error(bp, f, origin) / self.end_z, torch.zeros_like(e_xy)))
+        ratios = list(self.failure_ratios(S, f, origin, fk).values())
+        worst = torch.stack(ratios, -1).max(-1).values if ratios else torch.zeros_like(fk[0][:, PELVIS, 0])
         alive = 1 - torch.sigmoid((worst - 1.0) / softness)
-        if self.fall is None:
+        if self.violation_on:
             alive = alive * (1 - torch.sigmoid((VIOLATION_D - self.violation_distance(S, fk)) / VIOLATION_TAU) * self.violation_active(f, origin).float())
         return 1 - alive
 
