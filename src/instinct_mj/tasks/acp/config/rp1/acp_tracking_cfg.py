@@ -252,7 +252,7 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     commands: dict = field(default_factory=lambda: acp_cfg.make_commands(require_full_clip=False))
     grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
     eval_terminations: bool = field(default_factory=acp_cfg.eval_terminations_from_env)
-    """The terminations are the robust evaluation's success test: fall, pelvis xy > 1.0 m, xy >= 0.5 m at the clip end (``ACP_EVAL_TERMS=1``,
+    """The terminations are the robust evaluation's success test: fall, pelvis xy > 1.0 m, xy >= 0.5 m at the clip end (``ACP_EVAL_TERMS``, on by default; 0 = the tracking terminations,
     ``acp_cfg.apply_eval_terminations``); Stage 2 turns it off."""
     run_name: str = "rp1AcpTrackV1"
 

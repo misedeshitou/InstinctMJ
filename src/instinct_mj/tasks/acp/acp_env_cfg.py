@@ -160,8 +160,8 @@ def make_observations() -> dict[str, ObsGroupCfg]:
 
 
 def contact_target_mode() -> str:
-    """``track_contact_target`` target mode from ``ACP_CONTACT_TARGET`` (this process only): "link" (default) / "point" / "surface"."""
-    mode = os.environ.get("ACP_CONTACT_TARGET", "link").strip().lower()
+    """``track_contact_target`` target mode from ``ACP_CONTACT_TARGET`` (this process only): "surface" (default since 2026-12-02) / "link" / "point"."""
+    mode = os.environ.get("ACP_CONTACT_TARGET", "surface").strip().lower()
     if mode not in ("link", "point", "surface"):
         raise ValueError(f"ACP_CONTACT_TARGET={mode!r}: expected link / point / surface")
     return mode
@@ -169,10 +169,10 @@ def contact_target_mode() -> str:
 
 def planned_contact_form() -> tuple[str, float]:
     """``track_planned_contact`` form from ``ACP_PLANNED_CONTACT`` (this process only, read when the config is built; recorded in ``params/env.yaml``):
-    "legacy" (default, the paper's term: link origin -> target, all bodies in one kernel, sigma 1.0 m) or "surface" (per-body kernel, error = distance
-    of the target point to the collision surface of the link, sigma ``ACP_PLANNED_CONTACT_SIGMA``, default 0.2 m). Returns (form, sigma).
+    "surface" (default since 2026-12-02: per-body kernel, error = distance of the target point to the collision surface of the link, sigma
+    ``ACP_PLANNED_CONTACT_SIGMA``, default 0.2 m) or "legacy" (the paper's term: link origin -> target, all bodies in one kernel, sigma 1.0 m). Returns (form, sigma).
     The term has weight 0 in Stage 1, so only Stages 2 / 3 change; set it for both (the Stage 3 run reads its own config)."""
-    form = os.environ.get("ACP_PLANNED_CONTACT", "legacy").strip().lower()
+    form = os.environ.get("ACP_PLANNED_CONTACT", "surface").strip().lower()
     if form not in ("legacy", "surface"):
         raise ValueError(f"ACP_PLANNED_CONTACT={form!r}: expected legacy / surface")
     default = 1.0 if form == "legacy" else 0.2
@@ -224,7 +224,7 @@ def make_rewards() -> dict[str, RewTermCfg]:
             params={**command, "sigma": 1.0, "moving_speed_threshold": 0.1},
         ),
         # Stage 1: weight 0 (evaluated against the reference contact targets as a diagnostic); the runner gives it 1.5 * eta_rew in Stages 2 / 3.
-        # form (2026-12-01): ACP_PLANNED_CONTACT = legacy (default, sigma 1.0) / surface (per-body kernel to the link surface, sigma 0.2), read when the config is built
+        # form (2026-12-01): ACP_PLANNED_CONTACT = surface (default since 2026-12-02, per-body kernel to the link surface, sigma 0.2) / legacy (sigma 1.0), read when the config is built
         "track_planned_contact": RewTermCfg(
             func=acp_mdp.track_planned_contact,
             weight=0.0,
@@ -233,7 +233,7 @@ def make_rewards() -> dict[str, RewTermCfg]:
         # Contact-target pull (2026-12-01, scripts/acp/ladder/CONTACT_TARGET_REWARD.md): every contact body to the reference link position of its current
         # contact or of its next onset within ``link_target_approach_s``, per-body kernel, sigma 0.2 m. A reference-contact term: it fades with
         # 1 - eta_rew in Stages 2 / 3 (``ACPMDP.weights``), where the planner targets of ``track_planned_contact`` take over.
-        # target mode (ablation 2026-12-01): ACP_CONTACT_TARGET = link (default) / point / surface, read when the config is built
+        # target mode (ablation 2026-12-01): ACP_CONTACT_TARGET = surface (default since 2026-12-02) / link / point, read when the config is built
         "track_contact_target": RewTermCfg(func=acp_mdp.track_contact_target, weight=1.5, params={**command, "sigma": 0.2, "target": contact_target_mode()}),
         "track_body_pos_anchor": RewTermCfg(func=acp_mdp.track_body_pos_anchor, weight=1.0, params={**command, "sigma": 0.3}),
         "track_body_ori": RewTermCfg(func=acp_mdp.track_body_ori, weight=1.0, params={**command, "sigma": 0.4}),
@@ -484,8 +484,15 @@ def make_terminations() -> dict[str, DoneTermCfg]:
 
 def eval_terminations_from_env() -> bool:
     """``ACP_EVAL_TERMS`` (this process only, read when the config is built): the terminations are the evaluation's success test (``apply_eval_terminations``);
-    the RP1 Stage 1 reads it. Evaluate such a run with the same variable set (``eval_tracker --mode robust``)."""
-    return os.environ.get("ACP_EVAL_TERMS", "0").strip().lower() in ("1", "on", "true", "yes")
+    the RP1 Stage 1 reads it. ON by default since 2026-12-02 (unset / "1" / "on"); "0" / "off" restores the tracking terminations (runs started before
+    2026-12-02 without the variable). eval_tracker / replay_episodes build the task from the current code: to evaluate such an old run under its own
+    terminations, set ``ACP_EVAL_TERMS=0``."""
+    raw = os.environ.get("ACP_EVAL_TERMS", "1").strip().lower()
+    if raw in ("1", "on", "true", "yes"):
+        return True
+    if raw in ("0", "off", "false", "no"):
+        return False
+    raise ValueError(f"ACP_EVAL_TERMS={raw!r}: expected 1 / on or 0 / off")
 
 
 def apply_eval_terminations(cfg: "AcpTrackEnvCfg", xy_max: float = 1.0, xy_end: float = 0.5, fall_z: float = 0.4, fall_tilt_deg: float = 70.0,

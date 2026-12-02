@@ -111,3 +111,8 @@ env 端和想象端读的是同一张预计算表，时间索引都用 `frame_in
   爬梯的握杆比例和爬到顶的比例；梅花桩、楼梯、parkour、平衡木有没有变差（σ = 0.2 m 也会收紧脚的约束）。
 - 接触标签质量差的片段（参考和地形对不上）会被拉向错误的位置，需要靠评测发现。
 - Stage 2/3 里接手的 `track_planned_contact` 仍是原来的形式（地形接触点、单个 exp、σ = 1 m），没有改。
+
+## 2026-12-02：默认值改为开启
+
+`ACP_CONTACT_TARGET` 默认 `surface`，`ACP_PLANNED_CONTACT` 默认 `surface`（σ 0.2），RP1 Stage 1 的 `ACP_EVAL_TERMS` 默认开。
+要旧行为：`ACP_CONTACT_TARGET=link`、`ACP_PLANNED_CONTACT=legacy`、`ACP_EVAL_TERMS=0`。这之前启动、没设这些变量的 run 都是旧行为，评测或续训时要显式设上。

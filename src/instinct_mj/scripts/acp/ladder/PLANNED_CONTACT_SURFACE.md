@@ -265,3 +265,8 @@ $$r = 1 - \frac{\sum_b \big[(1-\kappa_b)\,m_b\,(1 - e^{-d_b^2/\sigma^2}) + \kapp
 
 注意：零动作的 env 测试（机器人站着不动）不能用来衡量"照参考做"。那种情况下机器人不迈步，冻结点停在第一次读到的目标上；
 而且刚重置的状态还没有接触读数。训练里 reward 都是在走过一步之后计算，不受影响。
+
+## 2026-12-02：默认值改为开启
+
+`ACP_CONTACT_TARGET` 默认 `surface`，`ACP_PLANNED_CONTACT` 默认 `surface`（σ 0.2），RP1 Stage 1 的 `ACP_EVAL_TERMS` 默认开。
+要旧行为：`ACP_CONTACT_TARGET=link`、`ACP_PLANNED_CONTACT=legacy`、`ACP_EVAL_TERMS=0`。这之前启动、没设这些变量的 run 都是旧行为，评测或续训时要显式设上。
