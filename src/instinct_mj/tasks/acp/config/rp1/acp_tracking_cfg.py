@@ -107,7 +107,7 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # scripts/acp/stepstones_pit.py, = stepstones_v8) and every stone grown to at least two RP1 feet (target 0.25 x 0.18 m, area >= 0.0368 m2)
 # with >= 0.20 m between stones, cut back wherever the reference would enter it (scripts/acp/stepstones_grow.py). Same 37 clips and weights,
 # every other source, weight, LAFAN exclusion and held-out take as v11. 615 clips. v12 (pit, stones not grown) was not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v13"
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v14"
 
 
 def motion_folder() -> str:
