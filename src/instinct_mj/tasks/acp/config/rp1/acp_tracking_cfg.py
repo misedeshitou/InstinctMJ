@@ -134,14 +134,26 @@ def rp1_grasp_cfg() -> GraspCfg | None:
     2026-12-02; Stage 1, Stage 2 and Stage 3 all build their grasp here):
     ``finger``: the DH116S hands welded to the wrists, closing on the bar on contact, opening with the reference (``grasp.FingerGraspCfg``; adds the hand
     entities and 4 policy observations); ``1`` / ``force``: the external-force grasp (``grasp.GraspCfg``: a capped spring on xfrc_applied, 250 N per hand,
-    no hand model; also when unset); ``0`` / ``off``: the hands push only (the capsule of the 24-DoF wrist)."""
+    no hand model; also when unset); ``0`` / ``off``: the hands push only (the capsule of the 24-DoF wrist).
+    Experiment switches of the force grasp (unset = the defaults of ``GraspCfg``): ``ACP_GRASP_BAR`` (``label`` / ``near``, ``GraspCfg.bar_select``),
+    ``ACP_GRASP_FORCE`` (grip strength per hand [N], ``max_force``), ``ACP_GRASP_ENGAGE`` (``engage_dist`` [m])."""
     mode = os.environ.get("ACP_GRASP", "1").strip().lower()
     if mode == "finger":
         return FingerGraspCfg()
     if mode in ("0", "off", "false", "no", "none"):
         return None
     if mode in ("1", "on", "true", "yes", "force", ""):
-        return GraspCfg()
+        cfg = GraspCfg()
+        bar = os.environ.get("ACP_GRASP_BAR", "").strip().lower()
+        if bar:
+            if bar not in ("label", "near"):
+                raise ValueError(f"ACP_GRASP_BAR={bar!r}: use label or near")
+            cfg.bar_select = bar
+        if os.environ.get("ACP_GRASP_FORCE"):
+            cfg.max_force = float(os.environ["ACP_GRASP_FORCE"])
+        if os.environ.get("ACP_GRASP_ENGAGE"):
+            cfg.engage_dist = float(os.environ["ACP_GRASP_ENGAGE"])
+        return cfg
     raise ValueError(f"ACP_GRASP={mode!r}: use 1 / force (default), finger or 0 / off")
 
 

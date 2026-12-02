@@ -10,7 +10,9 @@ equality constraint or solver row is added, the G1 / non-ladder clips are untouc
              reference time AND its labelled contact point (``contact_pos_w``) lies within ``label_bar_tol`` of the surface of a bar of the clip's terrain
              (``.geoms.yaml``): a rung (cylinder / capsule of radius <= ``bar_max_radius``) or a stile (a box with its two short half sizes <=
              ``bar_max_radius`` and the long one >= ``bar_min_half_length``). Only clips whose motion file stem or group contains ``clip_pattern``.
-             The bar of the hold is the one the label points at (looked up per frame, no search at run time).
+             The bar of the hold is the one the label points at (looked up per frame, no search at run time). ``bar_select="near"``: the label only
+             says WHEN the hand may hold; the bar is the one of the clip's terrain nearest to the robot's grip point (a holding hand keeps its bar
+             until the label turns off), so a robot behind / beside the reference can still hold the rung its hand is at.
              Goal-reaching envs of Stage 3 (no reference of their own, ``goal_bar_types``): on the tiles of those terrain types every hand is eligible
              for the bar of its tile nearest to its grip point (the rungs and rails of the ladder tiles, the same bar test), looked up once per env
              step; a holding hand keeps its bar, i.e. it lets go only by a slip (no label to release it).
@@ -71,6 +73,10 @@ class GraspCfg:
     > engage_dist: a hand that engages at the edge of the engage range is not lost at once)."""
     regrasp_delay_s: float = 0.2
     """No new hold of a hand for this long after a slip [s]."""
+    bar_select: str = "label"
+    """Reference envs: which bar an eligible hand may hold. "label" (default): the bar the reference hand label points at (released when the label
+    moves to another bar). "near": while the label holds any bar, the bar of the clip's terrain nearest to the robot's grip point; a holding hand
+    keeps its bar until the label turns off (``ACP_GRASP_BAR=near``)."""
     contacts_command: str = "acp_reference_contacts"
     goal_command: str = "acp_goal"
     goal_bar_types: tuple[str, ...] = ("ladder",)
@@ -266,7 +272,7 @@ class HandGrasp:
         terrains = {t["terrain_id"]: t for t in meta["terrains"]}
         entries = meta["motion_files"]
         bars_of_terrain: dict[int, tuple[int, dict]] = {}
-        all_bars, rows, tables = [], [], []
+        all_bars, rows, tables, clip_bars = [], [], [], []
         num_bars = 0
         clip_row = np.full(len(entries), -1, dtype=np.int64)
         for i, e in enumerate(entries):
@@ -286,6 +292,7 @@ class HandGrasp:
             hold = np.where(hold >= 0, hold + first, -1)
             clip_row[i] = len(tables)
             tables.append(hold)
+            clip_bars.append(list(range(first, first + len(bars["kind"]))))
             rows.append(stem)
         self.num_bars, self.num_clips = num_bars, len(tables)
         self.clip_row = torch.as_tensor(clip_row, device=self.device)
@@ -294,13 +301,18 @@ class HandGrasp:
         for k, t in enumerate(tables):
             table[k, : len(t)] = t
         self.table = torch.as_tensor(table, device=self.device)
+        cb = np.full((max(len(clip_bars), 1), max((len(x) for x in clip_bars), default=1) or 1), -1, dtype=np.int64)
+        for k, ids in enumerate(clip_bars):
+            cb[k, : len(ids)] = ids
+        self.clip_bars = torch.as_tensor(cb, device=self.device)  # (clips, K) the bars of every clip's terrain (bar_select "near")
         cat = lambda k, shape: torch.as_tensor(np.concatenate([b[k] for b in all_bars]) if all_bars else np.zeros(shape), device=self.device)  # noqa: E731
         self.bar_center, self.bar_rot = cat("center", (0, 3)).float(), cat("rot", (0, 3, 3)).float()
         self.bar_half, self.bar_kind = cat("half", (0, 3)).float(), cat("kind", (0,)).long()
         labelled = int((self.table >= 0).sum())
         frames = int(sum(len(t) for t in tables))
         print(f"[grasp] {self.num_clips} clips match '{self.cfg.clip_pattern}', {num_bars} bars; hand labels on a bar: {labelled} of {2 * frames} hand-frames; "
-              f"max force {self.cfg.max_force:.0f} N, k {self.cfg.stiffness:.0f} N/m, break {self.cfg.break_dist * 100:.1f} cm", flush=True)
+              f"max force {self.cfg.max_force:.0f} N, k {self.cfg.stiffness:.0f} N/m, break {self.cfg.break_dist * 100:.1f} cm, engage {self.cfg.engage_dist * 100:.1f} cm, "
+              f"bar {self.cfg.bar_select}", flush=True)
 
     def _build_goal_bars(self) -> None:
         """The bars of the goal arena tiles of ``cfg.goal_bar_types`` (world frame) appended to the bar tables; ``goal_tile_bars`` (tiles, K) the bar
@@ -360,6 +372,15 @@ class HandGrasp:
         bar = torch.where((row >= 0).unsqueeze(-1), bar, torch.full_like(bar, -1))
         buffer = cmd.motion_buffer
         origin = buffer._get_motion_based_origin(cmd.motion_reference.env_origins, cmd.motion_reference.ALL_INDICES)
+        if self.cfg.bar_select == "near" and self.num_clips > 0:  # the label gives the time, the robot's grip point the bar (a held bar is kept)
+            cand = self.clip_bars[row.clamp(min=0)]  # (N, K)
+            idx = cand.clamp(min=0)
+            p = self._grip_points()[0].unsqueeze(2)  # (N, 2, 1, 3)
+            pick = lambda x: x[idx].unsqueeze(1)  # noqa: E731  (N, 1, K, ...)
+            _, _, d = bar_closest(p, pick(self.bar_center) + origin[:, None, None], pick(self.bar_rot), pick(self.bar_half), pick(self.bar_kind))  # (N, 2, K)
+            d = torch.where((cand >= 0).unsqueeze(1), d, torch.full_like(d, float("inf")))
+            near = torch.gather(cand.unsqueeze(1).expand(-1, 2, -1), 2, d.argmin(-1, keepdim=True)).squeeze(-1)
+            bar = torch.where(bar >= 0, torch.where(self.core.held, self.core.bar, near), bar)
         if self.goal is not None and hasattr(self.goal, "is_goal"):
             is_goal = self.goal.is_goal
             goal_bar = torch.full_like(bar, -1)
