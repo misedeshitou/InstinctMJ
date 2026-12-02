@@ -101,13 +101,21 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # weight 40 * 4.992424 / 37 = 5.397215, so the stepping stones keep their 15.2 % share; every other source, weight, LAFAN exclusion and
 # held-out take as v10. 615 clips.
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v13 (current, finalized 2026-12-01, README.md of the folder): v11 with the
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v13 (finalized 2026-12-01, trained on until v14, README.md of the folder): v11 with the
 # stepping-stone terrains rebuilt (user decision 2026-12-01), the motions unchanged: stepstones_v7 -> stepstones_v10 = a pit between the stones
 # like the beam (start / end platform at the old ground height, a 1.5 m pit, every stone a column from the pit floor to its old top;
 # scripts/acp/stepstones_pit.py, = stepstones_v8) and every stone grown to at least two RP1 feet (target 0.25 x 0.18 m, area >= 0.0368 m2)
 # with >= 0.20 m between stones, cut back wherever the reference would enter it (scripts/acp/stepstones_grow.py). Same 37 clips and weights,
 # every other source, weight, LAFAN exclusion and held-out take as v11. 615 clips. v12 (pit, stones not grown) was not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v14"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v14 (finalized 2026-12-02, trained on until v15, README.md of the folder): v13 with the
+# ladder source ladder_v2 replaced by ladder_v5 (v10 pipeline: stair-like mount and step-over, lean 20 / 25 / 30 deg, 28 clips; same 15.2 % share). 600 clips.
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v15 (current, finalized 2026-12-02, README.md of the folder): v14 without 5 LAFAN clips
+# (user decision 2026-12-02 after the penetration videos): the kneeling / crawling and deep-crouch walking segments walk2_subject3_seg14 / seg15 and
+# walk3_subject3_seg15 / 16 / 17, whose knees / shins sit 5 - 13 cm inside the floor in 66 - 100 % of their frames. LAFAN keeps its 22.7 % share
+# (merge_datasets --exclude). 595 clips.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v15"
 
 
 def motion_folder() -> str:
