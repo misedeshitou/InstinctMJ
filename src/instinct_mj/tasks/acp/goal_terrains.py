@@ -270,20 +270,32 @@ def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:
 
 LADDER_RAIL_ABOVE = 1.0
 """The ladder rails run on this far (along the ladder) above the platform top: the hands hold them while stepping onto the platform."""
-LADDER_EDGE = 0.10
-"""The platform face is this far behind the rung line at the platform height (toe room behind the top rungs)."""
+LADDER_EDGE = 0.09
+"""The platform face is this far behind the rung line at the platform height (toe room behind the top rungs; ladder_v5: 0.088 - 0.094 m)."""
+LADDER_RUNG_LENGTH = 0.80
+"""Rung length [m] of the ladder_v5 data (every clip 0.80 m; the paper's 1 - 2 m has no reference motion)."""
+LADDER_RAIL_OUT = 0.03
+"""The rail centre lines are this far outside the rung ends (ladder_v5: rails at |y| ~0.43 m for 0.80 m rungs)."""
 LADDER_FIRST_RUNG_MIN = 0.10
 """Lowest rung height [m] (the rungs are laid out downwards from the platform)."""
 
 
 def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
-    """Ladder leaning against a platform: 50 - 65 deg, 0.20 - 0.30 m rung distance, 1 - 2 m rung length (paper). Laid out as the RP1 ladder
-    reference data (``scripts/acp/ladder/top_stair.py``, v10): the platform takes the place of a rung (the rungs are spaced down from the
-    platform height, so the last step onto it is one rung distance and no rung is at or above it), the rails run on ``LADDER_RAIL_ABOVE`` m
-    above the platform (leaning over it, clear of its top), and the platform face is ``LADDER_EDGE`` m behind the rung line at its height."""
-    height = lerp(1.20, 2.00, d)  # ACP-unspecified; from 1.20 m: at 0.70 m (the top box_ascent height) the platform was mounted like a box, arm on the top, rungs unused
-    theta = math.radians(rng.uniform(50.0, 65.0))
-    pitch, length = rng.uniform(0.20, 0.30), rng.uniform(1.0, 2.0)
+    """Ladder leaning against a platform, in the range of the RP1 ladder training data (ladder_v5 of the v14 set, 2026-12-02; the paper's
+    50 - 65 deg / 0.20 - 0.30 m / 1 - 2 m left the 50 - 58 deg ladders, the 1.2 - 2.15 m platforms and the long rungs without a reference motion):
+    platform 2.15 - 2.90 m (grows with the level), 58 - 73 deg, rung distance 0.21 - 0.29 m, rungs 0.80 m. Laid out as the reference data
+    (``scripts/acp/ladder/top_stair.py``, v10): the platform takes the place of a rung (the rungs are spaced down from the platform height, so the
+    last step onto it is one rung distance and no rung is at or above it), the rails run on ``LADDER_RAIL_ABOVE`` m above the platform (leaning
+    over it, clear of its top) ``LADDER_RAIL_OUT`` outside the rung ends, and the platform face is ``LADDER_EDGE`` m behind the rung line at its height."""
+    height = lerp(2.15, 2.90, d)  # ladder_v5 platform tops 2.155 - 2.896 m
+    theta = math.radians(rng.uniform(58.0, 73.0))  # ladder_v5: 58.3 - 73.4 deg
+    length = LADDER_RUNG_LENGTH
+    # rungs evenly spaced from the first rung (ladder_v5: 0.135 - 0.194 m above the floor) up to the platform (one rung distance below it), the rung
+    # distance along the ladder in 0.21 - 0.29 m (ladder_v5: 0.213 - 0.291 m): the number of rung intervals is drawn among those that give such a distance
+    first = rng.uniform(0.135, 0.195)
+    span = (height - first) / math.sin(theta)  # along the ladder, first rung -> platform height
+    n_iv = int(rng.integers(math.ceil(span / 0.29), math.floor(span / 0.21) + 1))
+    pitch = span / n_iv
     x_t = 2.0  # the rung line at the platform height
     x_b = x_t - height / math.tan(theta)
     top_len = height / math.sin(theta)  # along the ladder, floor -> platform height
@@ -292,9 +304,9 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     boxes = [slab(-HX, HX), block(x_t + LADDER_EDGE, x_t + LADDER_EDGE + 3.5, -1.2, 1.2, 0.0, height)]
     for s in (-1, 1):  # side rails 4 cm square
         c = np.array([x_b, 0.0]) + u * rail_len / 2
-        boxes.append(Box(np.array([c[0], s * length / 2, c[1]]), np.array([rail_len / 2, 0.02, 0.02]), pitch_quat(-theta)))
+        boxes.append(Box(np.array([c[0], s * (length / 2 + LADDER_RAIL_OUT), c[1]]), np.array([rail_len / 2, 0.02, 0.02]), pitch_quat(-theta)))
     t, n_rungs = top_len - pitch, 0
-    while t * math.sin(theta) >= LADDER_FIRST_RUNG_MIN:  # rungs 4 cm square, downwards from the platform height
+    while t * math.sin(theta) >= min(LADDER_FIRST_RUNG_MIN, first - 1e-6):  # rungs 4 cm square, downwards from the platform height (the last one is ``first``)
         c = np.array([x_b, 0.0]) + u * t
         boxes.append(Box(np.array([c[0], 0.0, c[1]]), np.array([0.02, length / 2, 0.02])))
         n_rungs += 1

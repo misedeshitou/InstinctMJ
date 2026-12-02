@@ -110,7 +110,7 @@ def main() -> None:
     # paper ranges
     for level in range(NUM_LEVELS):
         p = arena.tiles[TERRAIN_TYPES.index("ladder")][level].params
-        assert 50 <= p["inclination_deg"] <= 65 and 0.2 <= p["rung_distance"] <= 0.3 and 1.0 <= p["rung_length"] <= 2.0, p
+        assert 58 <= p["inclination_deg"] <= 73 and 0.21 <= p["rung_distance"] <= 0.29 and abs(p["rung_length"] - 0.8) < 1e-9 and 2.15 <= p["height"] <= 2.9 and 0.13 <= p["first_rung"] <= 0.2, p  # ladder_v5 range
         v = arena.tiles[TERRAIN_TYPES.index("vault")][level].params
         assert 0.16 <= v["thickness"] <= 0.22 and 1.2 <= v["width"] <= 2.0, v
     v9 = arena.tiles[TERRAIN_TYPES.index("vault")][NUM_LEVELS - 1].params["height"]
