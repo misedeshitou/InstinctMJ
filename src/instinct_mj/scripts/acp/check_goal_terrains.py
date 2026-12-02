@@ -108,9 +108,11 @@ def main() -> None:
             if not values[-1] > values[0]:
                 failures.append(f"{name}: height does not grow with the level")
     # paper ranges
+    p0 = arena.tiles[TERRAIN_TYPES.index("ladder")][0].params
     for level in range(NUM_LEVELS):
         p = arena.tiles[TERRAIN_TYPES.index("ladder")][level].params
-        assert 58 <= p["inclination_deg"] <= 73 and 0.21 <= p["rung_distance"] <= 0.29 and abs(p["rung_length"] - 0.8) < 1e-9 and 2.15 <= p["height"] <= 2.9 and 0.13 <= p["first_rung"] <= 0.2, p  # ladder_v5 range
+        assert p["rungs"] == 6 + level and abs(p["first_rung"] - 0.17) < 1e-9 and abs(p["top_rung_gap"] - p0["top_rung_gap"]) < 1e-12, p  # one more rung per level
+        assert all(p[k] == p0[k] for k in ("inclination_deg", "rung_distance", "rung_length", "rail_above", "edge")), (p, p0)  # the same ladder at every level
         v = arena.tiles[TERRAIN_TYPES.index("vault")][level].params
         assert 0.16 <= v["thickness"] <= 0.22 and 1.2 <= v["width"] <= 2.0, v
     v9 = arena.tiles[TERRAIN_TYPES.index("vault")][NUM_LEVELS - 1].params["height"]
