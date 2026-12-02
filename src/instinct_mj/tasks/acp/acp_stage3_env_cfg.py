@@ -150,7 +150,7 @@ class AcpStage3EnvCfg(acp_cfg.AcpTrackEnvCfg):
 
 def apply_stage3_eval_terminations(cfg: AcpStage3EnvCfg) -> None:
     """``ACP_EVAL_TERMS`` in Stage 3 (as Stages 1 / 2, 2026-12-02): the reference envs fail as in the robust evaluation (``acp_cfg.apply_eval_terminations``:
-    fall, pelvis xy or height > 1.0 m, xy or height >= 0.5 m at the clip end; the other tracking thresholds unreachable, no contact violation).
+    fall, pelvis xy or height > 1.0 m, xy >= 0.5 m or height >= 0.25 m at the clip end; the other tracking thresholds unreachable, no contact violation).
     ``pelvis_fall`` / ``clip_end_xy_far`` / ``clip_end_z_far`` are (``base_pos_too_far`` is already)
     masked to the reference envs; the goal envs keep ``goal_fall`` / ``goal_time_out``. The imagination of the reference starts mirrors the terms (``ACPMDP``
     reads the active terminations), the goal starts keep ``goal_termination``."""

@@ -718,7 +718,7 @@ class ACPMDP:
             worst = torch.maximum(worst, 1.0 + self.fall_excess(bp, bR, f, origin))
         if self.end_xy is not None:  # clip_end_xy_far: at the last reference frame the horizontal error over 0.5 m
             worst = torch.maximum(worst, torch.where(self.at_clip_end(f), e_xy / self.end_xy, torch.zeros_like(e_xy)))
-        if self.end_z is not None:  # clip_end_z_far: at the last reference frame the vertical error over 0.5 m
+        if self.end_z is not None:  # clip_end_z_far: at the last reference frame the vertical error over end_z (0.25 m)
             worst = torch.maximum(worst, torch.where(self.at_clip_end(f), self.pelvis_vertical_error(bp, f, origin) / self.end_z, torch.zeros_like(e_xy)))
         alive = 1 - torch.sigmoid((worst - 1.0) / softness)
         if self.fall is None:

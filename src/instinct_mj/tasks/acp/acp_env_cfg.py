@@ -507,12 +507,13 @@ def eval_height_from_env() -> bool:
 
 
 def apply_eval_terminations(cfg: "AcpTrackEnvCfg", xy_max: float = 1.0, xy_end: float = 0.5, fall_z: float = 0.4, fall_tilt_deg: float = 70.0,
-                            ref_z_margin: float = 0.15, ref_tilt_margin_deg: float = 20.0, z_max: float = 1.0, z_end: float = 0.5) -> None:
+                            ref_z_margin: float = 0.15, ref_tilt_margin_deg: float = 20.0, z_max: float = 1.0, z_end: float = 0.25) -> None:
     """The failures of training = the failures of ``eval_tracker --mode robust`` (success = no fall, the horizontal pelvis error below ``--xy-max`` 1.0 m at all
     times and below ``--xy-end`` 0.5 m at the clip end): ``pelvis_fall`` (fell, as ``replay_episodes --free``), ``base_xy_too_far`` at ``xy_max`` and
     ``clip_end_xy_far`` (the clip end reached ``xy_end`` or more from the final reference pelvis). The pelvis height (``ACP_EVAL_Z``, on by default,
     2026-12-02; without it a robot that stays at the foot of a ladder only fails once the reference is 1 m ahead horizontally): ``base_pos_too_far``
-    (height only) at ``z_max`` and ``clip_end_z_far`` (the clip end reached ``z_end`` or more above / below the final reference pelvis). The other tracking
+    (height only) at ``z_max`` and ``clip_end_z_far`` (the clip end reached ``z_end`` or more above / below the final reference pelvis; 0.25 m since 2026-12-02, was 0.5 m, = eval_tracker --z-tol: v15 box50 climbs
+    raise the reference pelvis only 0.33-0.47 m and the AMASS stair climbs 0.55 m, so 0.5 m let a robot that stays below pass). The other tracking
     terminations (``base_pg_too_far``, ``foot_pos_too_far``; ``base_pos_too_far`` without ``ACP_EVAL_Z``) and ``contact_violation`` get unreachable thresholds (they stay registered: the imagination reads their
     parameters, the runner logs them); the imagination (``rl/acp/mdp.py``) mirrors all of them. The time-outs (episode cap, ``illegal_reset_contact``) stay."""
     t = cfg.terminations
