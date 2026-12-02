@@ -246,10 +246,11 @@ class ACPMDP:
         self.stopgrad: tuple[str, ...] = ()  # reward terms whose gradient is cut in ``reward`` (the runner sets it from ``bptt_stopgrad_terms``)
         self.soft_softness = 0.05  # softness of the imagined termination sigmoid (the runner sets it from soft_term_softness; official supermimic 0.05)
         self.tp = {n: tm.get_term_cfg(n).params for n in ("base_pos_too_far", "base_pg_too_far", "base_xy_too_far", "foot_pos_too_far")}  # the v1 failure terminations
-        # evaluation terminations (``ACP_EVAL_TERMS``): ``pelvis_fall`` and ``clip_end_xy_far`` added, base_xy_too_far at 1.0 m, the other thresholds above unreachable,
-        # contact_violation off
+        # evaluation terminations (``ACP_EVAL_TERMS``): ``pelvis_fall``, ``clip_end_xy_far`` and (``ACP_EVAL_Z``) ``clip_end_z_far`` added, base_xy_too_far at 1.0 m,
+        # base_pos_too_far at 1.0 m (``ACP_EVAL_Z``) or unreachable, the other thresholds above unreachable, contact_violation off
         self.fall = dict(tm.get_term_cfg("pelvis_fall").params) if "pelvis_fall" in tm.active_terms else None
         self.end_xy = float(tm.get_term_cfg("clip_end_xy_far").params["distance_threshold"]) if "clip_end_xy_far" in tm.active_terms else None
+        self.end_z = float(tm.get_term_cfg("clip_end_z_far").params["distance_threshold"]) if "clip_end_z_far" in tm.active_terms else None
         self.num_track = motion.track_p.shape[1]  # the SuperMimic tracked bodies (the contact links first); the kinematics evaluate all of them
         # nominal joint data (xi carries the per-env encoder bias)
         self.default_q = robot.data.default_joint_pos[0].to(device)
@@ -614,6 +615,10 @@ class ACPMDP:
         diff = bp[:, PELVIS] - (self.motion.link_p[f][:, PELVIS] + origin)
         return diff[..., 2].abs() if self.tp["base_pos_too_far"].get("height_only", True) else diff.norm(dim=-1)
 
+    def pelvis_vertical_error(self, bp, f, origin) -> torch.Tensor:
+        """|pelvis height - reference pelvis height| (B,) for ``clip_end_z_far``."""
+        return (bp[:, PELVIS, 2] - (self.motion.link_p[f][:, PELVIS, 2] + origin[..., 2])).abs()
+
     def projected_gravity_error(self, bR, f) -> torch.Tensor:
         """Distance of the pelvis projected gravity from the reference's, as the env's ``base_pg_too_far`` (``z_only``: only the z component, the tilt test of the SuperMimic reference)."""
         diff = -bR[:, PELVIS, 2, :] + self.motion.link_R[f][:, PELVIS, 2, :]
@@ -638,6 +643,8 @@ class ACPMDP:
             out["pelvis_fall"] = self.fall_excess(bp, bR, f, origin)
         if self.end_xy is not None:
             out["clip_end_xy_far"] = torch.where(self.at_clip_end(f), e_xy - self.end_xy, torch.full_like(e_xy, -1.0))
+        if self.end_z is not None:
+            out["clip_end_z_far"] = torch.where(self.at_clip_end(f), self.pelvis_vertical_error(bp, f, origin) - self.end_z, torch.full_like(e_xy, -1.0))
         return out
 
     def at_clip_end(self, f) -> torch.Tensor:
@@ -707,10 +714,12 @@ class ACPMDP:
         tp = self.tp
         worst = torch.maximum(torch.maximum(e_z / tp["base_pos_too_far"]["distance_threshold"], e_pg / tp["base_pg_too_far"]["projected_gravity_threshold"]),
                               torch.maximum(e_xy / tp["base_xy_too_far"]["distance_threshold"], e_foot / tp["foot_pos_too_far"]["distance_threshold"]))
-        if self.fall is not None:  # evaluation terminations: the disabled ratios are ~0 (thresholds 1e9); the fall as a ratio, 1 at its limit
+        if self.fall is not None:  # evaluation terminations: the disabled ratios are ~0 (thresholds 1e9; base_pos_too_far at 1.0 m with ACP_EVAL_Z); the fall as a ratio, 1 at its limit
             worst = torch.maximum(worst, 1.0 + self.fall_excess(bp, bR, f, origin))
         if self.end_xy is not None:  # clip_end_xy_far: at the last reference frame the horizontal error over 0.5 m
             worst = torch.maximum(worst, torch.where(self.at_clip_end(f), e_xy / self.end_xy, torch.zeros_like(e_xy)))
+        if self.end_z is not None:  # clip_end_z_far: at the last reference frame the vertical error over 0.5 m
+            worst = torch.maximum(worst, torch.where(self.at_clip_end(f), self.pelvis_vertical_error(bp, f, origin) / self.end_z, torch.zeros_like(e_xy)))
         alive = 1 - torch.sigmoid((worst - 1.0) / softness)
         if self.fall is None:
             alive = alive * (1 - torch.sigmoid((VIOLATION_D - self.violation_distance(S, fk)) / VIOLATION_TAU) * self.violation_active(f, origin).float())

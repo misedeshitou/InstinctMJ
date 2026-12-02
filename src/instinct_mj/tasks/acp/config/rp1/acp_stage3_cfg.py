@@ -27,7 +27,7 @@ class RP1AcpStage3V1EnvCfg(AcpStage3EnvCfg):
     """The hand grasp (``ACP_GRASP``, default on): the reference envs hold the bars their ladder clips' hand labels point at, the goal-reaching envs
     on a ladder tile the rung / rail nearest to each grip point (``GraspCfg.goal_bar_types``)."""
     eval_terminations: bool = field(default_factory=acp_cfg.eval_terminations_from_env)
-    """``ACP_EVAL_TERMS`` (default on), as Stages 1 / 2: the reference envs fail on a fall, pelvis xy > 1.0 m or xy >= 0.5 m at the clip end
+    """``ACP_EVAL_TERMS`` (default on), as Stages 1 / 2: the reference envs fail on a fall, pelvis xy or height > 1.0 m or xy or height >= 0.5 m at the clip end
     (``apply_stage3_eval_terminations``); the goal envs keep their own terminations."""
     run_name: str = "rp1AcpStage3V1"
 

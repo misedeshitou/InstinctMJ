@@ -495,17 +495,33 @@ def eval_terminations_from_env() -> bool:
     raise ValueError(f"ACP_EVAL_TERMS={raw!r}: expected 1 / on or 0 / off")
 
 
+def eval_height_from_env() -> bool:
+    """``ACP_EVAL_Z`` (this process only, read when the config is built): the pelvis height failures of ``apply_eval_terminations`` (on by default since
+    2026-12-02; "0" / "off": the terminations of the runs started before, horizontal only)."""
+    raw = os.environ.get("ACP_EVAL_Z", "1").strip().lower()
+    if raw in ("1", "on", "true", "yes"):
+        return True
+    if raw in ("0", "off", "false", "no"):
+        return False
+    raise ValueError(f"ACP_EVAL_Z={raw!r}: expected 1 / on or 0 / off")
+
+
 def apply_eval_terminations(cfg: "AcpTrackEnvCfg", xy_max: float = 1.0, xy_end: float = 0.5, fall_z: float = 0.4, fall_tilt_deg: float = 70.0,
-                            ref_z_margin: float = 0.15, ref_tilt_margin_deg: float = 20.0) -> None:
+                            ref_z_margin: float = 0.15, ref_tilt_margin_deg: float = 20.0, z_max: float = 1.0, z_end: float = 0.5) -> None:
     """The failures of training = the failures of ``eval_tracker --mode robust`` (success = no fall, the horizontal pelvis error below ``--xy-max`` 1.0 m at all
     times and below ``--xy-end`` 0.5 m at the clip end): ``pelvis_fall`` (fell, as ``replay_episodes --free``), ``base_xy_too_far`` at ``xy_max`` and
-    ``clip_end_xy_far`` (the clip end reached ``xy_end`` or more from the final reference pelvis). The other tracking terminations (``base_pos_too_far``,
-    ``base_pg_too_far``, ``foot_pos_too_far``) and ``contact_violation`` get unreachable thresholds (they stay registered: the imagination reads their
-    parameters, the runner logs them); the imagination (``rl/acp/mdp.py``) mirrors all three. The time-outs (episode cap, ``illegal_reset_contact``) stay."""
+    ``clip_end_xy_far`` (the clip end reached ``xy_end`` or more from the final reference pelvis). The pelvis height (``ACP_EVAL_Z``, on by default,
+    2026-12-02; without it a robot that stays at the foot of a ladder only fails once the reference is 1 m ahead horizontally): ``base_pos_too_far``
+    (height only) at ``z_max`` and ``clip_end_z_far`` (the clip end reached ``z_end`` or more above / below the final reference pelvis). The other tracking
+    terminations (``base_pg_too_far``, ``foot_pos_too_far``; ``base_pos_too_far`` without ``ACP_EVAL_Z``) and ``contact_violation`` get unreachable thresholds (they stay registered: the imagination reads their
+    parameters, the runner logs them); the imagination (``rl/acp/mdp.py``) mirrors all of them. The time-outs (episode cap, ``illegal_reset_contact``) stay."""
     t = cfg.terminations
+    height = eval_height_from_env()
     for name, key in (("base_pos_too_far", "distance_threshold"), ("foot_pos_too_far", "distance_threshold"),
                       ("base_pg_too_far", "projected_gravity_threshold"), ("contact_violation", "threshold")):
         t[name].params[key] = 1e9
+    if height:
+        t["base_pos_too_far"].params.update(distance_threshold=z_max, height_only=True)
     t["base_xy_too_far"].params["distance_threshold"] = xy_max
     t["pelvis_fall"] = DoneTermCfg(
         func=acp_mdp.pelvis_fall,
@@ -513,6 +529,8 @@ def apply_eval_terminations(cfg: "AcpTrackEnvCfg", xy_max: float = 1.0, xy_end: 
         params={"command_name": CONTACTS_COMMAND, "fall_z": fall_z, "fall_tilt_deg": fall_tilt_deg, "ref_z_margin": ref_z_margin, "ref_tilt_margin_deg": ref_tilt_margin_deg},
     )
     t["clip_end_xy_far"] = DoneTermCfg(func=acp_mdp.clip_end_xy_far, time_out=False, params={"command_name": CONTACTS_COMMAND, "distance_threshold": xy_end})
+    if height:
+        t["clip_end_z_far"] = DoneTermCfg(func=acp_mdp.clip_end_z_far, time_out=False, params={"command_name": CONTACTS_COMMAND, "distance_threshold": z_end})
 
 
 def make_sim() -> SimulationCfg:

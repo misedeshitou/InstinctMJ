@@ -512,6 +512,11 @@ def clip_end_xy_far_ref_only(env: ManagerBasedRlEnv, command_name: str, goal_com
     return acp_terminations.clip_end_xy_far(env, command_name, **params) & ~_goal_term(env, goal_command_name).is_goal
 
 
+def clip_end_z_far_ref_only(env: ManagerBasedRlEnv, command_name: str, goal_command_name: str = GOAL_COMMAND, **params) -> torch.Tensor:
+    """``clip_end_z_far`` (``ACP_EVAL_TERMS``) of the reference envs only (the goal envs' reference clip runs unused)."""
+    return acp_terminations.clip_end_z_far(env, command_name, **params) & ~_goal_term(env, goal_command_name).is_goal
+
+
 def goal_time_out(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND) -> torch.Tensor:
     """Goal envs: the maximum goal-reaching episode duration (15 s, Table S4) is over."""
     term = _goal_term(env, command_name)

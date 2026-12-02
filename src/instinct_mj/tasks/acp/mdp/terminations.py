@@ -133,3 +133,11 @@ def clip_end_xy_far(env: ManagerBasedRlEnv, command_name: str, distance_threshol
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     xy = (term.base_pos_w[:, :2] - term.ref_base_pos_w[:, :2]).norm(dim=-1)
     return reference_at_last_frame(env, command_name) & (xy >= distance_threshold)
+
+
+def clip_end_z_far(env: ManagerBasedRlEnv, command_name: str, distance_threshold: float = 0.5) -> torch.Tensor:
+    """At the last frame of the clip the pelvis is vertically ``distance_threshold`` or more from the final reference pelvis: the episode reached the clip
+    end at the wrong height, a FAILURE (``ACP_EVAL_TERMS``, 2026-12-02: a robot that stays at the foot of a ladder keeps the horizontal error small)."""
+    term: AcpReferenceContacts = env.command_manager.get_term(command_name)
+    z = (term.base_pos_w[:, 2] - term.ref_base_pos_w[:, 2]).abs()
+    return reference_at_last_frame(env, command_name) & (z >= distance_threshold)

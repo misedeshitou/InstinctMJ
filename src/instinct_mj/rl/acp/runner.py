@@ -481,7 +481,7 @@ class ACPRunner:
         # which termination term ended the episodes, per clip family (a step can fire several terms; "nonfinite": the blown-up simulations)
         self._term_names = list(self.unwrapped.termination_manager.active_terms) + ["nonfinite"]
         self._family_terms = torch.zeros(len(self._term_names), len(self.family_names), device=device)
-        self._end_fail = "clip_end_xy_far" in self._term_names  # ACP_EVAL_TERMS: reaching the clip end off the goal is a failure, not a clip-end time-out
+        self._end_fail = [n for n in ("clip_end_xy_far", "clip_end_z_far") if n in self._term_names]  # ACP_EVAL_TERMS: reaching the clip end off the goal is a failure, not a clip-end time-out
         self.hist_age =self.unwrapped.episode_length_buf.clone() if c["real_ref_inject_eps"] > 0 else None  # steps since the last reset OR injection
         self.writer = SummaryWriter(log_dir=self.log_dir) if self.log_dir is not None else None
         self._build_fns()
@@ -845,7 +845,7 @@ class ACPRunner:
             if self.reset_bins is not None:  # official ReturnSampler: the frame before the step, the reward and how the episode ended; a step that times out AND terminates counts as the time-out
                 fell, clip_end_hit, timed_out = episode_end_flags(terminated, time_out, at_clip_end | self.unwrapped.termination_manager.get_term("dataset_exhausted").bool(), done, bad)
                 if self._end_fail:  # (episode_end_flags counts a terminated clip-end step as the clip end)
-                    missed = self.unwrapped.termination_manager.get_term("clip_end_xy_far").bool() & done
+                    missed = torch.stack([self.unwrapped.termination_manager.get_term(n).bool() for n in self._end_fail]).any(0) & done
                     fell, clip_end_hit = fell | missed, clip_end_hit & ~missed
                 start = self.motion.clip_start[clip]
                 self.reset_bins.record(clip, f - start, f1 - start, r_sim, fell, clip_end_hit, timed_out)
