@@ -43,6 +43,9 @@ TERRAIN_TYPES = (
     "double_stones", "discrete_platforms", "box_ascent", "box_descent", "uneven_climb", "ladder", "vault", "getup",
 )  # fmt: skip
 NUM_TYPES = len(TERRAIN_TYPES)
+ARENA_TYPES = tuple(t for t in TERRAIN_TYPES if t != "getup")
+"""The terrain types of the training arena (``GoalArenaCfg.types``): all but ``getup`` (user decision 2026-12-02: no get-up reference motion in the
+RP1 data since v9, so the tracker has never seen lying down / standing up; the get-up builder stays, ``GoalArenaCfg(types=TERRAIN_TYPES)`` brings it back)."""
 STAIR_TYPES = ("stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down")
 
 ARENA_GEOM_PREFIX = "arena_"
@@ -409,7 +412,8 @@ class GoalArenaCfg:
     lies on the +y side of the reference grid rectangle, ``reference_gap`` away from it and centred on x = 0 (levels along x, types along y)."""
     reference_gap: float = 10.0
     """ACP-unspecified: clear distance [m] between the reference tile grid and the arena (the scans reach 3 m, the robot may fall off a tile edge)."""
-    types: tuple[str, ...] = TERRAIN_TYPES
+    types: tuple[str, ...] = ARENA_TYPES
+    """Terrain types of the arena, in the order of ``TERRAIN_TYPES`` (the tiles are drawn in this order from one generator): ``ARENA_TYPES`` (no get-up)."""
 
 
 def _spec_geom_aabb(geom) -> tuple[np.ndarray, np.ndarray] | None:

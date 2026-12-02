@@ -67,7 +67,7 @@ def reachable(tile: GoalTile) -> bool:
 
 
 def main() -> None:
-    arena = GoalArena(GoalArenaCfg(origin=(0.0, 0.0)))  # standalone check: no reference grid to place the arena against
+    arena = GoalArena(GoalArenaCfg(origin=(0.0, 0.0), types=TERRAIN_TYPES))  # standalone check of every builder: no reference grid to place the arena against
     tables = arena.tables("cpu")
     failures = []
     print(f"{'type':<20}{'level':>6}{'boxes':>7}  parameters")

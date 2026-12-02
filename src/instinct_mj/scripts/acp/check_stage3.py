@@ -368,16 +368,19 @@ def check_formulas(mdp, device, failures: list) -> None:
     if not (ok_move and ok_stand and ok_nc):
         failures.append("goal reward formulas on constructed states")
     # get-up g_z: below the height tolerance without vertical speed -> 0 away from the goal ring, with rise speed -> 1
-    getup = torch.full((n,), TERRAIN_TYPES.index("getup") * NUM_LEVELS, dtype=torch.long, device=device)
-    p2, v2 = p.clone(), v.clone()
-    p2[:, :2], p2[:, 2] = 0.0, 0.3
-    goal_g = torch.tensor([0.1, 0.0, 0.78], device=device).expand(n, 3).clone()  # inside the ring, 0.48 m below the target height
-    v2[:, 2] = torch.tensor([0.0, 0.3, -0.3, 0.0, 0.0, 0.0, 0.0, 0.0], device=device)
-    mg = mdp.goal_terms((p2, R, v2, w, q, qd), contact, contact, goal_g, goal_yaw, getup, hard=True)["move2goal"] / mdp.w["move2goal"]
-    ok_getup = bool(mg[0] == 0 and mg[1] == 1 and mg[2] == 0)
-    print(f"get-up g_z (rising towards the target height): {'OK' if ok_getup else 'FAIL ' + str(mg.tolist())}")
-    if not ok_getup:
-        failures.append("get-up g_z")
+    if not bool(mdp.tables.getup.any()):  # the arena has no get-up tiles (``goal_terrains.ARENA_TYPES``)
+        print("get-up g_z: no get-up tiles in the arena, skipped")
+    else:
+        getup = torch.full((n,), int(mdp.tables.getup.nonzero()[0, 0]), dtype=torch.long, device=device)
+        p2, v2 = p.clone(), v.clone()
+        p2[:, :2], p2[:, 2] = 0.0, 0.3
+        goal_g = torch.tensor([0.1, 0.0, 0.78], device=device).expand(n, 3).clone()  # inside the ring, 0.48 m below the target height
+        v2[:, 2] = torch.tensor([0.0, 0.3, -0.3, 0.0, 0.0, 0.0, 0.0, 0.0], device=device)
+        mg = mdp.goal_terms((p2, R, v2, w, q, qd), contact, contact, goal_g, goal_yaw, getup, hard=True)["move2goal"] / mdp.w["move2goal"]
+        ok_getup = bool(mg[0] == 0 and mg[1] == 1 and mg[2] == 0)
+        print(f"get-up g_z (rising towards the target height): {'OK' if ok_getup else 'FAIL ' + str(mg.tolist())}")
+        if not ok_getup:
+            failures.append("get-up g_z")
 
 
 def check_curriculum(env, failures: list) -> None:
