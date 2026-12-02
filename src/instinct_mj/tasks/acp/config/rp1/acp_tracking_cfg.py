@@ -267,11 +267,14 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
 
 @dataclass(kw_only=True)
 class RP1AcpStage2V1EnvCfg(RP1AcpTrackV1EnvCfg):
-    """Stage 2 (``Instinct-ACP-Stage2-RP1-v1``): Stage 1 with the episode cap of 20 s of ``G1AcpStage2V1EnvCfg``. The terminations are Stage 1's
+    """Stage 2 (``Instinct-ACP-Stage2-RP1-v1``): Stage 1 with a 26 s episode cap. The terminations are Stage 1's
     (``eval_terminations`` from ``ACP_EVAL_TERMS``, inherited; until 2026-12-02 Stage 2 forced the tracking terminations)."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
-    episode_length_s: float = 20.0
+    episode_length_s: float = 26.0
+    """26 s (20 s until 2026-12-02): the planner learns from episodes that start in the first 10 % of a clip and reach 90 % of it
+    (``hindsight.episode_success_reference``); the longest v14 clips (ladder, up to 24.5 s; 25 clips > 20 s) need 22.1 s for that. The planner
+    record follows the cap (``ACPRunner.planner_record_steps``: min(cap, longest clip + 1) steps)."""
     run_name: str = "rp1AcpStage2V1"
 
 
