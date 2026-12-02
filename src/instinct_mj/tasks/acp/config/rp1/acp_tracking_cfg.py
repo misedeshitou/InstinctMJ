@@ -111,11 +111,16 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v14 (finalized 2026-12-02, trained on until v15, README.md of the folder): v13 with the
 # ladder source ladder_v2 replaced by ladder_v5 (v10 pipeline: stair-like mount and step-over, lean 20 / 25 / 30 deg, 28 clips; same 15.2 % share). 600 clips.
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v15 (current, finalized 2026-12-02, README.md of the folder): v14 without 5 LAFAN clips
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v15 (finalized 2026-12-02, trained on until v16, README.md of the folder): v14 without 5 LAFAN clips
 # (user decision 2026-12-02 after the penetration videos): the kneeling / crawling and deep-crouch walking segments walk2_subject3_seg14 / seg15 and
 # walk3_subject3_seg15 / 16 / 17, whose knees / shins sit 5 - 13 cm inside the floor in 66 - 100 % of their frames. LAFAN keeps its 22.7 % share
 # (merge_datasets --exclude). 595 clips.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v15"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v16 (current, finalized 2026-12-02, README.md of the folder): v15 with the stairs_v1
+# per-clip weight halved, 1.762032 -> 0.881016 (share 4.5 % -> 2.3 %; user decision 2026-12-02): its regular staircases have 17.4 / 18.8 cm treads
+# under the 23 cm RP1 sole, a median 72 % of the sole on the step in the reference (heel off on every up-stairs stance, toe off on every
+# down-stairs one; amass_stairs_v3: 92 %). Same clips, terrains, other weights, LAFAN exclusion and held-out takes as v15. 595 clips.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v16"
 
 
 def motion_folder() -> str:
