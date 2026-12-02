@@ -256,7 +256,10 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=4096))
     robot_profile: str = RP1.name
-    episode_length_s: float = 10.0
+    episode_length_s: float = 26.0
+    """26 s (10 s until 2026-12-02), as Stage 2: the episodes start at a 1 s reset bin anywhere in the clip (``ReturnBins``), so 10 s covered
+    every part of a clip but never tracked more than 10 s in one go; with 26 s an episode can run on to the clip end of the longest clips
+    (ladder_v5, 19.8-24.5 s: from the walk-up over the rungs to the step-over onto the platform)."""
     commands: dict = field(default_factory=lambda: acp_cfg.make_commands(require_full_clip=False))
     grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
     eval_terminations: bool = field(default_factory=acp_cfg.eval_terminations_from_env)
@@ -276,7 +279,7 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
 
 @dataclass(kw_only=True)
 class RP1AcpStage2V1EnvCfg(RP1AcpTrackV1EnvCfg):
-    """Stage 2 (``Instinct-ACP-Stage2-RP1-v1``): Stage 1 with a 26 s episode cap. The terminations are Stage 1's
+    """Stage 2 (``Instinct-ACP-Stage2-RP1-v1``): Stage 1 with 2048 envs (the same 26 s episode cap). The terminations are Stage 1's
     (``eval_terminations`` from ``ACP_EVAL_TERMS``, inherited; until 2026-12-02 Stage 2 forced the tracking terminations)."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
