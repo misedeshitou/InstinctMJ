@@ -10,7 +10,9 @@ end of the clip; for the get_up clips INSTEAD within ``--z-end`` vertically (the
 Per episode: survive = the clip end is reached without a termination (root height / tilt / non-finite state / the task's other terminations); success = survive and the horizontal pelvis
 error to the reference is below ``--xy-end`` at the end (robust mode: and below ``--xy-max`` at all times: a robot that stalls in front of an obstacle survives but fails); for the get_up clips
 also the vertical pelvis error at the end is below ``--z-end``; strict success = success and the largest height deviation of the nine contact links from the reference stays below
-``--strict-eps``. Per clip and family: the rates, the median (over episodes) of the largest horizontal pelvis error, the agreement of the measured contact with the reference flags and
+``--strict-eps``; height success = success and the vertical pelvis error at the end is below ``--z-tol`` (the climbs: a robot that stays at the foot of a ladder keeps the
+horizontal error small but not the vertical one). Per clip and family: the pelvis height error at the end, the climb ratio (pelvis height gain of the robot over the episode / that of the
+reference, the episodes whose reference gains more than 0.3 m), the rates, the median (over episodes) of the largest horizontal pelvis error, the agreement of the measured contact with the reference flags and
 the position error of a contact link at the moment its measured contact starts (median / p90). Prints a table and writes a JSON.
 
     ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.eval_tracker <checkpoint> [--task sm|xy|bm|c|ch5|<id>] [--mode paper|robust] [--num-envs 128] [--episodes 8] [--clip-regex .*] [--out eval.json]
@@ -51,6 +53,7 @@ def main() -> None:
     parser.add_argument("--xy-end", type=float, default=0.5, help="success: horizontal pelvis error at the episode end below this [m]")
     parser.add_argument("--xy-max", type=float, default=1.0, help="robust mode success: largest horizontal pelvis error of the episode below this [m]")
     parser.add_argument("--z-end", type=float, default=0.1, help="get_up clips: success also needs the pelvis height error at the episode end below this [m] (ACP: vertical error < 0.1 m)")
+    parser.add_argument("--z-tol", type=float, default=0.25, help="height success: vertical pelvis error at the episode end below this [m] (the base_pos_too_far threshold of the tracking terminations)")
     parser.add_argument("--get-up-xy", action="store_true", help="paper mode: the get_up clips also need the horizontal error below --xy-end (ACP: instead the vertical error below --z-end only)")
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0.1 in robust mode, 0 in paper mode)")
     parser.add_argument("--clip-regex", default=".*", help="only the clips whose name matches")
@@ -92,7 +95,9 @@ def main() -> None:
     get_up = torch.tensor([f == "get_up" for f in families], device=device)
     per_batch = max(1, N // E)  # clips per batch: E envs each
     selected = [k for k, n in enumerate(names) if re.search(args.clip_regex, n)]
-    survive, succ, strict, agree_n, agree_d, count, unfinished = (torch.zeros(num_clips, device=device) for _ in range(7))
+    survive, succ, strict, succ_z, agree_n, agree_d, count, unfinished = (torch.zeros(num_clips, device=device) for _ in range(8))
+    z_end_episodes: list[list[float]] = [[] for _ in range(num_clips)]  # per clip: the vertical pelvis error (robot - reference) at the end of every finished episode
+    climb_episodes: list[list[float]] = [[] for _ in range(num_clips)]  # per clip: robot / reference pelvis height gain of every finished episode whose reference gains > 0.3 m
     term_names = [n for n in env.termination_manager.active_terms if n not in ("time_out", "dataset_exhausted")]
     cause = torch.zeros(len(term_names) + 1, num_clips, device=device)  # episodes ended by every failure termination (last row: non-finite state); an episode can have several
     final_xy_episodes: list[list[float]] = [[] for _ in range(num_clips)]  # horizontal pelvis error at the end of every finished episode
@@ -117,6 +122,7 @@ def main() -> None:
             reset_cohort(torch.arange(len(batch) * E, N, device=device), batch[0])  # the idle envs run along and are ignored
         obs, _ = vec.get_observations()
         maxdev, maxxy, prev_c = torch.zeros(N, device=device), torch.zeros(N, device=device), torch.zeros(N, 9, device=device)
+        z0 = torch.zeros(N, 2, device=device)  # pelvis height of the robot and of the reference at the first step of the episode
         steps = 0
         while steps < args.max_steps and bool(active.any()):
             S0 = reader.state()
@@ -130,7 +136,10 @@ def main() -> None:
             f1, phase1, origin1 = motion.current_frame()
             c = reader.contact()
             maxdev = torch.maximum(maxdev, mdp.link_deviation(S1, f1, origin1))
-            pelvis_err = S1[0] - mdp.reference_state(f1, origin1)[0]
+            ref_p = mdp.reference_state(f1, origin1)[0]
+            pelvis_err = S1[0] - ref_p
+            if steps == 1:
+                z0 = torch.stack([S1[0][:, 2], ref_p[:, 2]], -1)
             xy = pelvis_err[:, :2].norm(dim=-1)  # horizontal pelvis error to the reference
             maxxy = torch.maximum(maxxy, xy)
             err = (mdp.kin.forward(*S1)[0] - (motion.link_p[f1] + origin1.unsqueeze(1))).norm(dim=-1)
@@ -161,6 +170,13 @@ def main() -> None:
                     survive.index_add_(0, clip, reached.float())
                     succ.index_add_(0, clip, (reached & progress).float())
                     strict.index_add_(0, clip, (reached & progress & (maxdev[first_ids] < args.strict_eps)).float())
+                    z_err = pelvis_err[first_ids, 2]
+                    succ_z.index_add_(0, clip, (reached & progress & (z_err.abs() < args.z_tol)).float())
+                    gain_robot, gain_ref = S1[0][first_ids, 2] - z0[first_ids, 0], ref_p[first_ids, 2] - z0[first_ids, 1]
+                    for k, ze, gr, gf in zip(clip.tolist(), z_err.tolist(), gain_robot.tolist(), gain_ref.tolist()):
+                        z_end_episodes[k].append(ze)
+                        if abs(gf) > 0.3:
+                            climb_episodes[k].append(gr / gf)
                     for k, v, v_end in zip(clip.tolist(), maxxy[first_ids].tolist(), xy[first_ids].tolist()):
                         max_xy_episodes[k].append(v)
                         final_xy_episodes[k].append(v_end)
@@ -176,28 +192,33 @@ def main() -> None:
         print(f"batch {first // per_batch + 1} of {-(-len(selected) // per_batch)}: {steps} steps, unfinished {int(active.sum())}", flush=True)
     mb._motion_weights[:] = weights0
     rows, fam, fam_xy, fam_onset, fam_final_xy = [], defaultdict(lambda: defaultdict(float)), defaultdict(list), defaultdict(list), defaultdict(list)
+    fam_z, fam_climb = defaultdict(list), defaultdict(list)
     fam_cause = defaultdict(lambda: torch.zeros(len(term_names) + 1, device=device))
     for k, name in enumerate(names):
         if k not in selected:
             continue
         o = torch.cat(onsets[k]) if onsets[k] else torch.zeros(0)
         row = dict(clip=name, family=families[k], episodes=int(count[k]), unfinished=int(unfinished[k]), survive=float(survive[k] / count[k].clamp(min=1)), success=float(succ[k] / count[k].clamp(min=1)),
-                   strict_success=float(strict[k] / count[k].clamp(min=1)), max_xy_median=float(torch.tensor(max_xy_episodes[k]).median()) if max_xy_episodes[k] else float("nan"),
+                   strict_success=float(strict[k] / count[k].clamp(min=1)), success_z=float(succ_z[k] / count[k].clamp(min=1)),
+                   z_end_median=float(torch.tensor(z_end_episodes[k]).median()) if z_end_episodes[k] else float("nan"),
+                   climb_median=float(torch.tensor(climb_episodes[k]).median()) if climb_episodes[k] else float("nan"), max_xy_median=float(torch.tensor(max_xy_episodes[k]).median()) if max_xy_episodes[k] else float("nan"),
                    label_agreement=float(agree_n[k] / agree_d[k].clamp(min=1)), onset_err_median=float(o.median()) if len(o) else float("nan"),
                    onset_err_p90=float(torch.quantile(o, 0.9)) if len(o) else float("nan"), onsets=len(o))
         rows.append(row)
         if row["episodes"] > 0:
-            for key in ("survive", "success", "strict_success", "label_agreement"):
+            for key in ("survive", "success", "strict_success", "success_z", "label_agreement"):
                 fam[row["family"]][key] += row[key]
+            fam_z[row["family"]] += z_end_episodes[k]
+            fam_climb[row["family"]] += climb_episodes[k]
             fam[row["family"]]["clips"] += 1
             fam_xy[row["family"]] += max_xy_episodes[k]
             fam_final_xy[row["family"]] += final_xy_episodes[k]
             fam_onset[row["family"]].append(o)
             fam_cause[row["family"]] += cause[:, k]
     print(f"\nmode {args.mode}, checkpoint {args.checkpoint}")
-    print(f"{'clip':56s} {'n':>3s} {'surv':>5s} {'succ':>5s} {'strict':>6s} {'xy_max':>6s} {'agree':>6s} {'onset med/p90 [m]':>18s}")
+    print(f"{'clip':56s} {'n':>3s} {'surv':>5s} {'succ':>5s} {'strict':>6s} {'succ_z':>6s} {'z_end':>6s} {'climb':>6s} {'xy_max':>6s} {'agree':>6s} {'onset med/p90 [m]':>18s}")
     for r in rows:
-        print(f"{r['clip'][:56]:56s} {r['episodes']:3d} {r['survive']:5.2f} {r['success']:5.2f} {r['strict_success']:6.2f} {r['max_xy_median']:6.2f} {r['label_agreement']:6.3f} {r['onset_err_median']:9.3f}/{r['onset_err_p90']:.3f}")
+        print(f"{r['clip'][:56]:56s} {r['episodes']:3d} {r['survive']:5.2f} {r['success']:5.2f} {r['strict_success']:6.2f} {r['success_z']:6.2f} {r['z_end_median']:6.2f} {r['climb_median']:6.2f} {r['max_xy_median']:6.2f} {r['label_agreement']:6.3f} {r['onset_err_median']:9.3f}/{r['onset_err_p90']:.3f}")
     print(f"\n{'family':12s} {'clips':>5s} {'surv':>6s} {'succ':>6s} {'strict':>7s} {'agree':>6s} {'max pelvis xy error [m]: median p90 p99 (episodes)':>52s}")
     summary = {}
     for name, v in sorted(fam.items()):
@@ -205,13 +226,16 @@ def main() -> None:
         final_med = float(torch.tensor(fam_final_xy[name]).median())
         onset = torch.cat(fam_onset[name])
         onset_q = torch.quantile(onset, torch.tensor([0.5, 0.9])).tolist() if len(onset) else [float("nan")] * 2
-        summary[name] = {key: v[key] / v["clips"] for key in ("survive", "success", "strict_success", "label_agreement")} | {"clips": int(v["clips"]), "max_xy_median_p90_p99": xy_q, "episodes": len(fam_xy[name]), "onset_err_median_p90": onset_q, "final_xy_median": final_med,
+        z_q = torch.quantile(torch.tensor(fam_z[name]).abs(), torch.tensor([0.5, 0.9])).tolist()
+        climb_q = torch.quantile(torch.tensor(fam_climb[name]), torch.tensor([0.1, 0.5])).tolist() if fam_climb[name] else [float("nan")] * 2
+        summary[name] = {key: v[key] / v["clips"] for key in ("survive", "success", "strict_success", "success_z", "label_agreement")} | {"z_end_abs_median_p90": z_q, "climb_p10_median": climb_q, "clips": int(v["clips"]), "max_xy_median_p90_p99": xy_q, "episodes": len(fam_xy[name]), "onset_err_median_p90": onset_q, "final_xy_median": final_med,
                                                                                                                        "ended_by": {n: float(c) / len(fam_xy[name]) for n, c in zip([*term_names, "nonfinite"], fam_cause[name])}}
         print(f"{name:12s} {int(v['clips']):5d} {summary[name]['survive']:6.3f} {summary[name]['success']:6.3f} {summary[name]['strict_success']:7.3f} {summary[name]['label_agreement']:6.3f} {xy_q[0]:20.2f} {xy_q[1]:.2f} {xy_q[2]:.2f} ({len(fam_xy[name])})  final xy median {final_med:.2f}  onset err med/p90 {onset_q[0]:.3f}/{onset_q[1]:.3f}")
+        print(f"{'':12s} height: success_z {summary[name]['success_z']:.3f}, |pelvis z error| at the end median/p90 {z_q[0]:.2f}/{z_q[1]:.2f} m, climb ratio p10/median {climb_q[0]:.2f}/{climb_q[1]:.2f} ({len(fam_climb[name])} episodes)")
         print(f"{'':12s} ended by: " + ", ".join(f"{n} {float(c) / len(fam_xy[name]):.2f}" for n, c in zip([*term_names, "nonfinite"], fam_cause[name]) if float(c) > 0))
     valid = [r for r in rows if r["episodes"] > 0]
-    overall = {key: sum(r[key] for r in valid) / len(valid) for key in ("survive", "success", "strict_success", "label_agreement")}
-    print(f"overall (mean over {len(valid)} clips, {int(count.sum())} episodes, {int(unfinished.sum())} unfinished): survive {overall['survive']:.3f} success {overall['success']:.3f} strict {overall['strict_success']:.3f} label agreement {overall['label_agreement']:.3f}")
+    overall = {key: sum(r[key] for r in valid) / len(valid) for key in ("survive", "success", "strict_success", "success_z", "label_agreement")}
+    print(f"overall (mean over {len(valid)} clips, {int(count.sum())} episodes, {int(unfinished.sum())} unfinished): survive {overall['survive']:.3f} success {overall['success']:.3f} strict {overall['strict_success']:.3f} success_z {overall['success_z']:.3f} label agreement {overall['label_agreement']:.3f}")
     print(f"peak GPU memory allocated by torch: {torch.cuda.max_memory_allocated() / 2**30:.2f} GB")
     if args.out:
         json.dump(dict(checkpoint=args.checkpoint, task=args.task, mode=args.mode, overall=overall, families=summary, clips=rows, max_xy_episodes={names[k]: v for k, v in enumerate(max_xy_episodes) if v}), open(args.out, "w"), indent=1)
