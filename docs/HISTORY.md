@@ -1,62 +1,421 @@
 # 项目记录
 
-每次改动、每次训练/评测之后，在对应表格**最上面**加一行，一句话说清楚，细节看代码和 commit。
-日期是北京时间（2026 年）；commit 写短哈希，还没提交就写"未提交"，提交后补上。
+记录两类事：**代码改动**、**训练 / 评测**。数据集每一版的内容和改动不写在这里，见 `docs/datasets/README.md`（索引）和 `docs/datasets/<场景>.md`；这里只记"训练用的数据集换成了哪一版、为什么"。
 
-## 改动
+规则：
+- 每次提交改动后，在「改动记录」对应日期下面最上方加一节；每次启动训练或评测、或者拿到结果后，在「训练 / 评测记录」里加一节或补全那一节。新的写在上面。
+- 每个功能点至少讲清楚：**改了什么、为什么改、怎么开关（默认值）、怎么验证的 / 结果**。实现细节看代码和提交说明，不在这里展开。
+- 时间一律是北京时间（2026 年）。commit 写短哈希，还没提交就写"未提交"，提交后补上。
 
-| 日期 | commit | 改了什么 | 为什么 |
-|---|---|---|---|
-| 12-03 | 见本行所在提交 | 目录整理：`datasets/` 加进 .gitignore，放数据集修补后的预览视频；`logs/` 放 checkpoint 和训练/评测渲染；本地 `videos/` 拆到这两处；新增本文档 | 数据和代码分开，改动和实验有地方查 |
-| 12-03 | 901bdf9, 1dce43f | 训练集 v20 = v19 + yzq 的 climb 174 段 + vault 40 段；partymimic_to_acp 读 terrain.json | 补双手撑上箱、撑越的动作 |
-| 12-03 | 6c9374f | Stage 3 arm_posture，空闲手臂保持默认姿态（ACP_ARM_POSTURE） | v16 S3 双臂前伸 |
-| 12-03 | 953fc25 | move2goal 改成速度线性奖励 clip(v/min(1, v_max)) | 原来 v>0.1 就满分，平地小碎步、楼梯超时 |
-| 12-03 | bb773b8, 4c8dda6 | render_goal.py，按地形类型和等级渲染 Stage 3 视频 | 看 S3 每种地形在哪一级失败 |
-| 12-03 | de12c09 | PPO 基线任务 Instinct-ACP-Track-RP1-PPO-v1、subset_dataset | 只练梯子时比较 ACP 和 PPO |
-| 12-03 | 0ca91b0 | 训练集 v19 = v18 + 41 段撑越（vault_yzq_full_v1） | 加撑越 |
-| 12-03 | efd9202, 82988b3, 907eac2 | 训练集 v18：梅花桩坑深 0.15 m，石头前后加长 | 梅花桩成功率最低，多是掉坑 |
-| 12-03 | 4cfa351 | 抓握默认抓最近的杆（near），ACP_GRASP_BAR=label 关回 | ladfix 对比里 near 爬得更高 |
-| 12-03 | 348d9b5 | ACP_NO_LEG_RUNG 诊断开关（横杆穿过大腿/小腿） | 验证膝盖碰横杆是不是爬不上的原因 |
-| 12-02 | 099b36c, 0b08a93 | 抓握 bar_select near；参考标签换杆就松手 | 只能抓标注的杆，双手几乎抓不住 |
-| 12-02 | 8975321, ab9a2d4 | replay_episodes --ref-pd；diag_wm_grasp | 梯子诊断工具 |
-| 12-02 | 6130c3d | failure.py：env、想象、eval_tracker 共用一套失败判定 | 三处判定不一致 |
-| 12-02 | 63957be | 训练集 v16 = v15，stairs_v1 权重减半 | stairs_v1 踏面比脚短，不改地形只降权重 |
-| 12-02 | 41d4d57, 1e21479, e6c0d1a | 高度终止（骨盆高度差 > 1 m，片段末帧 ≥ 0.25 m）；eval_tracker 报高度误差 | v14 停在楼梯/箱子/梯子底下也被算成功 |
-| 12-02 | 1cc2c2d, e1fcbef | Stage 1、2 回合上限 26 s | 和长片段对齐 |
-| 12-02 | dc96482, affd3ae, 1851809 | Stage 3：梯子每级只差横档数、去掉 getup 地形、梯子范围对齐 ladder_v5 | 和训练数据一致 |
-| 12-02 | bf6009e | 训练集 v15 = v14 去掉 5 段跪地/深蹲 LAFAN | 剔除不需要的动作 |
-| 12-02 | d377327, 1ec18ae | ACP_EVAL_TERMS、两个 surface 默认开；修 Stage 3 冻结目标不推进 | 用户要求的改动默认生效 |
-| 12-02 | 34e30ae, 9826c20, 0bf7a10, 5428d1f | 梯子 v10 定稿（ladder_v5），训练集 v14；Stage 3 梯子同 v10 | 新梯子数据：楼梯式上梯和跨上平台 |
-| 12-01 | 575cc38, bea947e, 4a3aad7 | track_contact_target（link/point/surface）、track_planned_contact surface | 接触部位对准参考接触 |
-| 12-01 | 6fee87f, 67beaf0, 29aa975, d129f51 | Stage 3：已学地形回放、目标朝前、梯子腕部吸附、梯子平台加高 | Stage 3 课程和梯子 |
-| 12-01 | d929c14, 1bdb12e | ACP_EVAL_TERMS（Stage 1 失败 = eval_tracker robust 的失败） | 训练和评测的失败口径一致 |
-| 12-01 | 2d71615..0ccf3b0, 9bcf747, 32d007f, e32fef8 | 梅花桩石头放大（v13）；BONES-SEED / Mixamo 梯子、yzq parkour 转 ACP | 补数据 |
-| 11-30 | 0a6d1b9..7ecc1ea, ea34211 | 训练集 v8 → v10 → v11；真实平衡木动捕；梅花桩原始重定向 | 换更干净的数据 |
-| 11-30 | a57603f | foot_pos_too_far 改到骨盆 yaw 系（只 RP1） | 世界系误差混进全局漂移，LAFAN 大量误终止 |
-| 11-29 ~ 11-30 | 98aaa58, 63094ea 等 | FingerGrasp（DH116S 手指抓握）；Mixamo 梯子 FBX 重定向；梯子 v6–v8 | 爬梯 |
-| 11-29 | 26b2719..1634502, 407e23f, 867e23f, 61f8f25 | 失败回放工具；各来源跳帧修复（v5–v7） | 回放发现开局/中途跳帧把机器人踢飞 |
-| 11-29 | 428efb1 | Stage 2 planner replay 显存上限 | Stage 2 在 1001 iter OOM |
-| 11-29 | f283b21, 94ebe5b | 梯子手部外力抓握（ACP_GRASP=1 开） | 爬梯要手承重 |
-| 11-28 | 2c50320..1ef9f90 | 逐个加数据：parkour、box50、stairs、stepstones、getup、LAFAN、ladder、beam、amass_stairs | 扩充地形 |
-| 11-28 | a2c7a06, 98b8d48, 65664e1 | train_pipeline.sh 串三阶段、SIGTERM 存 checkpoint；split_holdout；eval_goal | 长训练可迁移；泛化评测 |
-| 11-15 ~ 11-27 | f2ed191..5dbd3e4, 88402a8 | RP1 24-DoF 适配，Stage 1/2/3；高度图软边梯度 | 换 RP1 机器人 |
-| 11-05 ~ 11-12 | 8e88009..6a483e6 | ACP 复现（MDP、planner、SuperMimic runner） | 主线方法 |
-| 10-23 ~ 10-30 | f91daa6..03563ee | SuperMimic 世界模型训练器、视觉 latent/render 两种方法 | 起点 |
+模板：
 
-## 训练 / 评测
+```
+#### <功能名>（<commit>）
+- 改动：
+- 原因：
+- 开关 / 默认：
+- 验证 / 结果：
+```
 
-| 日期 | commit | run（机器 GPU） | 验证什么 | 结果 |
-|---|---|---|---|---|
-| 12-03 | de12c09 | ladonly_acp / ladonly_ppo（4090-48-1 GPU1/7） | 只练梯子，ACP vs PPO | 进行中 |
-| 12-03 | 6130c3d | 评测 v16_unify S3 m10000（4090-15） | 统一失败判定后三阶段的效果 | goal paper 0.567 / robust 0.502，tracker robust 0.533；梯子 0；楼梯多是走太慢超时 → 953fc25 |
-| 12-03 | 348d9b5 | ladfix_ctrl / ladfix_nlr（4090-15 GPU0/1，v16 m22k→27k） | 膝盖碰横杆是不是瓶颈 | climb 0.12 vs 0.07，不是 |
-| 12-03 | 099b36c, 0b08a93 | ladfix label / near / near2fix / near400（v16 m22k→32k，梯子 ×8） | 抓握规则 | 全部 0/224；climb 中位 label 0.09、near 0.17、near2fix 0.16 → near 设默认 |
-| 12-03 | 6130c3d | v16_unify S3 smallbuf（4090-2/15） | 24 GB 卡跑 Stage 3 | 3 次 warp OOM，放弃 |
-| 12-02 | 6130c3d | rp1_acp_v16_unify_s1（5090D-3 GPU2，S3 在 5090D-2 GPU7） | 统一失败判定 | 12-03 三阶段完成；m9000 梯子 0/224，任何位置都不抬脚 |
-| 12-02 | ab9a2d4 | diag_wm_grasp，v15 m9721（4090-9） | 抓握是不是 WM 梯子误差的主因 | 只解释 1.5%，不是 |
-| 12-02 | 1cc2c2d | rp1_acp_v15_zterm_s1（5090D-3 GPU1） | 高度终止 | 停在 9721，被 v16 取代 |
-| 12-02 | 34e30ae → dc96482 | rp1_acp_v14_surf_eval_s1（5090D-4 GPU0） | EVAL_TERMS + surface 三阶段 | S1 m30000 所有上行片段 0/32（不查高度的假成功），梯子 m12000 0% → 41d4d57 |
-| 12-02 | 34e30ae | rp1_acp_v14_surf_s1（5090D-4） | 对照（tracking 终止） | 停在 11000，梯子 7% |
-| 12-01 | 575cc38 | rp1_ctt_{link,point,surface}_v11_s1（5090D-3 GPU1/5/6） | 三种 contact target | S1 robust surface 0.688 > link 0.659 > point 0.636；S3 goal link 53.0 / point 45.9 / surface 40.6%，梯子都 ≈ 0 |
-| 11-30 | ? | rp1_acp_v8_grasp_s1（ACP_GRASP=finger） | 手指抓握 | S3 启动时崩（MOTION_FOLDER 被改成本机没有的 v10） |
-| 11-28 | b41f9ee | acp_holdout_s1、v3w_s1/s2（5090D-4） | 是否在记轨迹 | m1 训练集 0.342 / 留出 0.301，差距和种子差相当 → 欠拟合；S2 OOM → 428efb1 |
+```
+#### <run 名>（<开始日期>，<机器> GPU<n>）
+- 代码：<commit>（worktree 路径）；数据：<ACP_DATASET>；开关：<ACP_*>；迭代：<S1/S2/S3>
+- 验证什么：
+- 结果：
+- 结论 / 后续：
+- 产物：服务器 <路径>；本地 logs/eval/<目录>
+```
+
+---
+
+## 一、改动记录
+
+### 2026-12-03
+
+#### 项目目录整理（782142a，以及它之后的目录整理提交）
+- 改动：`datasets/` 和 `logs/` 都不进 git；`datasets/` 只放从服务器拷下来的数据集预览视频，按 `datasets/<场景>/<版本>/` 存放；`logs/` 放 checkpoint、tensorboard 和训练/评测的渲染视频（`logs/eval/<run>_<checkpoint>/`）。本地原来的 `videos/` 拆到这两处后删掉。仓库里的 Mixamo 梯子 FBX（`ladder_dataset/`，333228a 加入）取消跟踪，原文件放到 `4090-9:/data/miku/datasets/raw/mixamo_ladder_fbx_20261130/`（sha256 已核对）；`.gitignore` 加了 `*.fbx / *.bvh / *.c3d / *.tar.zst`。新增本文档、`docs/datasets/` 数据集归档和 `CLAUDE.md`。
+- 原因：数据集只放在云端存储，不进代码仓库；改动、实验、数据版本都要有地方查。
+- 开关 / 默认：无，不改代码。`scripts/acp/ladder/mixamo/README.md` 里的 FBX 路径改成了云端路径。
+- 验证：`git check-ignore` 确认 `datasets/`、`logs/` 被忽略；FBX 的 4 个 sha256 两边一致。
+
+#### 训练集 v20：加入 yzq 的 climb 和 vault（901bdf9、1dce43f）
+- 改动：`MOTION_FOLDER` 改为 `..._amassstairs_v20` = v19 + `climb_yzq_v1`（174 段：or_climb、PHP 双手撑上 0.6–0.76 m 箱子、PARC 箱子等）+ `vault_yzq_stk4_v1`（40 段）。两者各占 10.6% 采样，v19 的片段、权重、剔除项和留出 take 都不变，共 850 段。`partymimic_to_acp --terrain-json` 直接读 PartyMimic 的 terrain.json，非轴对齐的箱子带四元数保留（以前会让整段失败）。
+- 原因：训练集里缺"双手撑上箱子"和更多撑越动作；yzq 的库里有现成的 RP1 版本。
+- 开关 / 默认：默认用 v20；已在跑的 run 用自己的 `ACP_DATASET`，不受影响。
+- 验证：转换脚本的箱子高度检查和 check_tile_fit 通过。数据集只在 5090D-4，还没定稿。
+
+#### Stage 3 空闲手臂姿态项 arm_posture（6c9374f）
+- 改动：Stage 3 的 goal env 加一项惩罚：没在用的手臂（肘和手没接触、也没有 planner 目标）偏离默认姿态的关节角平方和，权重 -2.0。env 和想象里同一个公式，日志 `goal/arm_posture`。
+- 原因：v16_unify Stage 3 的策略走路时两臂一直向后伸直，没有任何项约束手臂姿态。
+- 开关 / 默认：默认开；`ACP_ARM_POSTURE=<权重>` 改权重，`0/off` 关闭。只作用于 goal env。
+- 验证：还没有用它训练过。
+
+#### move2goal 改成速度线性奖励（953fc25）
+- 改动：Stage 3 的 move2goal 原来是 1[朝目标速度 > 0.1 m/s]（想象里是 sigmoid），改成 `clip(v_toward / min(1.0, v_max), 0, 1)`：楼梯上 0.8 m/s 拿满分，其他 1.0 m/s；超过 v_max 不给分的规则不变。env 项和 `ACPStage3MDP.goal_terms` 同一个公式。
+- 原因：旧的门控只要超过 0.1 m/s 就满分，正则项和 slippage 把策略推向最小的步子——v16 Stage 3 在平地上小碎步、楼梯 15 s 超时（约 0.5 m/s）。
+- 开关 / 默认：没有开关（用户要求）。之后的 Stage 3 和之前比较 move2goal 数值时注意平均值会变小。
+- 验证：check_stage3 的公式检查、env 与解析式对照通过（track_planned_contact 那一项对不上是改动前就有的问题）。
+
+#### 训练集 v19：加入整条的撑越动作（0ca91b0）
+- 改动：`MOTION_FOLDER` → `..._amassstairs_v19` = v18 + `vault_yzq_full_v1`（41 段，yzq 的 PKO002/003/014 RP1 重定向，箱高 0.49/0.64/0.77 m，整条不切段，箱子按高度场拟合）。和 parkour_v3 同样的总权重（13.4%），共 636 段。
+- 原因：yzq 库里切好的片段几乎都把过箱那几帧切掉了（108 段里只有 7 段真的过箱），整条版才有完整的撑越。
+- 开关 / 默认：默认用 v19（已被 v20 取代）。
+- 验证：穿模和速度尖峰没有修，属于已知问题。
+
+#### render_goal.py：Stage 3 各地形各等级的视频（bb773b8、4c8dda6）
+- 改动：用 eval_goal 的环境（只有 goal env、固定地形格、无课程），指定（地形类型, 等级）每格跑一个回合，EGL 离屏渲染：侧视跟随骨盆，画目标球和到达圈，文字框显示类型/等级/时间/距离，结尾显示结果和触发的终止项。4c8dda6 修了结束的 env 没有 reset 的问题（auto_reset 关着）。
+- 原因：eval_goal 只给成功率，看不到每种地形在哪一级、怎么失败。
+- 验证：v16_unify Stage 3 m10000 渲染了 16 类 × L0/5/9 共 48 段（本地 `logs/eval/v16unify_s3_m10000/goal_grid/`）。
+
+#### PPO 基线任务和 subset_dataset（de12c09）
+- 改动：新任务 `Instinct-ACP-Track-RP1-PPO-v1`：同一个 RP1 跟踪环境，用 instinct_rl OnPolicyRunner + BeyondMimic 的 PPO 参数；env 奖励就是 ACP 想象里的奖励项，两者优化同一个目标；起点在片段上均匀采样。`eval_tracker` / `replay_episodes` 加 `--ppo-task`。`subset_dataset.py` 按正则抽出片段和它们的地形（软链接），例如 v16 的 28 段梯子 → `exp_v16_ladder_only`。
+- 原因：梯子上 ACP 一直 0% 成功，要区分是"世界模型/想象学不会"还是"这个任务本身难"，用无模型的 PPO 做对照。
+- 验证：5090D-3 冒烟测试通过；对比实验见训练记录 `ladonly_acp / ladonly_ppo`。
+
+#### 训练集 v18：梅花桩改成浅坑（82988b3、efd9202）
+- 改动：`stepstones_shallow_pit` 把梅花桩坑底从平台下 1.5 m 抬到 0.15 m，平台和石头的平面范围、顶面不变，用 mj_geomDistance 检查参考动作不碰新坑底（离坑底 ≥ 0.134 m）。得到 `stepstones_v13`，`MOTION_FOLDER` → `..._amassstairs_v18` = v16 只换梅花桩。Stage 3 程序生成的梅花桩地形仍是 1.5 m 坑。
+- 原因：梅花桩是训练中成功率最低的一类（v14 Stage 1 末尾约 29% 不失败，失败里 67% 是掉坑的 pelvis_fall），用户要求训练数据改成浅坑。
+- 验证：参考动作对新地形的检查通过；stepstones_v13 没写 README、没渲染，未定稿。详见 `docs/datasets/stepstones.md`。
+
+#### stepstones_foreaft：石头前后加长（907eac2，已否决）
+- 改动：把石头沿前进方向加长到每次落脚前后各留 15 cm，同一列的石头保持间距。
+- 结果：用户否决，候选数据已删除，没有进任何训练集。原因：EKUT 很多石头排成一行、相距约一步，两边各留 15 cm 放不下，19–38% 的落脚达不到。不要再做这一版。
+
+#### 梯子抓握默认改为"抓最近的杆"（4cfa351）
+- 改动：外力抓握的 `bar_select` 默认从 "label" 改为 "near"：参考手标签只决定"什么时候可以抓"，抓哪根杆由机器人抓握点最近的杆决定；标签关闭或换杆时松手（0b08a93）。Stage 3 goal env 不变（本来就抓所在地形格最近的杆）。
+- 原因：ladfix 对比实验（v16 m22000 续训到 32000、梯子占 60%）：near 的 climb ratio 0.17 vs label 0.09，从梯子中段滑落 0.12 vs 0.32 m，双手同时抓住 0.3 vs 0.1。
+- 开关 / 默认：默认 near；`ACP_GRASP_BAR=label` 恢复旧行为。固定在旧提交的 run 仍是 label。
+
+#### 诊断开关 ACP_NO_LEG_RUNG（348d9b5）
+- 改动：横杆（半径 ≤ 4 cm 的圆柱/胶囊）设 contype 4 / conaffinity 0，RP1 除大腿/小腿（hip_yaw、knee）外的碰撞体 conaffinity 1|4：横杆穿过大腿小腿，但仍和脚、手、手臂、躯干碰撞。
+- 原因：参考动作里膝盖离中间横杆只有 1–3 cm，怀疑策略卡在"一步跨两根横档"是因为膝盖顶杆。
+- 开关 / 默认：默认关，`ACP_NO_LEG_RUNG=1` 开，仅用于诊断。
+- 验证 / 结果：CPU 检查通过（横杆穿过小腿无接触、在脚下有接触）。实验 `ladfix_nlr`：climb 0.07 vs 对照 0.12，**膝盖碰杆不是瓶颈**。
+
+#### 外力抓握 near 模式和实验开关（099b36c 12-03 00:00、0b08a93 02:19）
+- 改动：`GraspCfg.bar_select`（`ACP_GRASP_BAR=label|near`）、`ACP_GRASP_FORCE`（单手上限，默认 250 N）、`ACP_GRASP_ENGAGE`（吸附距离，默认 6 cm）。0b08a93：near 模式下参考标签换杆就松手，且在标签下次变化前不能再抓刚松开的杆。
+- 原因：label 模式只能抓参考标签指的那根杆、且要在 6 cm 内；机器人在梯子上落后参考 10–20 cm，几乎抓不住（双手同时抓 ≈ 0%）。099b36c 的 near 原来"抓住后保持到标签关闭"，而参考标签换杆时通常没有松手帧，m27000 回放里双手锁死在低横杆 2.5 s 以上，所以有了 0b08a93。
+- 开关 / 默认：当时默认仍是 label，12-03 由 4cfa351 改成 near。
+- 验证：同一个 m27000 策略换上 0b08a93，骨盆最高 +0.21 m（原 +0.08），脚抬 0.36 m（原 0.29）。
+
+### 2026-12-02
+
+#### replay_episodes --ref-pd（8975321）
+- 改动：不用策略，每步把 PD 目标设成参考关节角（无前馈、根不驱动），带任务的抓握，用来测片段在仿真里能不能走通。
+- 原因：想独立于策略判断 RP1 梯子片段是否可爬。
+- 结果：平地片段也 1.1 s 就倒，**这个测试分辨不了可行性**，不要再用它下结论。可行性改用 `ladder/mount_feasibility.py`（逆动力学）。
+
+#### diag_wm_grasp：按抓握状态拆世界模型误差（ab9a2d4）
+- 改动：加载 checkpoint，用当前策略采真实转移，记录每步的抓握状态/力/杆，再按 wm_update 的方式滚世界模型，按窗口类别（梯子上挂住/能抓没挂/抓放切换/其他来源）输出误差；岭回归探针算"抓握力能解释多少单步残差"。
+- 原因：代码审查发现抓握开关/锚点不在世界模型输入和策略观测里，怀疑这是梯子上世界模型误差大的原因。
+- 结果：v15 m9721 上梯子窗口误差是非梯子的 5–7 倍，但抓握力只解释约 1.5% 的残差，**不是主因**；误差大头在根姿态、关节位置和腿部速度。
+
+#### 统一失败判定 failure.py（6130c3d）
+- 改动：失败判定原来写了三遍（env 终止项、想象里的硬/软终止、eval_tracker 自己的 --xy-max/--z-tol），现在都从 `tasks/acp/mdp/failure.py` 来：每一项是"误差/阈值"，比值 > 1 即失败。eval_tracker 在两种模式下都用同一套失败项，robust 的 success = 片段播完且没有触发失败；去掉 `--xy-max`、`--z-tol`、`success_z`。
+- 原因：三处口径不一致（例如 eval_tracker 的 success_z 用 0.25 m，训练用 0.5 m），训练统计和评测结果对不上。
+- 开关 / 默认：无新开关，阈值仍由 `ACP_EVAL_TERMS` / `ACP_EVAL_Z` 决定。**6130c3d 之后的 eval_tracker 结果不能直接和之前的比。**
+- 验证：CPU 上 20000 个随机状态，每一项触发情况和以前完全一致，想象里的最大比值误差 < 7e-7。
+
+#### 训练集 v16：stairs_v1 权重减半（63957be）
+- 改动：`MOTION_FOLDER` → `..._amassstairs_v16`：和 v15 完全相同的片段和地形，只把 stairs_v1 每段权重 1.762 → 0.881（占比 4.5% → 2.3%）。
+- 原因：stairs_v1（BONES-SEED 规则楼梯）踏面 17.4/18.8 cm，比 RP1 脚底 23 cm 短：参考里脚底在台阶上的比例中位只有 72%，上楼脚跟悬空、下楼脚尖悬空。用户决定不改地形，只降权重。
+- 验证：数据集在 5090D-4，已打包 .tar.zst。
+
+#### stepstones_rect：每块石头变成一个矩形（c047072）
+- 改动：由几块相接的盒子拼成的石头（L 形、T 形、台阶形）换成踩踏面高度上的外接矩形，再放大到 1.2 倍面积，石头间距至少 0.20 m。`stepstones_v10` → `stepstones_v11`（37 段，8 块石头被合并）。
+- 原因：拼接石头的缝和窄条会让脚踩空。
+
+#### 高度终止（e6c0d1a、41d4d57、1e21479）
+- 改动：e6c0d1a 让 eval_tracker 报告片段结束时的骨盆高度误差、爬升比例（climb ratio）和 success_z。41d4d57：`ACP_EVAL_TERMS` 下 `base_pos_too_far` 只看高度、阈值 1.0 m，新增 `clip_end_z_far`（片段播完时骨盆高度差 ≥ 0.5 m 算失败）；三个阶段、想象的硬/软终止、reset bins 的失败标记都跟着改。1e21479 把 `clip_end_z_far` 改成 0.25 m。
+- 原因：原来的评测终止只看水平误差，机器人停在梯子/楼梯/箱子底下也能"成功"：v14 训练统计里梯子 45% 不失败，评测爬梯 0%；Stage 1 m30000 所有上行片段 0/32。0.5 m 仍不够：box50 上箱参考骨盆只升 0.33–0.47 m、AMASS 上楼 0.55 m，所以改到 0.25 m；平地类片段从任何起点出发的剩余高度变化都不在 0.25–0.35 m，不会误判。
+- 开关 / 默认：默认开；`ACP_EVAL_Z=0` 恢复只看水平。
+- 验证：4090-9 冒烟测试 smoke_zterm*/smoke_zend03 通过。
+
+#### Stage 1 / Stage 2 回合上限 26 s（1cc2c2d、e1fcbef）
+- 改动：RP1 Stage 2 回合上限 20 → 26 s，Stage 1 10 → 26 s；planner 记录长度跟着上限走。
+- 原因：Stage 2 的 planner hindsight 标签只来自"从片段前 10% 开始、走到 90%"的回合；v14 有 25 段梯子长于 20 s（最长 24.5 s），20 s 上限下梯子几乎没有 planner 标签。Stage 1 的 10 s 也从来不能连续跟踪超过 10 s。
+
+#### Stage 3 地形调整：梯子范围、去掉 getup、梯子每级只差横档数（1851809、affd3ae、dc96482）
+- 改动：1851809 把 Stage 3 梯子的平台高度、角度、横档间距调到 ladder_v5 参考数据的范围。affd3ae 训练场地去掉 getup 地形（16 类）。dc96482 每一级都是同一架梯子（65°、横档距 0.26 m、最低横档 0.17 m、扶手高出平台 1.0 m），第 l 级有 6 + l 根横档，平台 1.58 m（L0）到 3.70 m（L9）。
+- 原因：原来的 Stage 3 梯子和参考数据不重叠；v9 以后的训练数据里已经没有起身动作；用户决定梯子难度只体现在"爬得更多、更高"，而不是换一架梯子或更难的登顶。
+- 验证：check_goal_terrains 通过。dc96482 让 vault 地形格的随机抽样也变了。
+
+#### 训练集 v15：去掉 5 段跪地/深蹲 LAFAN（bf6009e）
+- 改动：`MOTION_FOLDER` → `..._amassstairs_v15` = v14 去掉 lafan_walk2_subject3_seg14/15、walk3_subject3_seg15/16/17，LAFAN 总占比仍 22.7%，共 595 段。
+- 原因：参考穿模视频显示这 5 段膝盖/小腿在 66–100% 的帧里陷进地面 5–13 cm（用户 12-02 决定剔除）。
+
+#### 用户要求的改动默认开启；三阶段失败口径统一；Stage 3 冻结目标修复（d377327、1ec18ae）
+- 改动：d377327：`ACP_EVAL_TERMS`、`ACP_CONTACT_TARGET=surface`、`ACP_PLANNED_CONTACT=surface` 都改为默认开。1ec18ae：`ACP_EVAL_TERMS` 作用到 Stage 1/2/3（Stage 3 只作用于参考 env）；修复 `ACP_PLANNED_CONTACT=surface` 的冻结落点在 Stage 3 从不推进（只在 sync_env_reward 里推进，Stage 3 不调用），改成在 collect 里每步推进。
+- 原因：用户要求自己提出的改动不设环境变量就生效；Stage 3 的冻结目标全空是 bug。
+- 开关 / 默认：评测或续训 d377327 之前的 run 要显式设 `ACP_EVAL_TERMS=0 ACP_CONTACT_TARGET=link ACP_PLANNED_CONTACT=legacy`。
+- 验证：修复后，起点就在接触中的脚有 77–95% 带冻结目标。
+
+#### 梯子数据 v10 定稿，训练集 v14；Stage 3 梯子同步（5428d1f、9826c20、34e30ae、0bf7a10）
+- 改动：5428d1f（v10）用 `top_stair.py` 像上楼梯一样合成"从梯子跨上平台"，替代倒放下梯动作；9826c20 定稿 lean20/25/30/25_s08 四组（`rp1_ladder_stair_*`，训练形式 `acp_motions_rp1_ladder_v5`，28 段，去掉 35°/40° 组），README 和 .tar.zst 放在 5090D-4 和 NAS；34e30ae `MOTION_FOLDER` → `..._amassstairs_v14`（ladder_v2 换成 ladder_v5，梯子仍占 15.2%，600 段）。0bf7a10：Stage 3 梯子按 v10 数据的样子造（扶手高出平台 1 m、平台顶替一根横档），抓握吸附距离 4 → 6 cm，RP1 默认 `ACP_GRASP=1`。
+- 原因：v9 的登顶是把下梯动作倒放再刚性转正，骨盆被拖 27–61 cm、躯干弯 63–76°、平台上转身约 155°；v10 登顶的转身降到 ≤ 17°、关节速度 p95 降到 100–124°/s。4 cm 吸附距离下 10–40% 的参考握杆永远吸不上。
+- 验证：fix_start_glitch 0 失败，check_tile_fit 通过；check_goal_grasp 全部 PASS。
+
+#### 梯子 v9 和 BONES-SEED 梯子（cdf7b48、5689caa、9bcf747）
+- 改动：v9 用 `mount_stair.py` 合成"站定 → 双手抓杆 → 像上台阶一样踩上第一根横档"的上梯动作，平台离梯子更近；5689caa 让它在各个倾角都能成功（49 段里 42 段达标、5 段剔除）。9bcf747：50 段 BONES-SEED 梯子动作用 hhtools 重定向到 RP1，梯子按手脚接触拟合，不做 IK 修复。
+- 原因：v7 的参考人不停步直接冲向梯子，领先脚以约 1 m/s 跨 0.6 m 踩上第一根横档，机器人很难跟。
+
+#### yzq RP1 parkour 库转 ACP（d5b5f5f 12-01 23:30、e32fef8）
+- 改动：`parkour_lib_to_pm` 把 yzq 的 PartyMimic RP1 parkour 片段（120 Hz、terrain.json 箱子）转成 50 Hz、沿 +x 前进的片段供 `partymimic_to_acp` 使用；`--fit-boxes` 改读整条未切的重定向输出，按高度场每块平顶区域拟合一个箱子。
+- 原因：切好的片段把过箱的帧几乎全部切掉了。产物见 `docs/datasets/vault.md`。
+
+### 2026-12-01
+
+#### Stage 3 目标朝向 = 前进方向 ±0.5 rad（67beaf0）
+- 改动：`GoalTile.heading_any` 默认 False，所有地形（平台、四种楼梯、箱子、getup 等）的目标朝向都在前进方向 ±0.5 rad 内采样，不再在 ±π 内均匀采样。
+- 原因：均匀朝向时策略提前转到目标朝向，然后倒着、侧着走到目标（move2goal 只看朝目标的速度，不管身体朝向）。
+
+#### Stage 3 goal env 在梯子上可以腕部吸附（29aa975）
+- 改动：梯子地形格（`GraspCfg.goal_bar_types`，默认 ("ladder",)）上，goal env 的每只手都可以吸附到离抓握点最近的横杆/扶手，吸附/保持/滑脱规则和参考 env 相同；抓住后只会因滑脱松手。新日志 `grasp/goal_held_frac` 等。
+- 原因：抓握的资格来自参考手标签，goal env 没有参考，所以 Stage 3 到达目标的 env 原来在梯子上根本抓不了杆。
+- 验证：check_goal_grasp 全部 PASS。
+
+#### track_planned_contact 的 surface 形式（4a3aad7）
+- 改动：Stage 2/3：没接触的部位拉向 planner 给的下一次接触点，接触中的部位拉向"冻结的落点"（离地前最后一次的目标），每个部位单独一个核，误差算到连杆碰撞体表面，σ 0.2 m。
+- 原因：原论文的项（连杆原点到地形点、一个核、σ 1 m）在 Stage 3 全程约 0.95，几乎没有梯度，却是 goal env 唯一的落脚信号；不冻结直接收紧 σ 会把支撑脚、握杆的手提前拉走（照参考做只有 0.37 分）。
+- 开关 / 默认：`ACP_PLANNED_CONTACT=surface`（12-02 起默认），`legacy` 为原论文。`ACP_PLANNED_CONTACT_SIGMA` 改 σ。
+- 验证：参考回放 legacy 均值 0.861、无冻结 surface 0.547、冻结 surface 0.843。设计文档 `scripts/acp/ladder/PLANNED_CONTACT_SURFACE.md`。
+
+#### planner 预测接触点可视化（5c1704d、0e837ed）
+- 改动：play/eval 视频里在 planner 预测的每个接触点（occupancy > 0.5）画红球。
+- 开关 / 默认：play/eval 默认开，`ACP_SHOW_PLANNER_TARGETS=0` 关；训练不受影响。
+
+#### Stage 3 已学地形回放（6fee87f）
+- 改动：每次 reset，至少升过一级的 goal env 以 20% 概率在本类型已学会的低等级（[0, 最高等级-1] 均匀）跑一个回合，这个回合不更新课程。
+- 原因：课程升级后旧等级会遗忘。
+- 开关 / 默认：默认 0.2，`ACP_S3_RETENTION=<概率>`，`0/off` 关闭。eval_goal 不受影响。
+- 验证：check_stage3 通过；rp1_ctt_surface_v11_s1 Stage 3 续训 200 次迭代（存档+读档）正常。
+
+#### 训练集 v13：梅花桩改成坑上的石柱并放大（f161dbc 11-30、2d71615、1659ab8、0ccf3b0、54b666e）
+- 改动：`stepstones_pit` 把石头之间的地面挖成 1.5 m 深坑（起点/终点平台保留）；`stepstones_grow` 把每块石头放大到至少两只 RP1 脚的面积，石头间距至少 0.20 m。`MOTION_FOLDER` → `..._amassstairs_v13`（梅花桩 stepstones_v10，其余同 v11，615 段）。
+- 原因：原地形是在地面上放 5–12 cm 的石头，策略踩地面绕过石头也不会触发终止，算成功；AMASS 原始石头（中位 0.20 × 0.08 m）比 RP1 一只脚（0.23 × 0.08 m）还小。
+- 事故：0ccf3b0 在一个过期 worktree 里提交，意外撤销了 5c1704d、d129f51、d929c14、32d007f 的改动，54b666e 恢复了它们，只保留 MOTION_FOLDER 的改动。教训见记忆"服务器上的过期副本"。
+
+#### ACP_FALL_ONLY → ACP_EVAL_TERMS（1bdb12e、d929c14）
+- 改动：1bdb12e 加了"只有摔倒才结束"的 Stage 1（`pelvis_fall`：骨盆低于 0.4 m 或倾斜 > 70°，参考本身很低/很斜时跟随参考）。d929c14 改成 `ACP_EVAL_TERMS=1`：Stage 1 的失败就是 eval_tracker robust 的失败——摔倒、骨盆水平误差 > 1.0 m、片段播完时离终点 ≥ 0.5 m（新增 `clip_end_xy_far`）；其他跟踪终止关闭。想象和 reset bins 同口径。
+- 原因：contact-target 实验的回放显示只判摔倒时 parkour、平衡木能走完的更多；训练和评测应当用同一个失败标准。
+- 开关 / 默认：当时默认关，12-02 由 d377327 改为默认开。
+
+#### Stage 3 goal env 不再因 contact_violation / illegal_reset_contact 结束（9836834）
+- 改动：这两个终止项只作用于参考 env；goal env 只因 goal_time_out / goal_fall 结束。
+- 原因：getup 地形让 goal env 躺在地上开始，illegal_reset_contact 立刻结束回合；contact_violation 拿 goal env 用不到的参考片段比较，也会误判失败。getup 课程因此永远升不了级，而且想象里没有这两项。
+
+#### planner 记录覆盖最长的成功回合（b1b0083）
+- 改动：planner 的 EpisodeRecorder 原来只记前 500 步（10 s），而 Stage 2 回合上限已是 20 s；现在默认记 min(回合上限, 最长片段+1) 步（受 `planner_record_budget_gb` 6 GiB 限制），被截断的回合丢掉无法标注的尾部。
+- 原因：16 s 的片段跟完也只有前 10 s 被标注，截断处之前的步还被错标成"前方无接触"。
+
+#### Stage 3 梯子平台加高（d129f51）
+- 改动：Stage 3 梯子平台高度 0.70–1.50 m → 1.20–2.00 m。
+- 原因：0.70 m 和最高的 box_ascent 一样高，contact-target 的策略像爬箱子一样用手撑上去，根本不用横档，课程一直停在 0 级。（后来被 1851809、dc96482 进一步修改。）
+
+#### Mixamo 梯子 _fix 集转 ACP（32d007f）
+- 改动：`mixamo_ladder_raw_to_acp.py`：14 段 Mixamo 梯子修复集（28 自由度机器人空间 npz + terrain.json）转成 ACP 数据集 `acp_motions_rp1_ladder_v3`，梯子扶手是真的倾斜的，地形保留完整四元数。
+- 验证：支撑脚间隙在 1 cm 以内、无穿模。
+
+#### track_contact_target（bea947e、575cc38）
+- 改动：所有任务新增一项"把每个接触部位拉向参考里该连杆的位置"（Stage 1 满权重，Stage 2 随 1-eta_rew 减弱，Stage 3 关闭），σ 0.2 m，权重 1.5。575cc38 加三种目标：link（参考连杆位置）、point（标注的地形接触点 vs 连杆原点）、surface（接触点到连杆碰撞体表面的距离）。
+- 原因：手的接触学不会（梯子），原来只有 track_contact_label，漏接触不扣分。
+- 开关 / 默认：`ACP_CONTACT_TARGET=link|point|surface`，12-02 起默认 surface。
+- 验证：env 与想象目标一致、奖励差 ≤ 2e-5；参考状态下接触误差 link 0、point 6–16 cm、surface 0–1 cm。三种形式的消融见训练记录 `rp1_ctt_*`。
+
+#### 训练集 v11：梅花桩用原始重定向，只修跳帧（0c71751、01b9f9e、ea34211）
+- 改动：`repair_glitch_frames --no-ik` 只做速度尖峰插值和边缘裁剪，不做 IK；`stepstones_raw_to_acp.py` 把原始 hhtools 重定向转成 ACP（不重拟合地形）。`MOTION_FOLDER` → `..._amassstairs_v11`（梅花桩换成 stepstones_v7，37 段，615 段总计）。
+- 原因：IK 修复改变了参考动作本身的关节角，用户决定保留原始重定向。
+
+#### 训练集 v10：真实平衡木动捕（4d832dc、bfdf398、888a6c4、7ecc1ea、b82e33b）
+- 改动：`beam_mocap.py` 把 KIT balance_on_beam / go_over_beam 真实梁上动捕的 hhtools 重定向转成 RP1 平衡木数据（梁按 RP1 落脚点重建、两侧是坑）；0.25 m 宽的 41 段进训练（beam_mocap_v1），其余 53 段需要更宽的梁，保留为 beam_mocap_wide_v1。`MOTION_FOLDER` → `..._amassstairs_v10` = v8，LAFAN 只留 walk1–4，beam_v3 换成 beam_mocap_v1，各来源占比同 v8。12-01 定稿。
+- 原因：之前的平衡木是把平地直行强行收窄到 0.10 m 梁上，动作不真实。
+
+#### 文档：手接触为什么学不会、高度扫描能否看到横杆（e38f7da、3443ad9）
+- 内容：分析 v8_grasp_s1 m25000 上手接触奖励在想象里的梯度和脚的差别；实测 17×11 高度扫描在 92% 的握杆帧至少有一根射线打到被握的横杆（9×7 策略扫描 39%），"0.1 m 网格看不到细杆"的猜测基本不成立。
+
+#### 梯子 mount_synth 小修（944520e、b8a7524）
+- 改动：合成上梯时把站立点从梯子往后推，让第一步像上台阶而不是小跳；render_compare `--no-overlay` 不画遮挡脚的文字框。
+
+### 2026-11-30
+
+#### 按终止项记录回合结束原因（d940510）
+- 改动：日志加 `sim/term/<终止项>` 和 `sim/term/<终止项>/<片段类别>`。
+- 原因：只有"失败比例"看不出梯子、LAFAN 是被哪一项终止的。
+
+#### widen_beam（7d3b52d）
+- 改动：把平衡木片段的梁宽统一设成 `--width`，beam_v3 → beam_v4（0.24 m，约 3 只脚宽）。
+
+#### 手指抓握的几个崩溃修复（625dea7、a95ff31、fd8d135）
+- 改动：apply_finger_grasp 可重复调用（手传感器被加两次导致建场景失败）；finger_ids 用 tensor（形状不匹配崩溃）；class_to_dict 支持 functools.partial（配置导出崩溃）。
+- 原因：`rp1_acp_v8_grasp_s1`（ACP_GRASP=finger）启动时依次碰到这三个崩溃。
+
+#### 训练集 v8 定稿（0a6d1b9）
+- 改动：`MOTION_FOLDER` → `..._amassstairs_v8` = v4 + 各来源的开头跳帧和速度尖峰修复（stepstones v4、parkour v3、box50 v2、beam v3、amass_stairs v3；ladder_v2 不变），LAFAN 去掉 dance/fight/fightAndSports/obstacles（887 → 526 段，总权重不变）。
+- 原因：回放发现重定向跳帧会在 reset 时把机器人踢飞；LAFAN 的这几类动作不需要，obstacles 的障碍物也没有还原（用户 11-30 决定）。用户审阅后定稿。
+
+#### foot_pos_too_far 改到骨盆 yaw 系（a57603f）
+- 改动：RP1 Stage 1/2/3 的 `feet_far_from_ref` 用 frame="pelvis"：每只脚相对自己骨盆、在骨盆 yaw 系里比较，阈值仍 0.5 m；想象同口径。G1 不变。
+- 原因：世界系下骨盆滞后 0.1–0.3 s 加航向漂移（约占误差 54%）让大部分 LAFAN 回合被终止，其实腿在跟；只看骨盆系，触发时只有 9% 超过 0.5 m。全局漂移仍由 base_xy_too_far（0.5 m）管。
+
+#### FingerGrasp 触发距离放宽到 15 cm（43a2668）
+- 原因：梯子参考的 IK 是按 24 自由度腕部胶囊做的，DH116S 手的抓握中心要再往外约 18 cm，参考标注握杆的帧里抓握中心离横杆中位 11–12 cm，1 cm 的触发距离 0% 能触发。根本修复（按抓握中心重新 pin）还没做。
+
+#### Mixamo 梯子 FBX 重定向（333228a、63094ea、f856273、c3c2dda、ad09721）
+- 改动：4 个 Mixamo FBX → GLB → hhtools 50 Hz NPZ → RP1；`rest_prepend.py` 用真正的静止姿态做源姿态（原来手肘约 50° 太直）；`calib_glb_hinge.py` 修正大臂旋转；`hip_bend_preset.py` 让 RP1 用髋前倾代替缺失的腰俯仰（躯干前倾误差从 ±16–24° 降到 ±1.4°）。
+- 产物：`4090-9:/data/miku/datasets/acp_rp1_work/ladder_mixamo/`，原始 FBX 现在在 `raw/mixamo_ladder_fbx_20261130/`。
+
+#### add urdf（3990c06）
+- 用户提交，内容见该 commit。
+
+### 2026-11-29
+
+#### DH116S 手指抓握 FingerGrasp（7e2e78e、879b69d、76d1d83、98aaa58、9e87efb、73190e8、58984c4、9fd4f9a）
+- 改动：生成 RP1 24 自由度 + DH116S 手的模型和单独的手 XML；梯子数据 v8 按抓握中心 pin 手；FingerGrasp 把手焊接到腕部，抓握中心接近参考握的横杆时闭合、参考松手时张开（高增益，二值抓握）；回放记录手指指令和弯曲；hand_reach_check 比较手和腕部胶囊的穿模；finger_physics_test 台架测试（2–20 kg 悬挂都能抓住）。
+- 开关 / 默认：`ACP_GRASP=finger`，默认不开。
+
+#### 外力抓握（f283b21、02361b6、30d8ee5、b34f115、94ebe5b）
+- 改动：RP1 手是胶囊，只能推不能拉。`tasks/acp/grasp.py` 在每个物理子步前用 xfrc_applied 加一个限幅弹簧阻尼（k 10000 N/m、单手 ≤ 250 N）：参考手标签在、且手在那根杆 4 cm 内、速度 < 0.5 m/s 时吸附；标签关/换杆/被拉开 > 6 cm 时松开。日志 `grasp/*`；回放和渲染能画出抓握和握力；mount_feasibility 加 graspcap 模式。
+- 原因：拉不住横杆是 Stage 1 爬梯失败的最大原因。
+- 开关 / 默认：94ebe5b 改为默认关（当时打算用手指抓握替代），`ACP_GRASP=1` 开；12-02 由 0bf7a10 改回 RP1 默认开。
+
+#### LAFAN 障碍物还原（4343d27、462f397、c964a4d、5d7ae7b）
+- 改动：从 RP1 动作反推 LAFAN obstacles take 里的障碍物（lafan_v5），并做对比渲染。
+- 结果：用户 11-30 决定不用，LAFAN obstacles 类直接剔除（见 v8）。
+
+#### 梯子数据 v6–v7 和训练集 v4（cfb78f3、746d08b、4203713、4311957、cdd96b0、5e9ff0b、a92610a、2050413、f57cddb、eb30600、ede5b77、4324d3a、0b7ddec、e34c2d6、6ef3e98、b2a36ad 等）
+- 改动：梯子顶部加平台和跨上平台的动作（ladder_v2，43 段，7 组倾角），`MOTION_FOLDER` → `..._amassstairs_v4`；v6/v7 修了换手重叠、脚在横杆上方、膝盖靠弯腿而不是转大腿躲横杆、第一根横档放到 0.15–0.22 m 等；新增 ladder_qa、mount_feasibility（逆动力学可行性）、feas_report、render_compare 等检查工具。
+- 原因：v1 的梯子爬到顶就结束，没有登顶；v5 的手经常悬空、膝盖穿杆、第一根横档在膝盖高度。
+
+#### 重定向跳帧修复（407e23f、867e23f、7302477、61f8f25、ecfbc63、c4aeb3b、6e24600）
+- 改动：`fix_start_glitch` 检查/裁掉片段开头的重定向预热（第 0→1 帧跳变）；`repair_glitch_frames` 修整段中的单帧尖峰和支撑脚瞬移（钉住支撑脚 + 插值 + 慢启动，可选不用 IK）；`compare_videos` 对比修复前后；`merge_datasets --link/--exclude`、`split_holdout --takes-from` 让新版本数据保持同样的留出 take。
+- 原因：reset 用起始帧的参考速度，开头跳变会把机器人一开局踢飞（KIT 梅花桩去掉前 6 帧后成功率 0.03 → 0.68）；EKUT 片段中间也有 hhtools 求解器造成的跳帧。
+- 结果：生成训练集 v5–v7（未定稿），最后形成 v8。
+
+#### 失败回放和分析工具（26b2719、403f438、a967ca1、1634502、0ba2449、8f2b099、1e6714a、367d661、695d72c）
+- 改动：`replay_episodes`（`--free` 只在摔倒时结束、`--start-times` 从片段中间开始、`--extra` 记录接触力/力矩等）和 `render_replay`（终止误差、局部窗口、俯视、误差分解）；`foot_error` 把 foot_pos_too_far 拆成全局漂移/局部姿态/高度，并算"换一种终止规则会有多少成功"。
+- 原因：需要看清 Stage 1 的失败是怎么发生的。
+
+#### Stage 2 planner 回放显存上限（428efb1）；eval_tracker 只加载策略（b620f36）
+- 改动：planner 回放每个片段一个环，1307 段 RP1 片段在 Stage 2 涨到 24 GiB，在第 1001 次迭代切换策略图时 OOM；改成 fp16 存储 + `planner_ref_budget_gb`（默认 4 GiB）+ 释放旧图显存。eval_tracker 的 paper 模式关了 DR，读 sidecar 会报错，改为只加载 actor。
+- 验证：5090D-3 测试通过，启动日志里有 `rings x 1622 samples ... = 4.00 GiB`。
+
+### 2026-11-28
+
+#### 高度图建图用 4 个线程（524ba19）
+- 改动：build_heightmap 的线程数从 CPU 核数改成 4。
+- 原因：128 线程时 GIL 争用让速度降到约 16k 射线/s，RP1 Stage 3 第一次建图超过 100 分钟；4 线程约 140k/s，约 12 分钟。结果不变。
+
+#### reset bins 按片段权重采样（8df1030）
+- 改动：RP1 Stage 1/2 的 ReturnSampler 按片段权重分配采样（`return_clip_weights`）；日志按来源数据集统计。
+- 原因：原来的 bins 忽略了片段权重，各来源按时长被采样：v3 里 LAFAN 占约 79% 的起点（应为 22.7%），梯子/梅花桩/parkour/平衡木各只有 2–3%。
+
+#### train_pipeline.sh 和 SIGTERM 存 checkpoint（a2c7a06）
+- 改动：收到 SIGTERM 时在本次迭代结束后存 model 和 acp_state 再退出；`train_pipeline.sh` 把 Stage 1 → 2 → 3 串起来，重跑同一目录会跳过已完成阶段、从最新 checkpoint 续。
+- 原因：训练要能被挤走后迁移、续训。
+- 验证：5090D-4 冒烟（60/30/30 次迭代，中途 SIGTERM 续训）通过。
+
+#### 留出集拆分、ACP_DATASET、eval_goal（98b8d48、b41f9ee、65664e1）
+- 改动：`split_holdout.py` 每个来源按 take 留出约 15%，训练部分按来源重新缩放权重；G1/RP1 任务读 `ACP_DATASET` 环境变量（不设则用 MOTION_FOLDER）；`eval_goal.py` 按地形类型 × 等级统计 Stage 3 到达目标的成功率（paper/robust 两种模式）。
+- 原因：要测泛化（是否在记轨迹），并能在不改代码的情况下换数据集训练/评测。
+
+#### 逐个加入数据来源（4227bb9、fdd219d、3f23f5b、c839ab5、232f5c9、62667e4、ca7c3cf、0b76229、0b49f00、bb29527、5ff45ca、63c6b9a、04503ec、db55c1f、1979aeb、1ef9f90、d106aec 等）
+- 改动：训练集依次加入梅花桩 stepstones_v1、getup_v1（后来不训练）、LAFAN（30%）、梯子 ladder_v1（32 段）、平衡木 beam_v1/v2、AMASS 开放式楼梯 amass_stairs_v2；`db55c1f` 重新平衡各来源占比（amass_stairs 10.6、LAFAN 22.7、box50 6.1、stepstones 15.2、stairs 4.5、beam 10.6、ladder 15.2、parkour 15.2%）；`split_lafan` 把 LAFAN 整条 take 切成 4.9–26.7 s 的片段（Stage 3 要求片段短于 120 s 回合）。最终 `..._amassstairs_v3`（1307 段）。
+- 原因：从只有箱子撑越扩展到多种地形。每一版的详细组成见 `docs/datasets/training_mix.md` 和各场景文件。
+
+### 2026-11-27 及以前
+
+#### RP1 Stage 3、PartyMimic 数据转换、parkour+box50+stairs（11-27：5dbd3e4、8948eb1、aa95b35、2773074、2c50320、691601f）
+- RP1 Stage 3 任务（`Instinct-ACP-Stage3-RP1-v1`），Stage 3 代码改成按机器人取尺寸和连杆名；`partymimic_to_acp` 把 I-supermimic 的 RP1 片段（带还原的箱子）转成 ACP 格式；`merge_datasets` 合并多个数据集；训练集变成 parkour + box50 + stairs_v1。check_stage3 在 4090-4 通过。
+
+#### 高度扫描软边梯度（11-26：88402a8）
+- 精确射线扫描对水平位置没有梯度；`--agent.scan-soft-gradient w` 用 ±w/2 处的中心差分给梯度，数值不变。默认关。
+
+#### 移植到 RP1（11-15～11-16：f2ed191、f8ef11d、6236f31、940539f、6517984、768025f、78cd6dc、ad3efef、41f7fcc、a3e335e）
+- RP1 24 自由度模型（模型文件按固定提交下载，不进仓库）、按机器人的连杆名配置（robot_profile）、RP1 Stage 1/2 任务、SuperMimic runner 支持任意关节数；扫描 STL 转盒子地形、腿部/手臂 IK 修穿模、R2R 转换；训练集换成 hhtools parkour 箱子撑越 parkour_v1。
+
+#### ACP 复现（11-05～11-12：9e0a58e、3bbb0d8、8e88009、dffed02、4846ba9、9573809、171e83c、b7ed7ac 等）
+- ACP 的 MDP、planner、SuperMimic runner 和脚本；对齐官方 HybridRobotics/supermimic（世界模型、Muon 优化、critic、软终止、ReturnSampler），CUDA graph 加速；默认配置即推荐配置，`instinct-train <任务>` 一条命令训练。
+
+#### SuperMimic 世界模型训练器（10-23～10-30：f91daa6 至 03563ee）
+- 感知 shadowing 任务用 SuperMimic（世界模型 + 想象 BPTT，不用 PPO）训练；视觉有 latent 和 render 两种方法（render 用 mujoco_warp 光线投射渲染预测状态的深度图），8000 次迭代成功率约 95–97%。
+
+---
+
+## 二、训练 / 评测记录
+
+#### ladonly_acp / ladonly_ppo（12-03 约 14:20 起，4090-48-1 GPU1 / GPU7）
+- 代码：de12c09（worktree `/data/miku/work/InstinctMJ-ladonly`）；数据：`exp_v16_ladder_only`（v16 的 28 段梯子）；从头训，4096 env；启动脚本 `start_ladonly.sh <acp|ppo>`。
+- 验证什么：只练梯子时，ACP（世界模型）和 PPO（无模型）谁能学会爬梯，判断梯子 0% 是 ACP 的问题还是任务本身的问题。
+- 结果（进行中，每小时评测一轮，eval_tracker robust）：第 1–4 轮两边 success 都是 0；ACP 的 survive 从 0 升到 0.03（第 3 轮）、0.20（第 4 轮），PPO 一直 0。
+- 产物：`4090-48-1:/data/miku/runs/diag_ladder/ladonly_r<k>_<acp|ppo>/`。
+
+#### v16_unify Stage 3 m10000 评测（12-03，4090-15）
+- 代码：6130c3d；和训练一样的开关。
+- 验证什么：统一失败判定后三阶段训练的整体效果。
+- 结果：eval_goal 总成功率 paper 0.567 / robust 0.502。≥ 80%：walkup_platform、box_descent、uneven_climb、box_ascent（L7 前）、vault；四种楼梯 45–60%（多是 15 s 超时，走得慢约 0.5 m/s、双臂前伸）；beam / pallets / discrete_platforms 低等级好、L4 以上 0–30%；double_stones 14% / 5%；梯子全 0（靠在梯子上不爬）。eval_tracker robust 总 0.533：梯子 0/224、楼梯 0.60、stepping 0.53、walk 0.61。
+- 结论 / 后续：走得慢 → 953fc25（速度线性奖励）；双臂前伸/后伸 → 6c9374f（arm_posture）。
+- 产物：`4090-15:/data/miku/runs/eval_v16s3/`；本地 `logs/eval/v16unify_s3_m10000/`（goal_grid 48 段视频）。
+
+#### ladfix_ctrl / ladfix_nlr（12-03，4090-15 GPU0 / GPU1）
+- 代码：348d9b5（worktree `InstinctMJ-nlr`）；v16 m22000 → 27000，梯子 ×8 的数据（exp_v16_ladx8）+ near 抓握；2048 env（24 GB 卡，不能和其他 ladfix 直接比）；nlr 加 `ACP_NO_LEG_RUNG=1`。
+- 验证什么：膝盖碰中间横杆是不是爬不上去的原因。
+- 结果：climb ratio ctrl 0.12 / nlr 0.07，脚都只抬约 0.25 m，nlr 从中段掉得更多（0.55 m）。
+- 结论：膝盖-横杆间隙**不是**瓶颈，问题在学习侧（策略/世界模型）。
+
+#### ladfix：label / near / near2fix / near400（12-03 凌晨起，5090D-4 GPU0、5090D-3 GPU6、5090D-4 GPU2、5090D-2 GPU0）
+- 代码：099b36c（worktree `InstinctMJ-ladfix`），near2fix 用 0b08a93（`InstinctMJ-ladfix2`）；从 v16 m22000 续训到 27000 / 32000；数据 `exp_v16_ladx8`（梯子权重 ×8，占 59.5%）。near400 = near + `ACP_GRASP_FORCE=400`。
+- 验证什么：抓握规则（只能抓标注杆 vs 抓最近的杆）和加大梯子采样能不能让策略爬梯。
+- 结果：全部 0/224 成功。climb ratio 中位：label m27k 0.04 / m32k 0.09；near 0.13 / 0.17；near2fix m32k 0.16；near400 m27k 0.06。near 系列从中段滑落 0.12–0.17 m（label 0.32–0.55 m），双手同时抓住 0.3 vs 0.1。脚都卡在第 2 根横档（约 0.37 m）：参考每步跨两根，机器人髋屈只到 -19°（参考 -81°）。
+- 结论 / 后续：只加梯子采样就开始抬脚；near 明显更好 → 4cfa351 设为默认。下一步候选：每步只上一根、放宽梯子高度终止、梯子课程。
+- 产物：`/data/miku/runs/diag_ladder/eval_<tag>`；本地 `logs/eval/ladfix_near_m27000/`、`logs/eval/ladfix_near2fix_m32000/`。
+
+#### v16_unify Stage 3 小缓冲区（12-03 中午，4090-2 / 4090-15）
+- 代码：6130c3d；`--agent.planner-ref-budget-gb 2 --agent.planner-record-budget-gb 2.5`，2048 env。
+- 验证什么：24 GB 的 4090 能不能跑 Stage 3。
+- 结果：3 次启动全部在几分钟内 warp OOM（非 torch 部分约 9.9 GB，torch 峰值约 14 GB）。用户 12:30 决定放弃 4090 这一路。
+
+#### rp1_acp_v16_unify_s1（12-02 20:55 起，5090D-3 GPU2；Stage 3 在 5090D-2 GPU7）
+- 代码：6130c3d（worktree `/data/miku/work/InstinctMJ-v16unify`）；数据 v16；开关 CONTACT_TARGET / PLANNED_CONTACT = surface、GRASP=1、EVAL_TERMS=1、EVAL_Z=1（clip_end_z_far 0.25 m）；30000 / 10000 / 10000。
+- 验证什么：统一失败判定 + 高度终止后的完整三阶段训练。
+- 过程：Stage 3 在 5090D-3 启动时被别人趁空档占卡 OOM；4090-9 上也 OOM（24 GB 不够）；12-03 11:21 在 5090D-2 GPU7 续上，14:59 三阶段完成。
+- 结果：Stage 3 末尾地形等级 5.33、goal 想象存活 0.99、梯子 term 0.80。Stage 1 m9000 梯子 0/224，任何位置都不抬脚（训练统计里约 10% 的"成功"来自随机起点）。评测见上面"v16_unify Stage 3 m10000 评测"。
+- 产物：`5090D-2:/data/miku/runs/instinctmj/instinct_rl/rp1AcpStage3V1_rp1_acp_v16_unify_s1/2026-12-03_03-21-55_.../model_10000.pt`；本地 `logs/eval/v16unify_ladder_m9000/`、`logs/tb/5090D-3/v16_unify_s1_stage1/`。
+
+#### diag_wm_grasp on v15 m9721（12-02 晚，4090-9 GPU2）
+- 代码：ab9a2d4；2048 env × 300 步，26 万个 8 步窗口。
+- 验证什么：抓握状态不在世界模型输入里，是不是梯子上世界模型误差大的原因。
+- 结果：梯子窗口误差高 5–7 倍，但抓握力只解释单步残差约 1.5%。结论：不是主因，不优先把抓握加进世界模型。
+
+#### rp1_acp_v15_zterm_s1（12-02 19:25 起，5090D-3 GPU1）
+- 代码：1cc2c2d（worktree `InstinctMJ-v15zterm`）；数据 v15；开关同 v16，但 clip_end_z_far 是 0.5 m；30000 / 10000 / 10000。
+- 验证什么：加高度终止后，能不能学会往上走（楼梯/箱子/梯子）。
+- 结果：先在 5090D-4 GPU0 启动，9 秒后别人占卡导致 OOM，换到 5090D-3；21:01 停在 model_9721，被 v16_unify 取代（失败判定统一后的版本）。m9721 用于 diag_wm_grasp。
+- 产物：本地 `logs/tb/5090D-3/v15_zterm_s1_stage1/`。
+
+#### rp1_acp_v14_surf_eval_s1 和对照 v14_surf_s1（12-02 13:14 起，5090D-4 GPU0）
+- 代码：Stage 1 用 34e30ae 启动，第 3310 次迭代时 worktree 切到 1ec18ae，再切到 dc96482（Stage 2/3 用它）；数据 v14；开关 surface / surface / GRASP=1 / EVAL_TERMS=1；30000 / 10000 / 10000。对照 v14_surf_s1 没开 EVAL_TERMS（跟踪终止）。
+- 验证什么：用"和评测一致的失败标准"训练三阶段。
+- 结果：对照到 11000 停，梯子 7%、梅花桩 22% 不失败，失败主要是骨盆高度差 > 0.25 m。eval 版 Stage 1 末尾训练统计：LAFAN 94%、box50 93%、AMASS 楼梯 84%、parkour 73%、stairs_v1 72%、平衡木 52%、梯子 35%、梅花桩 29%。但 m12000 评测梯子 0%（从没踩上第一根横档）；m30000 回放所有要抬高骨盆 > 0.3 m 的片段 0/32，训练统计的高成功率是"停在底下、不查高度"的假成功。
+- 结论 / 后续：加高度终止（41d4d57、1e21479）；12-02 被停在 Stage 2 model_2000，改跑 v15_zterm。
+- 产物：`5090D-4:/data/miku/runs/instinctmj/pipelines/rp1_acp_v14_surf_eval_s1/`；本地 `logs/eval/v14surf_eval_ladder_m12000/`、`logs/eval/v14surf_eval_s1_m30000/`。
+
+#### rp1_ctt_{link,point,surface}_v11_s1（12-01 起，5090D-3 GPU1 / GPU5 / GPU6）
+- 代码：575cc38（worktree `InstinctMJ-ctt`）；数据 v11；`ACP_GRASP=1`、`ACP_CONTACT_TARGET=<模式>`；30000 / 10000 / 10000。和 junhan 的评测共卡（用户同意）。
+- 验证什么：track_contact_target 的三种目标形式哪个好。
+- 结果：Stage 1 eval_tracker（615 段 × 8）robust：surface 0.688 > link 0.659 > point 0.636（paper 0.818 / 0.784 / 0.775），surface 赢在梯子和 parkour。Stage 3 eval_goal（paper）：link 53.0%、point 45.9%、surface 40.6%（surface m6000 53.2%），和 Stage 1 的排序相反；梯子都约 0（link 是用右臂撑平台扑上去的，不是爬梯）；只有 link 学会了 getup（82%）。Stage 3 跟踪比 Stage 1 差（parkour 走完 26/28/34 → 5/9/10）。surface S3 m10000 往左偏约 20°，来自跟踪器，根因是 move2goal 不约束方向。
+- 结论 / 后续：surface 设为默认（d377327）；Stage 3 梯子平台加高（d129f51）、goal env 可抓杆（29aa975）、目标朝前（67beaf0）。
+- 产物：报告本地 `logs/eval/ctt_ablation/REPORT.md`；视频 `logs/eval/ctt_goal/`、`ctt_goal_ladder/`、`ctt_s3/`、`ctt_s3_free/`、`ctt_stage1_replays/`、`ctt_ladder9/`、`ctt_planner_stats/`、`ctt_goal_test/`。
+
+#### rp1_acp_v8_grasp_s1（11-30 起，机器不明，GPU1）
+- 代码：不明。run 目录名是 `2026-11-30_08-49-47`，如果是 UTC 就是北京 16:49，紧跟 fd8d135（手指抓握的最后一个崩溃修复），推断用的是 fd8d135；数据 v8；`ACP_GRASP=finger`。
+- 验证什么：DH116S 手指抓握能不能让策略爬梯。
+- 结果：Stage 1 m25000 梯子片段几乎全部失败（本地评测视频只有 2 段 OK）。Stage 3 启动时崩溃：别的会话把 MOTION_FOLDER 改成了本机没有的 v10，pipeline 后面的阶段重新导入了最新代码。
+- 结论：长 pipeline 一律用固定提交的 worktree + 显式 `ACP_DATASET`。e38f7da 写了"手接触为什么学不会"的分析。
+- 产物：本地 `logs/instinct_rl/rp1AcpTrackV1_rp1_acp_v8_grasp_s1/`、`logs/eval/v8_grasp_s1_m25000_*`、`logs/eval/v8_grasp_s1_m6000/`。
+
+#### acp_holdout_s1、v3w_s1 / v3w_s2（11-28 起，5090D-4）
+- 代码：b41f9ee（worktree `InstinctMJ-holdout`，另带一个别的会话未提交的 return_clip_weights 改动）；数据 `..._v3_train`（1111 段）/ `_v3_holdout`（196 段）；v3w 两个种子在完整 v3 上训练；30000 / 10000 / 10000。
+- 验证什么：策略是在记轨迹，还是能泛化到没见过的片段。
+- 结果：三组 Stage 1 跑满，Stage 2 都在第 1001 次迭代 OOM（→ 428efb1 修复）。Stage 1 robust：训练集 0.342、留出集 0.301；见过这些片段的 v3w 两个种子在留出集上 0.349 / 0.323。"没见过"的影响约 -0.03，和种子之间的差别差不多。
+- 结论：不是在记轨迹，是本身欠拟合。失败回放还发现了开头跳帧（→ 跳帧修复）、爬梯一只手悬空（RP1 没开镜像增强）、LAFAN 被世界系 foot_pos_too_far 误终止（→ a57603f）。
+- 产物：`5090D-4:/data/miku/runs/instinctmj/eval/stage1_holdout/`。

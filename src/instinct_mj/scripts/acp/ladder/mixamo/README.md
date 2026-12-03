@@ -1,11 +1,11 @@
 # Mixamo ladder FBX -> RP1
 
-Raw clips: `ladder_dataset/*.fbx` (Mixamo, 30 fps, `mixamorig:*` rig, armature scale 0.01).
+Raw clips: `4090-9:/data/miku/datasets/raw/mixamo_ladder_fbx_20261130/*.fbx` (Mixamo, 30 fps, `mixamorig:*` rig, armature scale 0.01).
 
 ```bash
 W=/data/miku/datasets/acp_rp1_work/ladder_mixamo; S=src/instinct_mj/scripts/acp/ladder/mixamo
 # 1. FBX -> GLB (bpy 4.2 in its own env: /data/miku/envs/bpy, python 3.11)
-CUDA_VISIBLE_DEVICES="" /data/miku/envs/bpy/bin/python -I $S/fbx2glb.py ladder_dataset $W/glb
+CUDA_VISIBLE_DEVICES="" /data/miku/envs/bpy/bin/python -I $S/fbx2glb.py /data/miku/datasets/raw/mixamo_ladder_fbx_20261130 $W/glb
 # 2. GLB -> hhtools NPZ at 50 Hz
 hhtools convert run $W/glb -o $W/npz50 --fps 50 --overwrite
 # 3. Start_Climbing_Ladder + 3 x Climbing_Ladder (the Mixamo loop starts where Start ends; alone it is 0.78 s, too short to fit a ladder)

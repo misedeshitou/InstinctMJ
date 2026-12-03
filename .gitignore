@@ -3,6 +3,11 @@
 # logs/: checkpoints and render videos of the training / eval runs
 datasets/
 logs/
+# raw mocap / dataset archives belong on the servers, never in the repository
+*.fbx
+*.bvh
+*.c3d
+*.tar.zst
 log/
 outputs/
 runs/
