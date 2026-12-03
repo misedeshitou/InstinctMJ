@@ -61,7 +61,9 @@
   Stage 2 随 `1 - eta_rew` 衰减）。
 - 验证：`py_compile` 通过（本机没有 torch/mjlab）。按用户要求没有跑冒烟测试；这一项本身的计算已经在 4090-48-1 的 cdist 训练里跑了 4 小时以上没有报错，
   这次只改了开关的默认值和权重检查。
-- 实验效果：同上面 `contact_target_dist` 一节（model_10000 抬脚 0.294 m 对 0.186 m），最终爬梯结果待补。
+- 实验效果：同上面 `contact_target_dist` 一节（model_10000 抬脚 0.294 m 对 0.186 m）。Stage 1 it 30000 只练梯子：success 0.52 对
+  0.38（无这一项的 `ladonly_acp`），m24000 时 0.34 对 0.05；摔倒（pelvis_fall）0.18 对 0.10 更多。单 seed，详见「训练 / 评测记录」
+  `rp1AcpTrackV1_cdist_cdist`。
 
 #### 把 acp-scan-soft 上剩下的 5 个提交搬到 acp_reconstruct（7153673、b028247、eb73bfa、dac3041、ce4274a）
 - 改动：按原顺序 cherry-pick `0415148`、`b26eac9`（eval_tracker 迈步指标，见 12-03 一节）和 `19a462a`、`07fdcd6`、`7578ffa`（MOTION_FOLDER
@@ -473,7 +475,26 @@
   最难的 lean30 片段上 `ladonly_acp` 3 次只撑 567/80/234 步就终止，`cdist` 3 次都撑到 608-610 步。方向上和设计目标一致，但样本小
   （9 段×2 脚）、checkpoint 还早（1/3），不是最终结论。脚本：`/data/miku/runs/diag_ladder/foot_lift.py`；数据：
   `/data/miku/runs/diag_ladder/footcmp_{ladonly,cdist}_m10000/`（GPU0，空闲卡，不占用两边训练本身的卡）。
-- 产物：`4090-48-1:/data/miku/runs/launch/rp1AcpTrackV1_cdist_cdist.log`（`.pid` 同目录）；checkpoint 目录待 pipeline 生成后补。
+- 结果（12-04 03:10 前后，两边都在 Stage 1 it 30000 结束；同一个 `eval_ladonly.sh acp`，eval_tracker robust，28 段梯子 × 8 = 224 回合）：
+
+  | run | survive | success | strict | 爬升 中位 (m) | 末端 z 误差 中位 (m) | 末端 xy 中位 (m) | pelvis_fall |
+  |---|---|---|---|---|---|---|---|
+  | ladonly m19000 | 0.196 | 0.000 | 0.000 | 0.43 | 1.00 | 0.68 | 0.04 |
+  | ladonly m24000 | 0.451 | 0.049 | 0.018 | 0.63 | 0.77 | 0.66 | 0.09 |
+  | ladonly m30000 | 0.549 | 0.384 | 0.241 | 0.72 | 0.70 | 0.51 | 0.10 |
+  | cdist m15000 | 0.152 | 0.013 | 0.004 | 0.28 | 1.00 | 0.59 | 0.18 |
+  | cdist m19000 | 0.353 | 0.299 | 0.138 | 0.59 | 0.77 | 0.54 | 0.22 |
+  | cdist m24000 | 0.357 | 0.339 | 0.183 | 0.55 | 0.77 | 0.47 | 0.20 |
+  | cdist m30000 | 0.536 | 0.522 | 0.268 | 1.00 | 0.01 | 0.19 | 0.18 |
+
+- 结论：`contact_target_dist` 让爬梯**学得更早、终点更准**。m19000/m24000 时 cdist success 0.30/0.34，ladonly 0/0.05——ladonly 那时的
+  survive 大多是"撑到片段结束但没爬上去"（clip_end_z_far 0.2–0.4）。到 m30000 ladonly 追上一部分（success 0.38），cdist 仍领先
+  （0.52，末端高度误差中位 1 cm 对 0.70 m，即一半以上回合真到顶），strict 差距小（0.27 对 0.24）。代价：cdist 的 pelvis_fall 一直是
+  0.18–0.22，ladonly 是 0.04–0.10，摔倒更多。限制：单 seed，对照是 `ladonly_acp`（不是严格对齐的 `ctrl`），只看了 Stage 1。
+- 产物：`4090-48-1:/data/miku/runs/launch/rp1AcpTrackV1_cdist_cdist.log`；checkpoint
+  `/data/miku/work/InstinctMJ-cdist/logs/instinct_rl/rp1AcpTrackV1_cdist_cdist/2026-12-03_20-56-07_rp1AcpTrackV1_supermimic_GPU7/`
+  （m15000/16000/17000/19000/24000/30000 另存在 `/data/miku/runs/diag_ladder/cdist_ckpts/`）；评测
+  `/data/miku/runs/diag_ladder/cdist_m{15000,19000,24000,30000}/`、`ladonly_m30000_acp/`。
 
 #### ladonly_acp / ladonly_ppo（12-03 约 14:20 起，4090-48-1 GPU1 / GPU7）
 - 代码：de12c09（worktree `/data/miku/work/InstinctMJ-ladonly`）；数据：`exp_v16_ladder_only`（v16 的 28 段梯子）；从头训，4096 env；启动脚本 `start_ladonly.sh <acp|ppo>`。
