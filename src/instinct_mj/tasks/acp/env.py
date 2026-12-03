@@ -16,7 +16,8 @@ class AcpRlEnv(InstinctRlEnv):
     control the last substep used, which the refresh keeps).
 
     ``cfg.grasp`` (None = off): the hands can hold the ladder bars, ``grasp.GraspCfg`` the external-force grasp (``grasp.HandGrasp``), ``grasp.FingerGraspCfg``
-    the DH116S finger grasp (``grasp.FingerGrasp``: hand entities welded to the wrists, ``grasp.apply_finger_grasp`` adds them to the cfg). The hold of the current reference
+    the DH116S finger grasp (``grasp.FingerGrasp``: hand entities welded to the wrists, ``grasp.apply_finger_grasp`` adds them to the cfg), ``grasp.PolicyGraspCfg``
+    the force grasp the policy closes / opens itself (``grasp.PolicyGrasp``, two grip actions, ``grasp.apply_policy_grasp``). The hold of the current reference
     frame is looked up once per step (with ``process_action``), the grip wrench is written to ``xfrc_applied`` before every physics substep (with
     ``apply_action``), the holds are dropped at a reset. ``self.grasp`` is the live object (None without a grasp or without a grippable clip)."""
 
@@ -31,9 +32,10 @@ class AcpRlEnv(InstinctRlEnv):
         self.termination_manager.compute = compute_with_fresh_kinematics
         self.grasp = None
         if getattr(self.cfg, "grasp", None) is not None:
-            from instinct_mj.tasks.acp.grasp import FingerGrasp, FingerGraspCfg, HandGrasp
+            from instinct_mj.tasks.acp.grasp import FingerGrasp, FingerGraspCfg, HandGrasp, PolicyGrasp, PolicyGraspCfg
 
-            grasp = (FingerGrasp if isinstance(self.cfg.grasp, FingerGraspCfg) else HandGrasp)(self.cfg.grasp, self)
+            kind = FingerGrasp if isinstance(self.cfg.grasp, FingerGraspCfg) else PolicyGrasp if isinstance(self.cfg.grasp, PolicyGraspCfg) else HandGrasp
+            grasp = kind(self.cfg.grasp, self)
             if (grasp.num_clips > 0 or grasp.goal_tile_bars is not None) and grasp.num_bars > 0:
                 self.grasp = grasp
                 am = self.action_manager

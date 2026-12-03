@@ -58,6 +58,13 @@ for k in 0 1 2; do
   [ -n "$SAVE" ] && ARGS+=(--agent.save-interval "$SAVE")
   RESUME=""  # latest checkpoint of the newest earlier start of this stage that has one
   for r in $(tac "$PDIR/stage$s.run" 2>/dev/null); do RESUME=$(latest_ckpt "$r"); [ -n "$RESUME" ] && break; done
+  RESUME_IT=${RESUME##*model_}; RESUME_IT=${RESUME_IT%.pt}
+  if [ -n "$RESUME" ] && [ "$RESUME_IT" -ge "$N" ]; then
+    # the stage reached its last iteration but .done was never written (stopped / killed after the final save): a resume would run zero
+    # iterations, save nothing and stop again, forever
+    echo "$RESUME" > "$PDIR/stage$s.done"; log "stage $s already at iteration $N: $RESUME (done)"
+    PREV_RUN=$(dirname "$RESUME"); PREV_CKPT=$RESUME; continue
+  fi
   if [ -n "$RESUME" ]; then
     log "stage $s: resume from $RESUME"
     ARGS+=(--agent.load-run "$(dirname "$RESUME")" --agent.load-checkpoint "$(basename "$RESUME")")

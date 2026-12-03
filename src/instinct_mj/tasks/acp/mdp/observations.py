@@ -148,6 +148,19 @@ def reference_contact_flags(env: ManagerBasedRlEnv, command_name: str) -> torch.
     return term.ref_contact_flag.float()
 
 
+def grip_state(env, noise: float = 0.0) -> torch.Tensor:
+    """Policy grasp (``grasp.PolicyGrasp``, ``ACP_GRASP=policy``), (N, 8): per hand (left, right) held (0 / 1), then per hand the vector from the grip point to
+    the closest surface point of the nearest bar the env can hold, in the estimated pelvis yaw frame, zero beyond ``PolicyGraspCfg.obs_range``; uniform
+    ``noise`` on the given vectors. Zeros without a live policy grasp (no grippable bar in the dataset, or before the env built it)."""
+    from instinct_mj.tasks.acp.grasp import PolicyGrasp, grip_obs_noise
+
+    grasp = getattr(env, "grasp", None)
+    if not isinstance(grasp, PolicyGrasp):
+        return torch.zeros(env.num_envs, 8, device=env.device)
+    obs = grasp.observation()
+    return grip_obs_noise(grasp.cfg, obs) if noise > 0 else obs
+
+
 def grasp_state(env, command_name: str) -> torch.Tensor:
     """Finger grasp (``grasp.FingerGrasp``), per hand (left, right): [the reference holds a ladder bar (0 / 1), time until the reference releases it [s]
     (capped, 0 when not holding)], (N, 4); zeros without the table (no finger grasp)."""

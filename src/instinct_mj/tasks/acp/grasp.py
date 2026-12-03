@@ -36,6 +36,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 import yaml
+from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
 
 CYLINDER, BOX = 0, 1
 
@@ -133,7 +134,8 @@ def bar_closest(p: torch.Tensor, center: torch.Tensor, rot: torch.Tensor, half: 
     rn = rad.norm(dim=-1)
     rn_safe = rn.clamp(min=1e-9)
     radial = rad / rn_safe.unsqueeze(-1)
-    radial = torch.where((rn > 1e-9).unsqueeze(-1), radial, torch.tensor([1.0, 0.0], device=p.device, dtype=p.dtype).expand_as(radial))
+    x_axis = torch.cat((torch.ones_like(rn).unsqueeze(-1), torch.zeros_like(rn).unsqueeze(-1)), -1)  # (no host-to-device copy: capture-safe in a CUDA graph)
+    radial = torch.where((rn > 1e-9).unsqueeze(-1), radial, x_axis)
     # cylinder (axis z)
     in_cyl = (rn <= r) & (z.abs() <= h)
     q_out = torch.cat((rad * torch.clamp(r / rn_safe, max=1.0).unsqueeze(-1), z.clamp(-h, h).unsqueeze(-1)), -1)
@@ -498,6 +500,299 @@ class HandGrasp:
         for v in a.values():
             v.zero_()
         return out
+
+
+# ------------------------------------------------------------------------------------------------
+# policy grasp: the policy closes / opens every hand itself (two action entries), the hold follows the geometry only (no reference label)
+
+
+@dataclass(kw_only=True)
+class PolicyGraspCfg(GraspCfg):
+    """The policy's own grasp (``ACP_GRASP=policy``, default since 2026-12-04): the force grasp of :class:`GraspCfg` (spring, ``max_force``, ``break_dist``,
+    slip cooldown), but WHEN a hand holds is the policy's choice, not the reference label's, and the bar is any bar of the clip's terrain (Stage 3 goal
+    envs: of the tile). Two more action entries (``GraspCommandAction``, after the joints: left, right; > 0 = close), the observation ``grip_state``
+    (per hand: held, the vector grip point -> nearest bar surface point in the estimated pelvis yaw frame within ``obs_range``), the reward
+    ``track_grasp`` (held = reference hand on a bar) and the world-model context of the hold (``rl/acp/grip.py``, the same rule in imagination).
+
+    Once per env step (``PolicyGrasp.prepare``, :func:`policy_grip_rule`): a hand whose command is "open" lets go (clean, no cooldown); a hand whose
+    command is "close" and that holds nothing engages the nearest bar when the grip point is within r_hand + ``engage_dist`` of its surface and
+    slower than ``engage_speed`` (not within ``regrasp_delay_s`` of a slip). Every physics substep (``PolicyGrasp.apply``): the spring force of the
+    holding hands, a hand pulled more than ``break_dist`` off its anchor slips (cooldown ``regrasp_delay_s``, counted in env steps). The label fields
+    of :class:`GraspCfg` (``bar_select``, ``label_bar_tol``) only feed the statistics and the reward (which hand-frames the reference holds a bar)."""
+
+    obs_range: float = 0.20
+    """The observed vector to the nearest bar is zero when the grip point is further than this from the bar surface [m]."""
+    obs_noise: float = 0.02
+    """Uniform noise half-width of the observed bar vector (only where it is given) [m]."""
+    goal_bar_types: tuple[str, ...] = ("ladder",)
+
+
+def nearest_bar(p: torch.Tensor, cand: torch.Tensor, origin: torch.Tensor, center, rot, half, kind):
+    """The nearest of the candidate bars ``cand`` (N, K) (-1 padding; the bar tables ``center`` / ``rot`` / ``half`` / ``kind`` in the frame of ``origin``
+    (N, 3)) to the grip points ``p`` (N, H, 3): bar id (N, H) (-1 without a candidate), its closest surface point, outward normal (N, H, 3) and the signed
+    distance (N, H) (inf without a candidate)."""
+    idx = cand.clamp(min=0)
+    pick = lambda x: x[idx].unsqueeze(1)  # noqa: E731  (N, 1, K, ...)
+    q, n, d = bar_closest(p.unsqueeze(2), pick(center) + origin[:, None, None], pick(rot), pick(half), pick(kind))  # (N, H, K, ...)
+    d = torch.where((cand >= 0).unsqueeze(1), d, torch.full_like(d, float("inf")))
+    k = d.argmin(-1, keepdim=True)  # (N, H, 1)
+    bar = torch.gather(cand.unsqueeze(1).expand(-1, p.shape[1], -1), 2, k).squeeze(-1)
+    q = torch.gather(q, 2, k.unsqueeze(-1).expand(-1, -1, 1, 3)).squeeze(2)
+    n = torch.gather(n, 2, k.unsqueeze(-1).expand(-1, -1, 1, 3)).squeeze(2)
+    d = torch.gather(d, 2, k).squeeze(-1)
+    return torch.where(torch.isfinite(d), bar, torch.full_like(bar, -1)), q, n, d
+
+
+def policy_grip_rule(cfg: PolicyGraspCfg, r_hand: torch.Tensor, command: torch.Tensor, held, anchor, bar, cooldown, v, near, q, n, d):
+    """One env step of the policy grasp (the simulation, ``PolicyGrasp.prepare``, and the imagination, ``rl/acp/grip.py``, both call it).
+    ``command`` (N, H) the grip action (> 0: close), ``held`` (N, H) bool / ``anchor`` (N, H, 3) / ``bar`` (N, H) / ``cooldown`` (N, H) env steps: the hold
+    before the step, ``v`` (N, H, 3) the grip point velocity, ``near`` / ``q`` / ``n`` / ``d``: :func:`nearest_bar` of the grip points. Returns the hold
+    of the step (held, anchor, bar, cooldown) and the hands that engaged."""
+    close = command > 0
+    held = held & close  # "open": a clean release
+    can = close & ~held & (cooldown <= 0) & (near >= 0) & (d <= r_hand + cfg.engage_dist) & (v.norm(dim=-1) <= cfg.engage_speed)
+    anchor = torch.where(can.unsqueeze(-1), q + n * (r_hand - cfg.press).unsqueeze(-1), anchor)
+    bar = torch.where(can, near, torch.where(held, bar, torch.full_like(bar, -1)))
+    return held | can, anchor, bar, (cooldown - 1).clamp(min=0), can
+
+
+def grip_slip(cfg: GraspCfg, held: torch.Tensor, anchor: torch.Tensor, p: torch.Tensor, cooldown: torch.Tensor, delay: int):
+    """A holding hand pulled more than ``break_dist`` from its anchor slips: (held, cooldown (= ``delay`` after a slip), slipped)."""
+    broke = held & ((anchor - p).norm(dim=-1) > cfg.break_dist)
+    return held & ~broke, torch.where(broke, torch.full_like(cooldown, delay), cooldown), broke
+
+
+def grip_observation(cfg: PolicyGraspCfg, held: torch.Tensor, p: torch.Tensor, q: torch.Tensor, d: torch.Tensor, yaw: torch.Tensor) -> torch.Tensor:
+    """``grip_state`` (N, 2 + 2 * 3), noise-free: per hand held (0 / 1), then per hand the vector grip point -> closest surface point of the nearest bar
+    rotated into the yaw frame ``yaw`` (N,) (the estimated pelvis heading), zero beyond ``obs_range`` of the surface."""
+    c, s = torch.cos(yaw).unsqueeze(-1), torch.sin(yaw).unsqueeze(-1)
+    e = q - p
+    vec = torch.stack((c * e[..., 0] + s * e[..., 1], -s * e[..., 0] + c * e[..., 1], e[..., 2]), -1)
+    vec = vec * (d <= cfg.obs_range).unsqueeze(-1).to(vec.dtype)
+    return torch.cat((held.to(p.dtype), vec.flatten(1)), -1)
+
+
+def grip_obs_noise(cfg: PolicyGraspCfg, obs: torch.Tensor) -> torch.Tensor:
+    """Uniform ``obs_noise`` on the given bar vectors of a ``grip_state`` (the held flags and the zero vectors stay exact)."""
+    vec = obs[:, 2:].view(-1, 2, 3)
+    given = (vec != 0).any(-1, keepdim=True).to(obs.dtype)
+    return torch.cat((obs[:, :2], (vec + cfg.obs_noise * (2 * torch.rand_like(vec) - 1) * given).flatten(1)), -1)
+
+
+class PolicyGrasp(HandGrasp):
+    """The policy grasp of a live ACP env (``cfg.grasp`` a :class:`PolicyGraspCfg`). ``core.held`` / ``anchor`` / ``bar`` / ``force`` as the force grasp, the
+    hold rule of :func:`policy_grip_rule` once per env step (``prepare``), the spring and the slip every substep (``apply``); ``core.cooldown`` counts env
+    steps. ``bar_id`` (statistics, replay records): the bar the reference label holds (-1: none), as before; ``step_held`` / ``step_anchor``: the hold of
+    the current step after ``prepare`` (the world model's context of the transition), ``pre_held`` / ``pre_anchor`` / ``pre_cooldown``: before it."""
+
+    def __init__(self, cfg: PolicyGraspCfg, env):
+        super().__init__(cfg, env)
+        N = env.num_envs
+        self.delay_steps = max(0, int(round(cfg.regrasp_delay_s / env.step_dt)))
+        self.r_hand_d = self.r_hand.to(self.device).float()
+        self.cand_origin = torch.zeros(N, 3, device=self.device)
+        self.step_held = torch.zeros(N, 2, dtype=torch.bool, device=self.device)
+        self.step_anchor = torch.zeros(N, 2, 3, device=self.device)
+        self.pre_held, self.pre_anchor = self.step_held.clone(), self.step_anchor.clone()
+        self.pre_cooldown = torch.zeros(N, 2, dtype=torch.long, device=self.device)
+        self.command = torch.zeros(N, 2, device=self.device)
+        self.step_acc.update({k: torch.zeros((), device=self.device) for k in ("held_any", "held_free", "closed_cmd")})
+        self.ep.update({k: torch.zeros(N, 2, device=self.device) for k in ("held_any", "held_free")})
+        print(f"[grasp] policy grasp: the policy closes / opens the hands (grip actions), engage {cfg.engage_dist * 100:.1f} cm at < {cfg.engage_speed} m/s, "
+              f"slip cooldown {self.delay_steps} steps, observed bar range {cfg.obs_range} m", flush=True)
+
+    def candidates(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The bars every env can hold (N, K) (-1 padding) and the frame origin of their tables (N, 3): the terrain bars of the env's clip (reference envs) or
+        of its arena tile (Stage 3 goal envs, world frame)."""
+        cmd = self.cmd
+        row = self.clip_row[cmd.motion_ids]
+        cand = self.clip_bars[row.clamp(min=0)]
+        cand = torch.where((row >= 0).unsqueeze(-1), cand, torch.full_like(cand, -1))
+        origin = cmd.motion_buffer._get_motion_based_origin(cmd.motion_reference.env_origins, cmd.motion_reference.ALL_INDICES)
+        if self.goal is not None and hasattr(self.goal, "is_goal"):
+            is_goal = self.goal.is_goal
+            if self.goal_tile_bars is not None:
+                tile = self.goal_tile_bars[self.goal.tile_id]
+                K = max(cand.shape[1], tile.shape[1])
+                pad = lambda x: torch.cat((x, torch.full((x.shape[0], K - x.shape[1]), -1, dtype=x.dtype, device=x.device)), 1)  # noqa: E731
+                cand = torch.where(is_goal.unsqueeze(-1), pad(tile), pad(cand))
+            else:
+                cand = torch.where(is_goal.unsqueeze(-1), torch.full_like(cand, -1), cand)
+            origin = torch.where(is_goal.unsqueeze(-1), torch.zeros_like(origin), origin)
+        return cand, origin
+
+    def label(self) -> torch.Tensor:
+        """(N, 2) the reference hand holds a bar at the current reference frame (``track_grasp``; False on the goal envs and the clips without bars)."""
+        cmd = self.cmd
+        row = self.clip_row[cmd.motion_ids]
+        frame = cmd.frame_index.clamp(max=self.table.shape[1] - 1)
+        on = (self.table[row.clamp(min=0), frame] >= 0) & (row >= 0).unsqueeze(-1)
+        if self.goal is not None and hasattr(self.goal, "is_goal"):
+            on = on & ~self.goal.is_goal.unsqueeze(-1)
+        return on
+
+    @torch.no_grad()
+    def prepare(self) -> None:
+        cfg, core = self.cfg, self.core
+        cmd = self.cmd
+        row = self.clip_row[cmd.motion_ids]
+        frame = cmd.frame_index.clamp(max=self.table.shape[1] - 1)
+        label_bar = torch.where((row >= 0).unsqueeze(-1), self.table[row.clamp(min=0), frame], torch.full_like(self.bar_id, -1))
+        cand, origin = self.candidates()
+        p, v, _ = self._grip_points()
+        near, q, n, d = nearest_bar(p, cand, origin, self.bar_center, self.bar_rot, self.bar_half, self.bar_kind)
+        if self.goal is not None and hasattr(self.goal, "is_goal"):  # statistics: a goal env on a tile with bars counts as eligible
+            label_bar = torch.where(self.goal.is_goal.unsqueeze(-1), torch.where(near >= 0, near, torch.full_like(near, -1)), label_bar)
+        self.pre_held, self.pre_anchor, self.pre_cooldown = core.held.clone(), core.anchor.clone(), core.cooldown.clone()
+        self.command = self.env.action_manager.get_term("grip").raw_action.clone()
+        held, anchor, bar, cooldown, engaged = policy_grip_rule(cfg, self.r_hand_d, self.command, core.held, core.anchor, core.bar, core.cooldown, v, near, q, n, d)
+        core.held, core.anchor, core.bar, core.cooldown, core.engaged = held, anchor, bar, cooldown, engaged
+        self.step_held, self.step_anchor = held.clone(), anchor.clone()
+        self.bar_id = label_bar  # (the reference label: statistics and replay records)
+        self.origin = origin
+        self.cand_origin = origin
+
+    @torch.no_grad()
+    def apply(self) -> None:
+        cfg, core = self.cfg, self.core
+        data = self.robot.data
+        p, v, _ = self._grip_points()
+        dt = core.dt
+        p = p + v * dt  # one substep ahead, as the force grasp
+        com = data.body_com_pos_w[:, self.body_ids] + data.body_com_lin_vel_w[:, self.body_ids] * dt
+        core.held, core.cooldown, core.broke = grip_slip(cfg, core.held, core.anchor, p, core.cooldown, self.delay_steps)
+        e = core.anchor - p
+        core.stretch = e.norm(dim=-1)
+        f = cfg.stiffness * e - cfg.damping * v
+        f = f * torch.clamp(cfg.max_force / f.norm(dim=-1, keepdim=True).clamp(min=1e-9), max=1.0)
+        core.force = f * core.held.unsqueeze(-1)
+        core.bar = torch.where(core.held, core.bar, torch.full_like(core.bar, -1))
+        xfrc = self.env.sim.data.xfrc_applied
+        xfrc[:, self.global_body_ids, 0:3] = core.force
+        xfrc[:, self.global_body_ids, 3:6] = torch.cross(p - com, core.force, dim=-1)
+        self.grip_pos = p
+        ep, acc = self.ep, self.step_acc
+        is_goal = self.goal.is_goal.unsqueeze(-1) if self.goal is not None and hasattr(self.goal, "is_goal") else torch.zeros_like(core.held)
+        ref, gl = (~is_goal).float(), is_goal.float()
+        tile = (self.bar_id >= 0).float()
+        elig = tile * ref
+        heldf = core.held.float()
+        held = heldf * elig  # a hold while the reference holds a bar
+        free = heldf * (1.0 - tile) * ref  # a hold while the reference does not
+        fn = core.force.norm(dim=-1) * ref
+        broke = core.broke.float()
+        ep["eligible"] += elig
+        ep["held"] += held
+        ep["held_any"] += heldf * ref
+        ep["held_free"] += free
+        ep["force"] += fn
+        ep["breaks"] += broke * ref
+        ep["engages"] += core.engaged.float() * ref
+        ep["goal_tile"] += tile * gl
+        ep["goal_held"] += heldf * gl
+        ep["goal_breaks"] += broke * gl
+        core.engaged = torch.zeros_like(core.engaged)  # (counted once per step)
+        acc["eligible"] += elig.sum()
+        acc["held"] += held.sum()
+        acc["held_any"] += (heldf * ref).sum()
+        acc["held_free"] += free.sum()
+        acc["closed_cmd"] += ((self.command > 0).float() * ref).sum()
+        acc["force"] += fn.sum()
+        acc["cap"] += (fn >= 0.99 * cfg.max_force).float().sum()
+        acc["breaks"] += (broke * ref).sum()
+        acc["n"] += ref.expand_as(elig).sum()
+        acc["goal_tile"] += (tile * gl).sum()
+        acc["goal_held"] += (heldf * gl).sum()
+        acc["goal_breaks"] += (broke * gl).sum()
+
+    @torch.no_grad()
+    def reset(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+        ep = self.ep
+        log = {}
+        if len(env_ids) > 0:
+            n = ep["held_any"][env_ids].sum().clamp(min=1.0)
+            log["Grasp/held_when_ref_free"] = ep["held_free"][env_ids].sum() / n
+        log.update(super().reset(env_ids))
+        self.core.anchor[env_ids] = 0.0
+        return log
+
+    def pop_step_stats(self) -> dict[str, torch.Tensor]:
+        """``HandGrasp.pop_step_stats`` (eligible = the reference holds a bar) plus: the share of the holds while the reference holds nothing
+        (``grasp_held_when_ref_free``), the share of the hand-steps the policy commands "close" (``grasp_close_cmd_frac``)."""
+        a = self.step_acc
+        extra = {"grasp_held_when_ref_free": a["held_free"] / a["held_any"].clamp(min=1.0), "grasp_close_cmd_frac": a["closed_cmd"] / a["n"].clamp(min=1.0)}
+        out = super().pop_step_stats()
+        out.update({k: v.clone() for k, v in extra.items()})
+        return out
+
+    @torch.no_grad()
+    def observation(self) -> torch.Tensor:
+        """``grip_state`` of the current state (noise-free, (N, 8)): the held flags and the bar vectors in the estimated pelvis yaw frame."""
+        from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
+
+        cand, origin = self.candidates()
+        p, _, _ = self._grip_points()
+        _, q, _, d = nearest_bar(p, cand, origin, self.bar_center, self.bar_rot, self.bar_half, self.bar_kind)
+        yaw = yaw_of_quat(self.env.scene["height_scanner"].estimated_quat_w)
+        return grip_observation(self.cfg, self.core.held, p, q, d, yaw)
+
+
+@dataclass(kw_only=True)
+class GraspCommandActionCfg(ActionTermCfg):
+    """The two grip actions of the policy grasp (left, right hand; > 0 = close), after the joint actions. They drive no actuator: ``PolicyGrasp.prepare``
+    reads them (``raw_action``)."""
+
+    entity_name: str = "robot"
+
+    def build(self, env):
+        return GraspCommandAction(self, env)
+
+
+class GraspCommandAction(ActionTerm):
+    """Action term of :class:`GraspCommandActionCfg`: stores the two raw grip actions."""
+
+    def __init__(self, cfg: GraspCommandActionCfg, env):
+        super().__init__(cfg, env)
+        self._raw = torch.zeros(env.num_envs, 2, device=env.device)
+
+    @property
+    def action_dim(self) -> int:
+        return 2
+
+    @property
+    def raw_action(self) -> torch.Tensor:
+        return self._raw
+
+    def process_actions(self, actions: torch.Tensor) -> None:
+        self._raw[:] = actions
+
+    def apply_actions(self) -> None:
+        pass
+
+    def reset(self, env_ids=None) -> dict:
+        self._raw[slice(None) if env_ids is None else env_ids] = 0.0
+        return {}
+
+
+def apply_policy_grasp(cfg, stage3: bool = False) -> None:
+    """Add the policy grasp to an RP1 ACP env cfg whose ``grasp`` is a :class:`PolicyGraspCfg`: the action term ``grip`` (after ``joint_pos``), the policy
+    observation ``grip_state`` (after the goal command) and the reward ``track_grasp`` (weight of ``track_contact_target``; Stage 3: masked to the
+    reference envs with weight 0, as the other reference-contact terms). Idempotent (tyro rebuilds the cfg)."""
+    from mjlab.managers import ObservationTermCfg
+    from mjlab.managers import RewardTermCfg
+
+    import instinct_mj.tasks.acp.mdp as acp_mdp
+
+    cfg.actions["grip"] = GraspCommandActionCfg()
+    cfg.observations["policy"].terms["grip_state"] = ObservationTermCfg(func=acp_mdp.grip_state, params={"noise": cfg.grasp.obs_noise})
+    rewards = cfg.rewards["rewards"] if "rewards" in cfg.rewards and isinstance(cfg.rewards["rewards"], dict) else cfg.rewards
+    ref = rewards["track_contact_target"]
+    if stage3:
+        from instinct_mj.tasks.acp.mdp import goal as goal_mdp
+
+        rewards["track_grasp"] = RewardTermCfg(func=goal_mdp.track_grasp_ref, weight=0.0, params={})
+    else:
+        rewards["track_grasp"] = RewardTermCfg(func=acp_mdp.track_grasp, weight=ref.weight, params={})
 
 
 # ------------------------------------------------------------------------------------------------

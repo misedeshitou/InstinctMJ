@@ -152,7 +152,11 @@ def main() -> None:
         def ref_action() -> torch.Tensor:
             ref_q = cmd.motion_reference.reference_frame.joint_pos  # (N, frames, J), robot joint order
             q = ref_q[:, min(1, ref_q.shape[1] - 1)][:, act_idx]  # the next control step when the reference carries it
-            return (q - act_term.offset) / act_term.scale
+            a = (q - act_term.offset) / act_term.scale
+            if "grip" in env.action_manager.active_terms:  # policy grasp: close a hand while its reference hand holds a bar (+1 / -1)
+                close = grasp.label() if hasattr(grasp, "label") else torch.zeros(a.shape[0], 2, dtype=torch.bool, device=a.device)
+                a = torch.cat((a, close.float() * 2.0 - 1.0), -1)
+            return a
     free_q, joint_q = reader.free_q, reader.joint_q
     weights0 = mb._motion_weights.clone()
 
@@ -184,7 +188,7 @@ def main() -> None:
         point_ids = [point_sensor.primary_names.index(n) for n in cmd.profile.contact_links]
         critic_scanner = env.scene["critic_height_scanner"]
         joint_v = reader.joint_v
-        last_action = [torch.zeros(N, len(joint_names), device=device)]
+        last_action = [torch.zeros(N, env.action_manager.total_action_dim, device=device)]
     if grasp is not None:
         rec.update({key: [] for key in ("grasp_eligible", "grasp_held", "grasp_force", "grasp_anchor", "grip_pos")})
         if hasattr(grasp, "finger_q"):  # finger grasp: the command u and the mean flexion of the fingers over 1.40 rad (0 open .. 1 closed), per hand

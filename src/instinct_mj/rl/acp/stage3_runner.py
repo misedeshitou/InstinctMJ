@@ -304,6 +304,10 @@ class ACPStage3Runner(ACPRunner):
             use_all = torch.ones(B, dtype=torch.bool, device=self.device)
         Ss, As, Aps, Aps2, Ls, Pw, Pb, Hard, Fks = [], [], [], [], [], [], [], [], []  # Fks: ``kin.forward_all`` of the states S_0 .. S_H
         wm_contact0 = s["wm_contact0"] if self.wm_contact_feedback else None
+        grip, Held = self.grip, []  # policy grasp: the bars of the env's arena tile (world frame)
+        if grip is not None:
+            gs = (s["grip_held0"], s["grip_anchor0"], s["grip_bar0"], s["grip_cool0"])
+            g_cand, g_origin = grip.candidates_goal(s["tile"]), torch.zeros_like(s["origin"])
 
         def observe(fk, hist, push):
             bp, bR, _, _ = mdp.base_of(fk)
@@ -325,15 +329,24 @@ class ACPStage3Runner(ACPRunner):
             if t == HZ:  # the observation of the last state is not built: only its planned contacts (reward / critic of that state)
                 break
             Aps.append(a_prev), Aps2.append(a_prev2)
-            obs = self.assemble(o_hist, scan, *no_ref, goal_noisy, (use_all, ptgt))
+            grasp_obs = None
+            if grip is not None:
+                grasp_obs = grip.observation(gs[0], fk, g_cand, g_origin, mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift)[1])
+            obs = self.assemble(o_hist, scan, *no_ref, goal_noisy, (use_all, ptgt), grasp_obs)
             a = self.ac.actor(self.pol_norm(obs))
             step_args = (S, fk, a, a_prev, xi_n)
             if self.wm_contact_spec:
                 step_args += (obs[:, self.targets_slice].detach() if self.wm_ref_contacts else None, wm_contact0)
+            if grip is not None:
+                gs = grip.engage(gs, a[:, self.dims.grip], fk, g_cand, g_origin)
+                step_args = step_args + (None, None)[: 7 - len(step_args)] + ((gs[0], gs[1]),)
             if c["checkpoint_imagination"] and torch.is_grad_enabled():
                 a, S, fk, logits, hard = torch.utils.checkpoint.checkpoint(self.step_wm, *step_args, use_reentrant=False)
             else:
                 a, S, fk, logits, hard = self.step_wm(*step_args)
+            if grip is not None:
+                gs = grip.slip(gs, fk)
+                Held.append(gs[0])
             if self.wm_contact_feedback:
                 wm_contact0 = torch.sigmoid(logits)
             a_prev2, a_prev = a_prev, a
@@ -341,7 +354,7 @@ class ACPStage3Runner(ACPRunner):
         return {"S0": unflatten_state(s["s"]), "S": S, "Ss": Ss, "As": As, "Aps": Aps, "Aps2": Aps2, "Ls": Ls, "Pw": Pw, "Pb": Pb, "Hard": Hard, "Fks": Fks,
                 "lp_hist": lp_hist, "ep0": s["ep_step"].float(), "xi": xi, "xi_n": xi_n, "gpos": gpos, "gyaw": gyaw, "tile": s["tile"],
                 "f0": s["f"], "phase": s["phase"], "origin": s["origin"], "contact_prev0": s["contact_prev"],
-                "frz0": (s["frz_w"], s["frz_m"]) if "frz_w" in s else None}  # fmt: skip
+                "frz0": (s["frz_w"], s["frz_m"]) if "frz_w" in s else None, "Held": Held}  # fmt: skip
 
     # ------------------------------------------------------------------------------------------------
     def _fit_critic(self, critic, opt, X: torch.Tensor, targets: torch.Tensor, graph: bool = False) -> torch.Tensor:
@@ -388,7 +401,7 @@ class ACPStage3Runner(ACPRunner):
         eta_rew = im["eta_rew"] if torch.is_tensor(im["eta_rew"]) else torch.tensor(im["eta_rew"], device=dev)
         qd_start = torch.cat((S0[5].unsqueeze(0), torch.stack([St[5] for St in Ss[:-1]])), 0).flatten(0, 1)
         r, d, terms = self.reward_term(S_all, qd_start, flat(Fs), rep(phase), rep(origin), flat(As), flat(Aps), flat(Aps2), rep(xi), flat(Ls),
-                                       im["lp_hist"], im["ep0"], planned, eta_rew, HZ, fk_all)  # fmt: skip
+                                       im["lp_hist"], im["ep0"], planned, eta_rew, HZ, fk_all, flat(im["Held"]) if im.get("Held") else None)  # fmt: skip
         G1 = torch.stack(Gs[1:]).flatten(0, 1)
         X1 = self.critic_input(S_all, flat(Fs), rep(phase), rep(origin), rep(xi_n), G1[:, :3], G1[:, 3], fk_all) if c["term_source"] != "analytic" else None
         d, term_stats = self.apply_term_source(d, X1)  # reference starts only; the goal starts keep the analytic fall
@@ -430,7 +443,8 @@ class ACPStage3Runner(ACPRunner):
         tile, gpos, gyaw = rep(im["tile"]), rep(im["gpos"]), rep(im["gyaw"])
         r, terms = mdp.reward_mixed(S_all, qd_start, rep(im["f0"]), rep(im["phase"]), rep(im["origin"]), flat(im["As"]), flat(im["Aps"]), flat(im["Aps2"]),
                                     rep(im["xi"]), C.flatten(0, 1), C_prev.flatten(0, 1), im["lp_hist"], im["ep0"], HZ, torch.ones(HZ * B, dtype=torch.bool, device=dev),
-                                    gpos, gyaw, tile, planned, torch.ones((), device=dev), hard=False, stumbling=p_stumble, fk=fk_all)  # fmt: skip
+                                    gpos, gyaw, tile, planned, torch.ones((), device=dev), hard=False, stumbling=p_stumble, fk=fk_all,
+                                    held=flat(im["Held"]) if im.get("Held") else None)  # fmt: skip
         d = mdp.goal_termination(S_all, tile, fk=fk_all)
         r, d = r.view(HZ, B), d.view(HZ, B)
         alive = self._survival(d, graph)

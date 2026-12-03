@@ -31,7 +31,7 @@ from .robot_profile import FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, wide_scan_offsets
 from instinct_mj.tasks.acp.mdp import failure
-from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance
+from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance, grasp_match
 
 SCAN_NY, SCAN_NX = 11, 17  # planner scan, y-major (y outer, x inner), as the env
 TRACKER_Y, TRACKER_X = slice(2, 9), slice(4, 13)  # tracker scan = central 7 (y) x 9 (x) block
@@ -42,10 +42,17 @@ NUM_MASS = 13  # bodies of the mass context: the torso and the 12 leg links (hip
 
 
 def acp_dims(env) -> "AcpDims":
-    """The sizes of a live env: its robot joints and the finger-grasp observation (the ``grasp_state`` term of the policy group)."""
+    """The sizes of a live env: its robot joints, the finger-grasp observation (the ``grasp_state`` term of the policy group) or the policy-grasp
+    observation (``grip_state``) and its two grip actions (the ``grip`` action term)."""
     env = env.unwrapped if hasattr(env, "unwrapped") else env
-    grasp = 4 if "grasp_state" in env.cfg.observations["policy"].terms else 0
-    return AcpDims(len(env.scene["robot"].joint_names), grasp_dims=grasp)
+    terms = env.cfg.observations["policy"].terms
+    grasp = 4 if "grasp_state" in terms else GRIP_OBS_DIM if "grip_state" in terms else 0
+    grip = 2 if "grip" in env.cfg.actions else 0
+    return AcpDims(len(env.scene["robot"].joint_names), grasp_dims=grasp, grip_dims=grip)
+
+
+GRIP_OBS_DIM = 8
+"""``grip_state``: held (2) and the bar vector (2 x 3) of the two hands."""
 
 
 @dataclass(frozen=True)
@@ -54,22 +61,30 @@ class AcpDims:
 
     num_j: int
     grasp_dims: int = 0
-    """Finger-grasp observation (``grasp_state``: 2 per hand) appended after the goal command (0: none, the observation of the earlier runs)."""
+    """Grasp observation appended after the goal command: the finger grasp's ``grasp_state`` (2 per hand) or the policy grasp's ``grip_state``
+    (``GRIP_OBS_DIM``) (0: none, the observation of the earlier runs)."""
+    grip_dims: int = 0
+    """Grip actions of the policy grasp (one per hand, after the joint actions; 0: the actions are the joints)."""
 
     @property
     def act_dim(self) -> int:
-        return self.num_j
+        return self.num_j + self.grip_dims
+
+    @property
+    def grip(self) -> slice:
+        """The grip actions in an action vector."""
+        return slice(self.num_j, self.num_j + self.grip_dims)
 
     @property
     def proprio_dim(self) -> int:
         """One step: base ang vel, projected gravity, joint pos, joint vel, last action."""
-        return 3 + 3 + 3 * self.num_j
+        return 3 + 3 + 2 * self.num_j + self.act_dim
 
     @property
     def proprio_blocks(self) -> tuple[tuple[int, int], ...]:
         """(start, end) of the five terms of a one-step proprioception (``OBS_TERMS``)."""
         n = self.num_j
-        return ((0, 3), (3, 6), (6, 6 + n), (6 + n, 6 + 2 * n), (6 + 2 * n, 6 + 3 * n))
+        return ((0, 3), (3, 6), (6, 6 + n), (6 + n, 6 + 2 * n), (6 + 2 * n, 6 + 2 * n + self.act_dim))
 
     @property
     def planner_proprio(self) -> int:
@@ -260,11 +275,13 @@ class ACPMDP:
         action_term = env.action_manager.get_term("joint_pos")
         self.act_ids = action_term.target_ids.to(device)
         self.dims = d = acp_dims(env)
-        assert len(self.act_ids) == d.act_dim, "every joint of the robot is an action joint"
-        self.sel = torch.zeros(d.num_j, d.act_dim, device=device)  # action index -> joint index
-        self.sel[self.act_ids, torch.arange(d.act_dim, device=device)] = 1.0
+        assert len(self.act_ids) == d.num_j, "every joint of the robot is an action joint"
+        self.sel = torch.zeros(d.num_j, d.act_dim, device=device)  # action index -> joint index (the grip actions of the policy grasp map to no joint)
+        self.sel[self.act_ids, torch.arange(d.num_j, device=device)] = 1.0
         self.act_mask = self.sel.sum(1)
-        self.act_scale_j = mv(self.sel, action_term.scale[0].to(device))
+        self.act_scale_j = torch.zeros(d.num_j, device=device)
+        self.act_scale_j[self.act_ids] = action_term.scale[0].to(device)
+        self.grip = None  # ``grip.GripModel`` of the policy grasp (set by the runner): the hold state of the imagination, ``track_grasp``
         # PD (nominal kp / kd, per-env scales are in xi); effort limits
         model = env.sim.mj_model
         self.kp_nom = torch.zeros(d.num_j, device=device)
@@ -515,18 +532,21 @@ class ACPMDP:
         reference-contact positions, which the planner replaces) fades with ``1 - eta_rew`` as well; ``track_body_ori`` / ``track_body_lin_vel`` /
         ``track_body_ang_vel`` keep their weights (the paper keeps all other terms)."""
         w = dict(self.w)
-        for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor", "track_contact_target", "contact_target_dist"):
+        for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor", "track_contact_target", "contact_target_dist",
+                  "track_grasp"):
             if n in w:  # (track_contact_target: tasks built before 2026-12-01 do not have it)
                 w[n] = w[n] * (1 - eta_rew)
         w["track_planned_contact"] = 1.5 * eta_rew
         return w
 
-    def reward(self, S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H: int, planned=None, eta_rew=None, terms: bool = False, use_geo_contact: bool = False, fk=None):
+    def reward(self, S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H: int, planned=None, eta_rew=None, terms: bool = False, use_geo_contact: bool = False, fk=None,
+               held=None):
         """Per-step reward (weights and ``dt`` applied) of the task for the transitions ending in ``S``. The batch is (H * B) laid out
         step-major (``stack(xs).flatten(0, 1)``). ``contact``: c_meas (B*H, 9) (probabilities in imagination), ``lp_hist`` (2, B, 9, 3): world
         positions (velocities with ``contact_acc`` mode vel1) of the contact links at the two states before the start (for ``contact_acc``), ``ep0`` (B,): episode step of the start
         state (``contact_acc`` needs three positions of the episode), ``qd0``: joint velocities at the start of every transition (same layout as ``S``), ``planned``: (world targets (H*B, 9, 3), mask) of the planner (``targets_to_world``; None: the
-        reference targets, as the env evaluates the term). ``eta_rew`` None = the env's weights. ``fk``: ``kin.forward_all(*S)`` when the caller has it already."""
+        reference targets, as the env evaluates the term). ``eta_rew`` None = the env's weights. ``fk``: ``kin.forward_all(*S)`` when the caller has it already.
+        ``held``: (H*B, 2) the hold flags of the policy grasp at the states ``S`` (``track_grasp``; None: no hand holds)."""
         m, P = self.motion, self.p
         w = self.w if eta_rew is None else self.weights(eta_rew)
         p, R, v, wv, q, qd = S
@@ -585,6 +605,9 @@ class ACPMDP:
             c = P["contact_target_dist"]
             dtgt, dv = m.dist_target(f, phase)
             t["contact_target_dist"] = contact_target_distance(bp - (dtgt + origin.unsqueeze(1)), dv, c["axis_weights"], c["clip"])
+        if "track_grasp" in P:  # policy grasp: the hold of every hand matches the reference label (``rewards.track_grasp``)
+            label = self.grip.label(f, phase) if self.grip is not None else torch.zeros(f.shape[0], 2, dtype=torch.bool, device=f.device)
+            t["track_grasp"] = grasp_match(torch.zeros_like(label) if held is None else held.bool(), label)
         t["action_rate"] = ((a - a_prev) ** 2).sum(-1)
         t["action_rate_2nd"] = ((a - 2 * a_prev + a_prev2) ** 2).sum(-1)
         t["joint_torque"], t["torque_limits"] = self.torque_terms(q, qd, qd0, a, a_prev, xi)  # the controlled joints
@@ -711,5 +734,5 @@ class ACPMDP:
 
     def critic_dim(self) -> int:
         d = self.dims
-        ref_kin = 6 + 2 * d.act_dim
+        ref_kin = 6 + 2 * d.num_j
         return d.inv_dim + 6 + d.num_j + 27 + 27 + 3 * self.num_track + 3 + 6 + ref_kin + NUM_CONTACT + 27 + NUM_CONTACT + 3 + self.critic_scan_dim + self.xi_dim

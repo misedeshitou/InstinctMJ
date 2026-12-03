@@ -253,6 +253,23 @@ def contact_target_dist(env: ManagerBasedRlEnv, command_name: str, axis_weights=
     return contact_target_distance(link_p - target_w, mask, axis_weights, clip)
 
 
+def track_grasp(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """Policy grasp (``ACP_GRASP=policy``): mean over the two hands of 1[the hand holds a bar == the reference hand holds a bar at the current reference
+    frame] (``grasp.PolicyGrasp``: ``core.held`` against the hold label of the clip). 1 without a live policy grasp (no hand holds, no label). The
+    imagination evaluates the same function of its hold state (``rl/acp/mdp.py``)."""
+    from instinct_mj.tasks.acp.grasp import PolicyGrasp
+
+    grasp = getattr(env, "grasp", None)
+    if not isinstance(grasp, PolicyGrasp):
+        return torch.ones(env.num_envs, device=env.device)
+    return grasp_match(grasp.core.held, grasp.label())
+
+
+def grasp_match(held: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """``track_grasp`` of the hold flags (N, 2) and the reference hold labels (N, 2)."""
+    return (held == label).float().mean(-1)
+
+
 def joint_pos_limits_clipped(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
