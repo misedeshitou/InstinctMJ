@@ -137,7 +137,7 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # The vault source has the total weight of parkour_v3 (per clip 24 x 8.320707 / 41 = 4.870658): every share x 6.6 / 7.6, vault 13.4 %; every v18
 # clip, weight, LAFAN exclusion and held-out take unchanged, the vault clips all train. 636 clips.
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v20 (current, 2026-12-03, build_v20.sh of the folder): v19 with yzq's groups
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v20 (2026-12-03, not trained on, build_v20.sh of the folder): v19 with yzq's groups
 # "climb" and "vault" of his PartyMimic Stage 1 library rp1_paper_v1_ladder60x6_stk4 (4090-16; user request 2026-12-03), converted by
 # scripts/acp/partymimic_to_acp.py --terrain-json --centre path (boxes from his terrain.json; boxes not at 0 / 90 deg to the first one keep
 # their quat): climb_yzq_v1 = 174 clips (or_climb 53, PHP highclimb 40 / lowclimb 40: both hands on a 0.6 - 0.76 m box, up onto it, along
@@ -145,7 +145,13 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # speed vault 27, PKO001 / 002 / 007 / 008 / 014 13). Penetration into the boxes <= 7.8 cm; velocity spikes not repaired (ankle <= 3.8,
 # pelvis <= 1.6 m/s). Each new source has one share = the total weight of parkour_v3 (10.6 % each); every v19 clip, weight, LAFAN
 # exclusion and held-out take unchanged, the new clips all train. 850 clips (train 766 / holdout 84).
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v20"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v21 (current, 2026-12-03, build_v21.sh of the folder): v20 without vault_yzq_full_v1,
+# the source weights set from target TIME shares of the train split (user request 2026-12-03; time share = total weight x mean train clip
+# duration, a sampled clip plays to its end): stepstones 12 %, ladder 10 %, beam 8 %, LAFAN 15 %, vault_yzq_stk4 10 %; climb_yzq / parkour_v3 /
+# amass_stairs / box50 / stairs_v1 share the other 45 % in their v20 ratios (18.4 / 14.5 / 7.1 / 4.0 / 0.9 %). Clips, LAFAN exclusion and
+# held-out takes as v20. 809 clips (train 725 / holdout 84).
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v21"
 
 
 def motion_folder() -> str:
