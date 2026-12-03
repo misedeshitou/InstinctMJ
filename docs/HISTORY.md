@@ -33,6 +33,16 @@
 
 ### 2026-12-04
 
+#### contact_target_dist 改成默认开启，权重限定 ≤ 0（见下一行的提交）
+- 改动：`ACP_CONTACT_DIST` 不设时**默认开启**，设 `0`/`off`/`false`/`no` 才关掉（原来默认关，设 `1` 才开）。`ACP_CONTACT_DIST_W` 如果是正数
+  就直接报错：这一项的值是距离（≥ 0），只能当惩罚用，正权重会变成奖励机器人离目标更远。其他参数不变（-2.0/m，轴权重 1,1,2，截断 0.5 m）。
+- 原因：用户 12-04 要求这一项默认开，并确认它是惩罚。
+- 开关 / 默认：`ACP_CONTACT_DIST` 默认开；`ACP_CONTACT_DIST=0` 回到旧行为。影响 acp_reconstruct 上之后新起的所有 ACP 训练（所有阶段，
+  Stage 2 随 `1 - eta_rew` 衰减）。
+- 验证：`py_compile` 通过（本机没有 torch/mjlab）。按用户要求没有跑冒烟测试；这一项本身的计算已经在 4090-48-1 的 cdist 训练里跑了 4 小时以上没有报错，
+  这次只改了开关的默认值和权重检查。
+- 实验效果：同上面 `contact_target_dist` 一节（model_10000 抬脚 0.294 m 对 0.186 m），最终爬梯结果待补。
+
 #### 把 acp-scan-soft 上剩下的 5 个提交搬到 acp_reconstruct（7153673、b028247、eb73bfa、dac3041、ce4274a）
 - 改动：按原顺序 cherry-pick `0415148`、`b26eac9`（eval_tracker 迈步指标，见 12-03 一节）和 `19a462a`、`07fdcd6`、`7578ffa`（MOTION_FOLDER
   v20 → v21 → v22 → v23）。之后 `acp_reconstruct` 包含 `acp-scan-soft` 的全部提交，`src/` 只差 `scripts/acp/ladder/mixamo/README.md`

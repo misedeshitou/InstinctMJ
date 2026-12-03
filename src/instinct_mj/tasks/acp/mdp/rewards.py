@@ -246,7 +246,7 @@ def contact_target_distance(err: torch.Tensor, mask: torch.Tensor, axis_weights,
 def contact_target_dist(env: ManagerBasedRlEnv, command_name: str, axis_weights=(1.0, 1.0, 2.0), clip: float = 0.5) -> torch.Tensor:
     """Distance penalty (use a negative weight) of every contact body with a target to that target, per world axis, L1 (the gradient does not
     vanish far from the target, unlike the kernel of ``track_contact_target``): the reference link position of its current contact, or of its next
-    onset within ``dist_target_approach_s`` (1 s: the whole swing). Each axis is capped at ``clip`` m. ``ACP_CONTACT_DIST=1`` adds it (2026-12-03)."""
+    onset within ``dist_target_approach_s`` (1 s: the whole swing). Each axis is capped at ``clip`` m. On by default (``ACP_CONTACT_DIST=0`` drops it; 2026-12-04)."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     target_w, mask = term.dist_targets()
     link_p = term.robot.data.body_link_pos_w[:, term.contact_body_ids]

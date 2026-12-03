@@ -169,15 +169,18 @@ def contact_target_mode() -> str:
 
 
 def contact_dist_cfg() -> RewTermCfg | None:
-    """``contact_target_dist`` from ``ACP_CONTACT_DIST`` (this process only, read when the config is built; off by default, 2026-12-03):
-    ``1`` adds the term with weight ``ACP_CONTACT_DIST_W`` (default -2.0 per m), axis weights ``ACP_CONTACT_DIST_AXES`` (x,y,z; default 1,1,2) and
-    the per-axis cap ``ACP_CONTACT_DIST_CLIP`` (default 0.5 m)."""
-    if os.environ.get("ACP_CONTACT_DIST", "0").strip().lower() not in ("1", "on", "true", "yes"):
+    """``contact_target_dist`` from ``ACP_CONTACT_DIST`` (this process only, read when the config is built; on by default since 2026-12-04,
+    ``0`` / ``off`` / ``false`` / ``no`` drops it): a penalty, weight ``ACP_CONTACT_DIST_W`` (default -2.0 per m, must be <= 0), axis weights
+    ``ACP_CONTACT_DIST_AXES`` (x,y,z; default 1,1,2) and the per-axis cap ``ACP_CONTACT_DIST_CLIP`` (default 0.5 m)."""
+    if os.environ.get("ACP_CONTACT_DIST", "1").strip().lower() in ("0", "off", "false", "no"):
         return None
     axes = tuple(float(x) for x in os.environ.get("ACP_CONTACT_DIST_AXES", "1,1,2").split(","))
     if len(axes) != 3:
         raise ValueError(f"ACP_CONTACT_DIST_AXES={axes}: expected three weights x,y,z")
-    return RewTermCfg(func=acp_mdp.contact_target_dist, weight=float(os.environ.get("ACP_CONTACT_DIST_W", "-2.0")),
+    weight = float(os.environ.get("ACP_CONTACT_DIST_W", "-2.0"))
+    if weight > 0:  # the term is a distance (>= 0): a positive weight would reward moving away from the targets
+        raise ValueError(f"ACP_CONTACT_DIST_W={weight}: contact_target_dist is a penalty, the weight must be <= 0")
+    return RewTermCfg(func=acp_mdp.contact_target_dist, weight=weight,
                       params={"command_name": CONTACTS_COMMAND, "axis_weights": axes, "clip": float(os.environ.get("ACP_CONTACT_DIST_CLIP", "0.5"))})
 
 
@@ -287,7 +290,7 @@ def make_rewards() -> dict[str, RewTermCfg]:
             params={**command, "max_value": 1e4, "mode": "vel1"},  # Table 3: min(1e4, sum_b |p''_b|)
         ),
     }
-    dist = contact_dist_cfg()  # (ACP_CONTACT_DIST, off by default)
+    dist = contact_dist_cfg()  # (ACP_CONTACT_DIST, on by default, a penalty)
     if dist is not None:
         rewards["contact_target_dist"] = dist
     return rewards
