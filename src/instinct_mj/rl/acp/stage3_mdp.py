@@ -174,7 +174,7 @@ class ACPStage3MDP(ACPMDP):
         cap, getup = T.v_max[tile], T.getup[tile]
         p = self.gp["move2goal"]
         g_xy = self._gate(p["radius"] - dist, tau["dist"], hard)
-        g_v = self._gate(toward - p["min_speed"], tau["speed"], hard) * self._gate(cap - speed, tau["speed"], hard)
+        g_v = torch.clamp(toward / torch.clamp(cap, max=p["target_speed"]), 0.0, 1.0) * self._gate(cap - speed, tau["speed"], hard)  # speed ramp up to min(target_speed, v_max)
         sign = torch.sign(dz) if hard else torch.tanh(dz / tau["height"])
         g_rise = self._gate(pel_v[:, 2] * sign - p["z_speed"], tau["speed"], hard)
         g_near = self._gate(p["z_tolerance"] - dz.abs(), tau["height"], hard)

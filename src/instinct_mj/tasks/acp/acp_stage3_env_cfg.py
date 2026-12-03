@@ -81,7 +81,7 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         rewards[name].weight = 0.0
     rewards["track_planned_contact"].weight = 1.5
     rewards.update({
-        "move2goal": RewTermCfg(func=goal_mdp.move2goal, weight=40.0, params={"radius": 0.5, "min_speed": 0.1, "z_speed": 0.1,
+        "move2goal": RewTermCfg(func=goal_mdp.move2goal, weight=40.0, params={"radius": 0.5, "target_speed": 1.0, "z_speed": 0.1,
                                                                               "z_tolerance": 0.2, "stair_speed_cap": 0.8, "speed_cap": 2.0}),
         "standatgoal": RewTermCfg(func=goal_mdp.standatgoal, weight=20.0, params={
             "force_threshold": 1.0, "radius": 0.5, "z_tolerance": 0.2, "heading_tolerance": 0.5,

@@ -346,23 +346,26 @@ def move2goal(
     env: ManagerBasedRlEnv,
     command_name: str = GOAL_COMMAND,
     radius: float = 0.5,
-    min_speed: float = 0.1,
+    target_speed: float = 1.0,
     z_speed: float = 0.1,
     z_tolerance: float = 0.2,
     stair_speed_cap: float = 0.8,
     speed_cap: float = 2.0,
 ) -> torch.Tensor:
-    """(1 - g_xy) g_v + g_xy g_z with g_xy = 1[d_g < 0.5], g_v = 1[v_->g > 0.1] 1[|v_b,xy| <= v_max] (0.8 m/s on the stair terrains, 2.0 m/s
-    elsewhere), g_z = 1[v_z sign(dz) > 0.1 or |dz| < 0.2] on the get-up terrains and 1 elsewhere."""
+    """(1 - g_xy) g_v + g_xy g_z with g_xy = 1[d_g < 0.5], g_v = clip(v_->g / v_t, 0, 1) 1[|v_b,xy| <= v_max], v_t = min(target_speed, v_max)
+    (v_max: 0.8 m/s on the stair terrains, 2.0 m/s elsewhere), g_z = 1[v_z sign(dz) > 0.1 or |dz| < 0.2] on the get-up terrains and 1 elsewhere.
+    ACP-modified: the paper gate g_v = 1[v_->g > 0.1] pays the same for any speed above 0.1 m/s, and the policy settled on a slow short-step gait
+    (the regularizers and the slippage term favour the smallest motion that clears the gate); the ramp pays for speed up to v_t."""
     term = _goal_term(env, command_name)
     dist, direction, dz, _ = term.goal_geometry()
     v = term.base_lin_vel_w
     v_xy = v[:, :2]
     cap = term.tables.v_max[term.tile_id]
     g_xy = dist < radius
-    g_v = ((v_xy * direction).sum(-1) > min_speed) & (v_xy.norm(dim=-1) <= cap)
-    g_z = torch.where(term.flag("getup"), (v[:, 2] * torch.sign(dz) > z_speed) | (dz.abs() < z_tolerance), torch.ones_like(g_xy))
-    return (torch.where(g_xy, g_z, g_v) & term.is_goal).float()
+    v_t = torch.clamp(cap, max=target_speed)
+    g_v = torch.clamp((v_xy * direction).sum(-1) / v_t, 0.0, 1.0) * (v_xy.norm(dim=-1) <= cap).float()
+    g_z = torch.where(term.flag("getup"), (v[:, 2] * torch.sign(dz) > z_speed) | (dz.abs() < z_tolerance), torch.ones_like(g_xy)).float()
+    return torch.where(g_xy, g_z, g_v) * term.is_goal.float()
 
 
 def standatgoal(
