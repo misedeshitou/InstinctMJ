@@ -73,6 +73,7 @@ def main() -> None:
     parser.add_argument("--start-times", default=None, help="comma-separated clip times [s], one per clip of --clips (default: 0 = phase 0 for all)")
     parser.add_argument("--extra", action="store_true", help="also record the contact forces / points, torques, actions, contact targets and scans (see the docstring)")
     parser.add_argument("--ref-pd", action="store_true", help="no policy: the joint targets are the reference joint positions (feasibility test, see the docstring)")
+    parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
     parser.add_argument("--tag", default="", help="suffix of the mode tag of the output files (e.g. the start time)")
     parser.add_argument("--out", required=True)
     parser.add_argument("--grasp", default="cfg", choices=("cfg", "on", "force", "finger", "off"),
@@ -116,14 +117,20 @@ def main() -> None:
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
     saved = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "params", "agent.yaml")
-    if os.path.isfile(saved):
+    if os.path.isfile(saved) and args.ppo_task is None:
         agent.update({k: v for k, v in yaml.safe_load(open(saved)).items() if not isinstance(v, dict) and k in agent})
     agent.update(planner_record_steps=1, compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
-    runner.load(args.checkpoint)
+    if args.ppo_task is None:
+        runner.load(args.checkpoint)
     runner.resume_path = None  # the policy only (as eval_tracker)
     runner.setup_training()
-    policy = runner.get_inference_policy(device=device)
+    if args.ppo_task is None:
+        policy = runner.get_inference_policy(device=device)
+    else:
+        from instinct_mj.scripts.acp.eval_tracker import ppo_policy
+
+        policy = ppo_policy(args.ppo_task, vec, args.checkpoint, device)
     torch.set_grad_enabled(False)
     start = env.curriculum_manager.get_term_cfg("episode_start").func
     start.mode = "start"

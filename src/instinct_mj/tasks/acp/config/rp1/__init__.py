@@ -11,6 +11,12 @@ def rp1_acp_track_instinct_rl_cfg():
     return _cfg()
 
 
+def rp1_acp_track_ppo_instinct_rl_cfg():
+    from .rl_cfg import rp1_acp_track_ppo_instinct_rl_cfg as _cfg
+
+    return _cfg()
+
+
 def rp1_acp_stage2_instinct_rl_cfg():
     from .rl_cfg import rp1_acp_stage2_instinct_rl_cfg as _cfg
 
@@ -61,6 +67,15 @@ register_instinct_task(
     instinct_rl_cfg_factory=rp1_acp_track_instinct_rl_cfg,
     env_entry_point=ACP_ENV_ENTRY_POINT,
     runner_entry_point=ACP_RUNNER_ENTRY_POINT,
+)
+
+# Model-free baseline of Stage 1: PPO on the same env and rewards (no runner entry point: instinct_rl OnPolicyRunner).
+register_instinct_task(
+    task_id="Instinct-ACP-Track-RP1-PPO-v1",
+    env_cfg_factory=_acp_track_env_cfg,
+    play_env_cfg_factory=_acp_track_play_env_cfg,
+    instinct_rl_cfg_factory=rp1_acp_track_ppo_instinct_rl_cfg,
+    env_entry_point=ACP_ENV_ENTRY_POINT,
 )
 
 register_instinct_task(

@@ -45,6 +45,14 @@ from instinct_mj.tasks.acp import acp_env_cfg as acp_cfg  # noqa: E402
 from instinct_mj.tasks.acp.mdp import failure  # noqa: E402
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls  # noqa: E402
 
+def ppo_policy(ppo_task: str, vec, checkpoint: str, device: str):
+    """The inference policy of a PPO checkpoint (``--ppo-task``)."""
+    from instinct_rl.runners import OnPolicyRunner
+
+    ppo = OnPolicyRunner(vec, load_instinct_rl_cfg(ppo_task).to_dict(), None, device)
+    ppo.load(checkpoint)
+    return ppo.get_inference_policy(device=device)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -60,6 +68,7 @@ def main() -> None:
     parser.add_argument("--get-up-xy", action="store_true", help="paper mode: the get_up clips also need the horizontal error below --xy-end (ACP: instead the vertical error below --z-end only)")
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0.1 in robust mode, 0 in paper mode)")
     parser.add_argument("--clip-regex", default=".*", help="only the clips whose name matches")
+    parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
     paper = args.mode == "paper"
@@ -79,15 +88,16 @@ def main() -> None:
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
     _saved = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "params", "agent.yaml")
-    if os.path.isfile(_saved):  # the runner options of the run the checkpoint comes from (world-model inputs, critic size, termination source)
+    if os.path.isfile(_saved) and args.ppo_task is None:  # the runner options of the run the checkpoint comes from (world-model inputs, critic size, termination source)
         import yaml
         agent.update({k: v for k, v in yaml.safe_load(open(_saved)).items() if not isinstance(v, dict) and k in agent})
     agent.update(planner_record_steps=1, compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
-    runner.load(args.checkpoint)
+    if args.ppo_task is None:
+        runner.load(args.checkpoint)
     runner.resume_path = None  # the policy only: the sidecar (world model, critic, bins) is not needed and its DR-range xi encoding does not match a --mode paper env (no DR)
     runner.setup_training()
-    policy = runner.get_inference_policy(device=device)
+    policy = runner.get_inference_policy(device=device) if args.ppo_task is None else ppo_policy(args.ppo_task, vec, args.checkpoint, device)
     torch.set_grad_enabled(False)
     start = env.curriculum_manager.get_term_cfg("episode_start").func
     start.mode = "start"  # every episode starts at phase 0 of its clip
