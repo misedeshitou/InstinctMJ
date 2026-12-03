@@ -45,16 +45,19 @@ def scaled_geoms(geoms: list[dict], ratio: float) -> list[dict]:
 
 
 class BoxTerrain:
-    """Height of the axis-aligned box terrain (floor slab first) under an xy point."""
+    """Height of the upright box terrain (floor slab first; a box may carry a ``quat`` = a yaw about z) under an xy point."""
 
     def __init__(self, geoms: list[dict]):
         self.floor = geoms[0]["pos"][2] + geoms[0]["size"][2]
-        self.boxes = [(np.array(g["pos"]), np.array(g["size"])) for g in geoms[1:]]
+        self.boxes = [(np.array(g["pos"]), np.array(g["size"]), 2.0 * np.arctan2(g.get("quat", [1, 0, 0, 0])[3], g.get("quat", [1, 0, 0, 0])[0]))
+                      for g in geoms[1:]]  # fmt: skip
 
     def height(self, xy: np.ndarray) -> np.ndarray:
         h = np.full(xy.shape[:-1], self.floor)
-        for p, s in self.boxes:
-            inside = (np.abs(xy[..., 0] - p[0]) <= s[0]) & (np.abs(xy[..., 1] - p[1]) <= s[1])
+        for p, s, yaw in self.boxes:
+            dx, dy = xy[..., 0] - p[0], xy[..., 1] - p[1]
+            u, v = np.cos(yaw) * dx + np.sin(yaw) * dy, -np.sin(yaw) * dx + np.cos(yaw) * dy  # in the box frame
+            inside = (np.abs(u) <= s[0]) & (np.abs(v) <= s[1])
             h = np.where(inside, np.maximum(h, p[2] + s[2]), h)
         return h
 

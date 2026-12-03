@@ -1,14 +1,15 @@
 """PartyMimic / I-supermimic RP1 clips with a recovered box (``tools/data/recover_box.py``: ``terrain`` rows) -> an ACP TerrainMotion dataset.
 
     python -m instinct_mj.scripts.acp.partymimic_to_acp --src <dir of clip npz> --out <dataset dir> [--stats <recover_box stats.json>] \
-        [--clips <regex>] [--exclude <regex>] [--snap-height] [--flat] [--group-sub <regex>] [--centre box|path]
+        [--clips <regex>] [--exclude <regex>] [--snap-height] [--flat] [--group-sub <regex>] [--centre box|path] [--terrain-json <file>]
 
 Per clip (``<clip>.npz``: ``fps`` 50, ``joint_pos`` [T, 28] in the joint order of I-supermimic's ``rp1_28dof_mjlab``, the base pose as the first
-body of ``body_pos_w`` / ``body_quat_w`` (wxyz), ``terrain`` [N, 10] rows ``[cx, cy, cz, hx, hy, hz, qw, qx, qy, qz]``, boxes standing on the floor):
+body of ``body_pos_w`` / ``body_quat_w`` (wxyz), ``terrain`` [N, 10] rows ``[cx, cy, cz, hx, hy, hz, qw, qx, qy, qz]``, boxes standing on the floor;
+``--terrain-json``: the boxes from a PartyMimic ``terrain.json`` instead, clip name -> rows ``[cx, cy, cz, hx, hy, hz, yaw]`` (or the 10-number form)):
   * joints: the 24-DoF RP1 (``assets/acp_rp1``) keeps the wrist roll as its single wrist joint; the 28-DoF wrist yaw / pitch are dropped
     (as ``r2r_to_acp``).
-  * frame: the ACP terrain geoms are axis-aligned boxes, so the whole clip is rotated about z by minus the yaw of its first box and shifted so
-    that this box is centred at the origin (``--centre path``: the middle of the pelvis path instead). The heights are kept: the box was fitted to this motion, floor at z = 0.
+  * frame: the whole clip is rotated about z by minus the yaw of its first box (the boxes at 0 / 90 deg to it become axis-aligned, every other
+    one is written with its ``quat``: the terrain builder clips only the axis-aligned ones to the tile) and shifted so that this box is centred at the origin (``--centre path``: the middle of the pelvis path instead). The heights are kept: the box was fitted to this motion, floor at z = 0.
     ``--flat``: a clip without a box (flat-ground motions, e.g. getting up) is kept: no rotation, its first base position at the origin.
   * terrain: the floor slab (top at z = 0, the whole ACP tile) and the clip's boxes, as ``terrains/<clip>.geoms.yaml`` and the matching STL; one terrain per clip.
   * height check: the median gap of the stance feet (``*_ankle_roll_link`` capsules, speed < ``STATIC_SPEED``) to the terrain under them and the
@@ -60,14 +61,28 @@ def group_of(clip: str) -> str:
     return re.sub(r"(_[LR])?(_\d+)*__A\d+$", "", clip)
 
 
-def convert(path: Path, model: mujoco.MjModel, snap: bool, flat: bool = False, centre_on: str = "box") -> tuple[dict, list[dict], dict]:
+def box_rows(rows) -> np.ndarray:
+    """Box rows [N, 10] ``[cx, cy, cz, hx, hy, hz, qw, qx, qy, qz]`` from rows of 10 numbers or of 7 (``[..., yaw]``, PartyMimic ``terrain.json``)."""
+    rows = np.asarray(rows, dtype=np.float64).reshape(len(rows), -1) if len(rows) else np.zeros((0, 10))
+    if rows.shape[1] == 7:
+        h = rows[:, 6] / 2.0
+        rows = np.concatenate([rows[:, :6], np.cos(h)[:, None], np.zeros((len(rows), 2)), np.sin(h)[:, None]], 1)
+    if rows.shape[1] != 10:
+        raise ValueError(f"box rows of {rows.shape[1]} numbers, expected 7 or 10")
+    return rows
+
+
+def convert(path: Path, model: mujoco.MjModel, snap: bool, flat: bool = False, centre_on: str = "box", boxes_override=None) -> tuple[dict, list[dict], dict]:
     d = np.load(path)
     fps = float(np.ravel(d["fps"])[0])
     if abs(fps - FPS) > 1e-6:
         raise ValueError(f"{path}: fps {fps} != {FPS}")
     if d["joint_pos"].shape[1] != len(PM_RP1_JOINTS):
         raise ValueError(f"{path}: {d['joint_pos'].shape[1]} joints, expected {len(PM_RP1_JOINTS)}")
-    boxes = np.asarray(d["terrain"], dtype=np.float64) if "terrain" in d.files else np.zeros((0, 10))
+    if boxes_override is not None:
+        boxes = box_rows(boxes_override)
+    else:
+        boxes = np.asarray(d["terrain"], dtype=np.float64) if "terrain" in d.files else np.zeros((0, 10))
     if not len(boxes) and not flat:
         raise ValueError(f"{path}: no terrain box (--flat keeps flat-ground clips)")
     names = [model.joint(i).name for i in range(1, model.njnt)]
@@ -89,10 +104,13 @@ def convert(path: Path, model: mujoco.MjModel, snap: bool, flat: bool = False, c
     geoms = [FLOOR]
     for b in boxes:
         byaw = 2.0 * np.arctan2(b[9], b[6]) - yaw
-        if abs(np.sin(2 * byaw)) > 1e-3:  # 0 / 90 deg off the first box are still axis-aligned (half sizes swapped at 90)
-            raise ValueError(f"{path}: box yaw {np.degrees(byaw):.1f} deg off the first box, not axis-aligned")
-        hx, hy = (b[3], b[4]) if abs(np.cos(byaw)) > 0.5 else (b[4], b[3])
         xy = (b[:2] - centre) @ rot.T
+        if abs(np.sin(2 * byaw)) > 1e-3:  # neither 0 nor 90 deg off the first box: a rotated box (its own yaw in the clip frame)
+            geoms.append({"type": "box", "pos": [round(float(v), 5) for v in (xy[0], xy[1], b[2])],
+                          "quat": [round(float(v), 7) for v in (np.cos(byaw / 2), 0.0, 0.0, np.sin(byaw / 2))],
+                          "size": [round(float(v), 5) for v in (b[3], b[4], b[5])]})  # fmt: skip
+            continue
+        hx, hy = (b[3], b[4]) if abs(np.cos(byaw)) > 0.5 else (b[4], b[3])  # 0 / 90 deg: axis-aligned (half sizes swapped at 90)
         geoms.append({"type": "box", "pos": [round(float(v), 5) for v in (xy[0], xy[1], b[2])],
                       "size": [round(float(v), 5) for v in (hx, hy, b[5])]})  # fmt: skip
 
@@ -137,10 +155,12 @@ def main() -> None:
     parser.add_argument("--snap-height", action="store_true", help="move the root so that the stance feet stand on the terrain (median)")
     parser.add_argument("--flat", action="store_true", help="keep clips without a terrain box: flat floor, first base position at the origin")
     parser.add_argument("--centre", choices=("box", "path"), default="box", help="clip origin: the first box (default) or the middle of the pelvis path")
+    parser.add_argument("--terrain-json", type=Path, default=None, help="PartyMimic terrain.json (clip -> box rows): the boxes of every clip")
     parser.add_argument("--group-sub", default=None, help="regex removed from the clip name to form its group (default: the take / actor suffix)")
     args = parser.parse_args()
     model = get_acp_rp1_spec().compile()
     box_stats = json.loads(args.stats.read_text())["clips"] if args.stats else {}
+    terrain_json = json.loads(args.terrain_json.read_text()) if args.terrain_json else None
     (args.out / "motions").mkdir(parents=True, exist_ok=True)
     (args.out / "terrains").mkdir(parents=True, exist_ok=True)
     meta = {"terrains": [], "motion_files": []}
@@ -149,7 +169,8 @@ def main() -> None:
     clips = [c for c in clips if re.search(args.clips, c) and not (args.exclude and re.search(args.exclude, c))]
     for clip in clips:
         try:
-            motion, geoms, stats = convert(args.src / f"{clip}.npz", model, args.snap_height, args.flat, args.centre)
+            motion, geoms, stats = convert(args.src / f"{clip}.npz", model, args.snap_height, args.flat, args.centre,
+                                           None if terrain_json is None else terrain_json.get(clip, []))
         except ValueError as e:
             report["failed"][clip] = str(e)
             print("FAILED", e)
@@ -157,7 +178,8 @@ def main() -> None:
         tid = len(meta["terrains"])
         with open(args.out / "terrains" / f"{clip}.geoms.yaml", "w") as f:
             yaml.safe_dump(geoms, f, sort_keys=False)
-        mesh = [trimesh.creation.box(extents=2 * np.array(g["size"]), transform=trimesh.transformations.translation_matrix(g["pos"])) for g in geoms]
+        mesh = [trimesh.creation.box(extents=2 * np.array(g["size"]), transform=trimesh.transformations.translation_matrix(g["pos"])
+                                     @ trimesh.transformations.quaternion_matrix(g.get("quat", [1.0, 0.0, 0.0, 0.0]))) for g in geoms]
         trimesh.util.concatenate(mesh).export(args.out / "terrains" / f"{clip}.stl")
         meta["terrains"].append({"terrain_id": tid, "terrain_file": f"terrains/{clip}.stl", "terrain_geoms": f"terrains/{clip}.geoms.yaml"})
         np.savez(args.out / "motions" / f"{clip}.npz", **motion)
