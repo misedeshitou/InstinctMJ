@@ -18,6 +18,10 @@ robot over the episode / that of the reference, the episodes whose reference gai
 pelvis error, the agreement of the measured contact with the reference flags and the position error of a contact link at the moment its measured contact starts
 (median / p90), the termination terms that ended the episodes. Prints a table and writes a JSON.
 
+Stepping (PartyMimic A.73: a tracker that keeps both feet down instead of stepping): per clip and family the foot touchdowns of the robot against those of
+the reference over the same steps (a touchdown = a foot contact flag that has stayed on for ``--step-min-steps`` control steps, the measured contact of the
+robot / the reference contact flag; ratio < 1 = fewer steps than the reference) and the share of the steps with both feet in contact (robot / reference).
+
     ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.eval_tracker <checkpoint> [--task sm|xy|bm|c|ch5|<id>] [--mode paper|robust] [--num-envs 128] [--episodes 8] [--clip-regex .*] [--out eval.json]
 """
 
@@ -69,6 +73,7 @@ def main() -> None:
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0.1 in robust mode, 0 in paper mode)")
     parser.add_argument("--clip-regex", default=".*", help="only the clips whose name matches")
     parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
+    parser.add_argument("--step-min-steps", type=int, default=3, help="stepping metric: a foot contact counts as a touchdown once it has lasted this many control steps")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
     paper = args.mode == "paper"
@@ -122,6 +127,11 @@ def main() -> None:
     final_xy_episodes: list[list[float]] = [[] for _ in range(num_clips)]  # horizontal pelvis error at the end of every finished episode
     onsets: list[list[torch.Tensor]] = [[] for _ in range(num_clips)]
     max_xy_episodes: list[list[float]] = [[] for _ in range(num_clips)]  # per clip: the largest horizontal pelvis error of every finished episode
+    from instinct_mj.rl.acp.robot_profile import env_profile
+
+    feet = [i for i, n in enumerate(env_profile(env).contact_links) if "ankle" in n]
+    assert len(feet) == 2, env_profile(env).contact_links
+    td_robot, td_ref, both_robot, both_ref, live_steps = (torch.zeros(num_clips, device=device) for _ in range(5))
 
     def reset_cohort(env_ids: torch.Tensor, clip: int) -> None:
         mb._motion_weights[:] = 0.0
@@ -141,6 +151,7 @@ def main() -> None:
             reset_cohort(torch.arange(len(batch) * E, N, device=device), batch[0])  # the idle envs run along and are ignored
         obs, _ = vec.get_observations()
         maxdev, maxxy, prev_c = torch.zeros(N, device=device), torch.zeros(N, device=device), torch.zeros(N, 9, device=device)
+        run_robot, run_ref = torch.zeros(N, 2, device=device), torch.zeros(N, 2, device=device)  # length of the current contact run of each foot [control steps]
         z0 = torch.zeros(N, 2, device=device)  # pelvis height of the robot and of the reference at the first step of the episode
         steps = 0
         while steps < args.max_steps and bool(active.any()):
@@ -170,6 +181,13 @@ def main() -> None:
                 rows = (env_clip == k) & new.any(-1)
                 onsets[k].append(err[rows][new[rows]].cpu())
             prev_c = c.clone()
+            foot_robot, foot_ref = c[:, feet] > 0.5, motion.flag(f1, phase1)[:, feet].float() > 0.5
+            run_robot, run_ref = (run_robot + 1) * foot_robot, (run_ref + 1) * foot_ref
+            td_robot.index_add_(0, env_clip, (run_robot == args.step_min_steps).sum(-1).float() * live)
+            td_ref.index_add_(0, env_clip, (run_ref == args.step_min_steps).sum(-1).float() * live)
+            both_robot.index_add_(0, env_clip, foot_robot.all(-1).float() * live)
+            both_ref.index_add_(0, env_clip, foot_ref.all(-1).float() * live)
+            live_steps.index_add_(0, env_clip, live)
             tm = env.termination_manager
             done = tm.dones | bad
             if done.any():
@@ -204,6 +222,7 @@ def main() -> None:
                 reset_cohort(ids, batch[0])  # (the finished envs run along, ignored)
                 obs, _ = vec.get_observations()
                 maxdev[ids], maxxy[ids], prev_c[ids] = 0.0, 0.0, 0.0
+                run_robot[ids], run_ref[ids] = 0.0, 0.0
         if bool(active.any()):  # cohort members that did not finish within the step limit
             unfinished.index_add_(0, env_clip[active], torch.ones(int(active.sum()), device=device))
             count.index_add_(0, env_clip[active], torch.ones(int(active.sum()), device=device))
@@ -212,6 +231,7 @@ def main() -> None:
     rows, fam, fam_xy, fam_onset, fam_final_xy = [], defaultdict(lambda: defaultdict(float)), defaultdict(list), defaultdict(list), defaultdict(list)
     fam_z, fam_climb = defaultdict(list), defaultdict(list)
     fam_cause = defaultdict(lambda: torch.zeros(len(term_names) + 1, device=device))
+    fam_step = defaultdict(lambda: defaultdict(float))  # per family: touchdowns of the robot / the reference, steps with both feet down (robot / reference), live steps
     for k, name in enumerate(names):
         if k not in selected:
             continue
@@ -221,7 +241,9 @@ def main() -> None:
                    z_end_median=float(torch.tensor(z_end_episodes[k]).median()) if z_end_episodes[k] else float("nan"),
                    climb_median=float(torch.tensor(climb_episodes[k]).median()) if climb_episodes[k] else float("nan"), max_xy_median=float(torch.tensor(max_xy_episodes[k]).median()) if max_xy_episodes[k] else float("nan"),
                    label_agreement=float(agree_n[k] / agree_d[k].clamp(min=1)), onset_err_median=float(o.median()) if len(o) else float("nan"),
-                   onset_err_p90=float(torch.quantile(o, 0.9)) if len(o) else float("nan"), onsets=len(o))
+                   onset_err_p90=float(torch.quantile(o, 0.9)) if len(o) else float("nan"), onsets=len(o),
+                   touchdowns=float(td_robot[k]), touchdowns_ref=float(td_ref[k]), both_feet=float(both_robot[k] / live_steps[k].clamp(min=1)),
+                   both_feet_ref=float(both_ref[k] / live_steps[k].clamp(min=1)))
         rows.append(row)
         if row["episodes"] > 0:
             for key in ("survive", "success", "strict_success", "label_agreement"):
@@ -233,6 +255,8 @@ def main() -> None:
             fam_final_xy[row["family"]] += final_xy_episodes[k]
             fam_onset[row["family"]].append(o)
             fam_cause[row["family"]] += cause[:, k]
+            for key, v in (("td", td_robot[k]), ("td_ref", td_ref[k]), ("both", both_robot[k]), ("both_ref", both_ref[k]), ("live", live_steps[k])):
+                fam_step[row["family"]][key] += float(v)
     print(f"\nmode {args.mode}, checkpoint {args.checkpoint}")
     print(f"{'clip':56s} {'n':>3s} {'surv':>5s} {'succ':>5s} {'strict':>6s} {'z_end':>6s} {'climb':>6s} {'xy_max':>6s} {'agree':>6s} {'onset med/p90 [m]':>18s}")
     for r in rows:
@@ -248,11 +272,19 @@ def main() -> None:
         climb_q = torch.quantile(torch.tensor(fam_climb[name]), torch.tensor([0.1, 0.5])).tolist() if fam_climb[name] else [float("nan")] * 2
         summary[name] = {key: v[key] / v["clips"] for key in ("survive", "success", "strict_success", "label_agreement")} | {"z_end_abs_median_p90": z_q, "climb_p10_median": climb_q, "clips": int(v["clips"]), "max_xy_median_p90_p99": xy_q, "episodes": len(fam_xy[name]), "onset_err_median_p90": onset_q, "final_xy_median": final_med,
                                                                                                                        "ended_by": {n: float(c) / len(fam_xy[name]) for n, c in zip([*term_names, "nonfinite"], fam_cause[name])}}
+        st = fam_step[name]
+        summary[name]["stepping"] = {"touchdowns": st["td"], "touchdowns_ref": st["td_ref"], "touchdown_ratio": st["td"] / max(st["td_ref"], 1.0),
+                                     "both_feet": st["both"] / max(st["live"], 1.0), "both_feet_ref": st["both_ref"] / max(st["live"], 1.0)}
         print(f"{name:12s} {int(v['clips']):5d} {summary[name]['survive']:6.3f} {summary[name]['success']:6.3f} {summary[name]['strict_success']:7.3f} {summary[name]['label_agreement']:6.3f} {xy_q[0]:20.2f} {xy_q[1]:.2f} {xy_q[2]:.2f} ({len(fam_xy[name])})  final xy median {final_med:.2f}  onset err med/p90 {onset_q[0]:.3f}/{onset_q[1]:.3f}")
         print(f"{'':12s} height: |pelvis z error| at the end median/p90 {z_q[0]:.2f}/{z_q[1]:.2f} m, climb ratio p10/median {climb_q[0]:.2f}/{climb_q[1]:.2f} ({len(fam_climb[name])} episodes)")
+        sp = summary[name]["stepping"]
+        print(f"{'':12s} stepping: foot touchdowns robot/reference {sp['touchdowns']:.0f}/{sp['touchdowns_ref']:.0f} = {sp['touchdown_ratio']:.2f}, both feet down {sp['both_feet']:.2f} (reference {sp['both_feet_ref']:.2f})")
         print(f"{'':12s} ended by: " + ", ".join(f"{n} {float(c) / len(fam_xy[name]):.2f}" for n, c in zip([*term_names, "nonfinite"], fam_cause[name]) if float(c) > 0))
     valid = [r for r in rows if r["episodes"] > 0]
     overall = {key: sum(r[key] for r in valid) / len(valid) for key in ("survive", "success", "strict_success", "label_agreement")}
+    T = {key: sum(st[key] for st in fam_step.values()) for key in ("td", "td_ref", "both", "both_ref", "live")}
+    overall["stepping"] = {"touchdown_ratio": T["td"] / max(T["td_ref"], 1.0), "both_feet": T["both"] / max(T["live"], 1.0), "both_feet_ref": T["both_ref"] / max(T["live"], 1.0)}
+    print(f"overall stepping: foot touchdowns robot/reference {overall['stepping']['touchdown_ratio']:.2f}, both feet down {overall['stepping']['both_feet']:.2f} (reference {overall['stepping']['both_feet_ref']:.2f})")
     print(f"overall (mean over {len(valid)} clips, {int(count.sum())} episodes, {int(unfinished.sum())} unfinished): survive {overall['survive']:.3f} success {overall['success']:.3f} strict {overall['strict_success']:.3f} label agreement {overall['label_agreement']:.3f}")
     print(f"peak GPU memory allocated by torch: {torch.cuda.max_memory_allocated() / 2**30:.2f} GB")
     if args.out:
