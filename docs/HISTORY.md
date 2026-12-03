@@ -31,6 +31,18 @@
 
 ## 一、改动记录
 
+### 2026-12-04
+
+#### 把 acp-scan-soft 上剩下的 5 个提交搬到 acp_reconstruct（7153673、b028247、eb73bfa、dac3041、ce4274a）
+- 改动：按原顺序 cherry-pick `0415148`、`b26eac9`（eval_tracker 迈步指标，见 12-03 一节）和 `19a462a`、`07fdcd6`、`7578ffa`（MOTION_FOLDER
+  v20 → v21 → v22 → v23）。之后 `acp_reconstruct` 包含 `acp-scan-soft` 的全部提交，`src/` 只差 `scripts/acp/ladder/mixamo/README.md`
+  （acp_reconstruct 自己改的 FBX 路径）。v21–v23 的内容见 `docs/datasets/training_mix.md`。
+- 原因：12-04 起默认分支改成 `acp_reconstruct`，用户要求把 `acp-scan-soft` 上有而这里没有的功能都搬过来。
+- 开关 / 默认：迈步指标总是输出（`--step-min-steps 3`）；**默认训练集从 v20 变成 v23**（`ACP_DATASET` 可覆盖）。
+- 验证：cherry-pick 无冲突；两个改动的文件 `py_compile` 通过；`git log --cherry-mark` 确认 acp-scan-soft 上没有剩下没搬的提交；
+  5090D-4 上 v23 目录存在（1618 个 npz，有 SOURCES.txt / build_v23.sh）。v23 只在 5090D-4，别的机器训练前要拷过去。
+- 实验效果：迈步指标已在 `steps_v16_all` 里用过（见「训练 / 评测记录」）。fleet 扫描（12-04 01:03）里没有用 v23 的训练，效果待补。
+
 ### 2026-12-03
 
 #### eval_tracker 加迈步指标（0415148、b26eac9，acp-scan-soft）
