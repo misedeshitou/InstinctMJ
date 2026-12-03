@@ -21,6 +21,8 @@ pelvis error, the agreement of the measured contact with the reference flags and
 Stepping (PartyMimic A.73: a tracker that keeps both feet down instead of stepping): per clip and family the foot touchdowns of the robot against those of
 the reference over the same steps (a touchdown = a foot contact flag that has stayed on for ``--step-min-steps`` control steps, the measured contact of the
 robot / the reference contact flag; ratio < 1 = fewer steps than the reference) and the share of the steps with both feet in contact (robot / reference).
+Both signals are debounced the same way first (a foot is down once its flag has been on for ``--step-min-steps`` steps and up again once it has been off as
+long), so that a chattering measured contact does not count as steps.
 
     ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.eval_tracker <checkpoint> [--task sm|xy|bm|c|ch5|<id>] [--mode paper|robust] [--num-envs 128] [--episodes 8] [--clip-regex .*] [--out eval.json]
 """
@@ -73,7 +75,7 @@ def main() -> None:
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0.1 in robust mode, 0 in paper mode)")
     parser.add_argument("--clip-regex", default=".*", help="only the clips whose name matches")
     parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
-    parser.add_argument("--step-min-steps", type=int, default=3, help="stepping metric: a foot contact counts as a touchdown once it has lasted this many control steps")
+    parser.add_argument("--step-min-steps", type=int, default=3, help="stepping metric: a foot is down (up) once its contact flag has been on (off) for this many control steps; touchdown = up -> down")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
     paper = args.mode == "paper"
@@ -151,7 +153,9 @@ def main() -> None:
             reset_cohort(torch.arange(len(batch) * E, N, device=device), batch[0])  # the idle envs run along and are ignored
         obs, _ = vec.get_observations()
         maxdev, maxxy, prev_c = torch.zeros(N, device=device), torch.zeros(N, device=device), torch.zeros(N, 9, device=device)
-        run_robot, run_ref = torch.zeros(N, 2, device=device), torch.zeros(N, 2, device=device)  # length of the current contact run of each foot [control steps]
+        # debounced foot state (down / up) and the length of the current run of the raw flag disagreeing with it, robot and reference
+        down_robot, down_ref = torch.zeros(N, 2, dtype=torch.bool, device=device), torch.zeros(N, 2, dtype=torch.bool, device=device)
+        run_robot, run_ref = torch.zeros(N, 2, device=device), torch.zeros(N, 2, device=device)
         z0 = torch.zeros(N, 2, device=device)  # pelvis height of the robot and of the reference at the first step of the episode
         steps = 0
         while steps < args.max_steps and bool(active.any()):
@@ -182,11 +186,14 @@ def main() -> None:
                 onsets[k].append(err[rows][new[rows]].cpu())
             prev_c = c.clone()
             foot_robot, foot_ref = c[:, feet] > 0.5, motion.flag(f1, phase1)[:, feet].float() > 0.5
-            run_robot, run_ref = (run_robot + 1) * foot_robot, (run_ref + 1) * foot_ref
-            td_robot.index_add_(0, env_clip, (run_robot == args.step_min_steps).sum(-1).float() * live)
-            td_ref.index_add_(0, env_clip, (run_ref == args.step_min_steps).sum(-1).float() * live)
-            both_robot.index_add_(0, env_clip, foot_robot.all(-1).float() * live)
-            both_ref.index_add_(0, env_clip, foot_ref.all(-1).float() * live)
+            run_robot, run_ref = (run_robot + 1) * (foot_robot != down_robot), (run_ref + 1) * (foot_ref != down_ref)
+            flip_robot, flip_ref = run_robot >= args.step_min_steps, run_ref >= args.step_min_steps
+            td_robot.index_add_(0, env_clip, (flip_robot & ~down_robot).sum(-1).float() * live)
+            td_ref.index_add_(0, env_clip, (flip_ref & ~down_ref).sum(-1).float() * live)
+            down_robot, down_ref = down_robot ^ flip_robot, down_ref ^ flip_ref
+            run_robot, run_ref = run_robot * ~flip_robot, run_ref * ~flip_ref
+            both_robot.index_add_(0, env_clip, down_robot.all(-1).float() * live)
+            both_ref.index_add_(0, env_clip, down_ref.all(-1).float() * live)
             live_steps.index_add_(0, env_clip, live)
             tm = env.termination_manager
             done = tm.dones | bad
@@ -222,7 +229,7 @@ def main() -> None:
                 reset_cohort(ids, batch[0])  # (the finished envs run along, ignored)
                 obs, _ = vec.get_observations()
                 maxdev[ids], maxxy[ids], prev_c[ids] = 0.0, 0.0, 0.0
-                run_robot[ids], run_ref[ids] = 0.0, 0.0
+                run_robot[ids], run_ref[ids], down_robot[ids], down_ref[ids] = 0.0, 0.0, False, False
         if bool(active.any()):  # cohort members that did not finish within the step limit
             unfinished.index_add_(0, env_clip[active], torch.ones(int(active.sum()), device=device))
             count.index_add_(0, env_clip[active], torch.ones(int(active.sum()), device=device))
