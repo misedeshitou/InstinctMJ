@@ -234,6 +234,25 @@ def track_contact_target(env: ManagerBasedRlEnv, command_name: str, sigma: float
     return 1.0 - ((1.0 - torch.exp(-err / sigma**2)) * m).sum(-1) / m.sum(-1).clamp(min=1.0)
 
 
+def contact_target_distance(err: torch.Tensor, mask: torch.Tensor, axis_weights, clip: float) -> torch.Tensor:
+    """sum_b m_b sum_a w_a min(|e_ba|, clip) / max(1, sum_b m_b) of the link-target errors ``err`` (..., 9, 3) (world x, y, z) and mask (..., 9): the
+    value of ``contact_target_dist`` (the env term and the runner's imagination both use this)."""
+    w = torch.as_tensor(axis_weights, dtype=err.dtype, device=err.device)
+    d = (err.abs().clamp(max=clip) * w).sum(-1)
+    m = mask.to(err.dtype)
+    return (d * m).sum(-1) / m.sum(-1).clamp(min=1.0)
+
+
+def contact_target_dist(env: ManagerBasedRlEnv, command_name: str, axis_weights=(1.0, 1.0, 2.0), clip: float = 0.5) -> torch.Tensor:
+    """Distance penalty (use a negative weight) of every contact body with a target to that target, per world axis, L1 (the gradient does not
+    vanish far from the target, unlike the kernel of ``track_contact_target``): the reference link position of its current contact, or of its next
+    onset within ``dist_target_approach_s`` (1 s: the whole swing). Each axis is capped at ``clip`` m. ``ACP_CONTACT_DIST=1`` adds it (2026-12-03)."""
+    term: AcpReferenceContacts = env.command_manager.get_term(command_name)
+    target_w, mask = term.dist_targets()
+    link_p = term.robot.data.body_link_pos_w[:, term.contact_body_ids]
+    return contact_target_distance(link_p - target_w, mask, axis_weights, clip)
+
+
 def joint_pos_limits_clipped(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
