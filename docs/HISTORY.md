@@ -33,6 +33,26 @@
 
 ### 2026-12-04
 
+#### 策略自己控制双手抓 / 放，世界模型和想象里同步（4078904）
+- 改动：
+  - 新抓握模式 `ACP_GRASP=policy`（`tasks/acp/grasp.py` 的 `PolicyGraspCfg` / `PolicyGrasp`），三个阶段都用。
+  - **动作**：多 2 维（`grip`，左手、右手，> 0 表示握），排在 24 个关节后面，共 26 维；这两维不驱动任何关节。
+  - **抓放规则**：每个环境步判断一次。指令为"松"就干净松开。指令为"握"且手里没握东西时，抓住离握点最近的一根杆，条件是距离 ≤ r_hand + 6 cm、手速 < 0.5 m/s。可抓的杆是参考片段地形上的任意一根，Stage 3 目标环境里是所在地块上的杆。不看参考标签，也不判断应该抓哪根。弹簧、250 N 力上限、拉开 8 cm 滑脱和滑脱后的冷却时间都和原来的力抓握一样。
+  - **观测** `grip_state`（8 维）：每只手是否握住；握点到最近一根杆表面的向量，用估计的骨盆朝向坐标系表示，离杆超过 0.2 m 时为 0。
+  - **奖励** `track_grasp`：两只手取平均，每只手"握住与否"和"参考手是否握着杆"一致就得 1 分。权重和 `track_contact_target` 一样（1.5）。Stage 2 随 `1 - eta_rew` 淡出；Stage 3 只算参考环境，权重 0，和其他参考接触项一致。
+  - **世界模型和想象**（`rl/acp/grip.py`）：想象里用和仿真完全相同的规则推进抓握状态：世界模型那一步之前判断抓 / 放，结束状态上判断滑脱。世界模型输入多 8 维，是这一步的抓握状态（是否握住，以及骨盆坐标系下的锚点 - 握点），让它学到弹簧拉力的作用。回放缓存里存"这一步用的抓握"（世界模型训练窗口用）和"这一步之前的抓握"（想象起点用）。想象里的 `grip_state` 和 `track_grasp` 用的也是同一套函数。
+  - 动作维数变成 24 + 2：观测里的上一步动作、回放缓存、归一化器都跟着变；`mdp.pad` 只映射关节；两维握指令单独加采集噪声（`grip_action_noise` 0.3）。24 维动作的旧 checkpoint 不能加载，会直接报清楚的错误。
+  - 顺带修了两个问题：`train_pipeline.sh` 里某个阶段的最新 checkpoint 已经是 `model_N`、但 `.done` 没写出来时（在最后一次存盘后被停或被杀），现在直接标记为完成，不再每次续训 0 步、永远卡在这一阶段；`bar_closest` 去掉了一次主机到显卡的张量拷贝，否则策略更新的 CUDA graph 捕获会报错。
+  - 新增检查脚本 `scripts/acp/check_policy_grasp.py`：在同一批真实状态上对比仿真和想象的抓放。
+- 原因：原来的力抓握在参考标签说"握"时就把手吸在杆上，策略和世界模型都看不到这个状态（`diag_wm_grasp` 的结论），握不握也不由策略决定。12-03 只练梯子的对比里，ACP 和 PPO 都学成了"挂在梯子上不往上爬"。用户 12-03 要求让策略自己控制抓放，并且在世界模型里学会抓和放。
+- 开关 / 默认：RP1 三个阶段默认就是 `ACP_GRASP=policy`；`ACP_GRASP=1` 回到按标签计时的力抓握，`finger`、`0` 和原来一样。`ACP_GRASP_FORCE`、`ACP_GRASP_ENGAGE` 对 `policy` 模式也有效。之后用默认设置启动的三阶段流水线都会是 26 维动作，旧的 24 维 checkpoint 不能接着训。
+- 验证：
+  - `check_policy_grasp`（4090-48-1，64 个环境 × 300 步）：梯子片段的参考关节目标，握指令取"参考手握杆时握"，再随机翻转 5 %。期间抓上 930 次、松开 836 次。想象算出的抓握在每个手-步上都和仿真一致；锚点误差 0.008 mm；`grip_state` 误差 1e-5；参考标签和 `track_grasp` 完全一致；在结束状态上判断滑脱，与仿真逐子步判断的结果 99.99 % 一致。
+  - 配置检查：S1 / S2 / S3 都是 26 维动作，`track_grasp` 权重 1.5 / 1.5 / 0；`ACP_GRASP=1` 下配置和原来完全一样；`ACP_CONTACT_DIST` 开和关两种组合都正常。
+  - 冒烟流水线（5090D-3，`exp_v16_ladder_only`，1024 个环境，80 / 40 / 40 次迭代）Stage 1 → 2 → 3 全部跑完。第一次冒烟在策略更新的 CUDA graph 捕获时报错，修了 `bar_closest` 后通过。
+  - 按用户要求，这次只验证逻辑正确，不看成功率。
+- 实验效果：待补，见「训练 / 评测记录」里的 `rp1_gpolicy_cdist_s1` 和 `rp1_gpolicy_nocdist_s1`。
+
 #### contact_target_dist 改成默认开启，权重限定 ≤ 0（f8a5a25）
 - 改动：`ACP_CONTACT_DIST` 不设时**默认开启**，设 `0`/`off`/`false`/`no` 才关掉（原来默认关，设 `1` 才开）。`ACP_CONTACT_DIST_W` 如果是正数
   就直接报错：这一项的值是距离（≥ 0），只能当惩罚用，正权重会变成奖励机器人离目标更远。其他参数不变（-2.0/m，轴权重 1,1,2，截断 0.5 m）。
@@ -395,6 +415,16 @@
 ---
 
 ## 二、训练 / 评测记录
+
+#### rp1_gpolicy_cdist_s1 / rp1_gpolicy_nocdist_s1：策略自己抓放，有 / 无 contact_target_dist（12-04 02:51 起，4090-48-1 GPU4 / GPU7）
+- 代码：4078904（固定 worktree `/data/miku/work/InstinctMJ-gpolicy-4078904`）；数据：`ACP_DATASET=/data/miku/datasets/acp/..._amassstairs_v23`（从 5090D-4 拷来，1618 个文件）；迭代：30000 / 10000 / 10000（`train_pipeline.sh` 默认），seed 1，`fleet/launch.sh --mode train`。
+- 开关：两路都是 `ACP_GRASP=policy`（默认）和其他 `ACP_*` 的默认值（`ACP_EVAL_TERMS` / `ACP_EVAL_Z` 开，`ACP_CONTACT_TARGET` / `ACP_PLANNED_CONTACT` = surface 等）。`cdist` 这一路 `contact_target_dist` 开（默认，-2/m，轴权重 1,1,2）；`nocdist` 这一路 `ACP_CONTACT_DIST=0`。
+- 启动脚本：`/data/miku/runs/gpolicy/run_{cdist,nocdist}.sh`；流水线状态：`/data/miku/runs/gpolicy/rp1_gpolicy_{cdist,nocdist}_s1/`；日志：`/data/miku/runs/launch/rp1_gpolicy_{cdist,nocdist}_s1.log`。
+- 选卡：用户要求优先用本组卡和公共卡。本组 5090D-17 是新机器，还没部署：Python 环境要从 NAS 拉，拉不到，这次没用（已建好 `/data/miku` 并放了 v23）。5090D-2 GPU2/4 在拷数据的空档里被别人占了。最后用公共区 4090-48-1 的空卡，48 GB 显存，Stage 3 不会像 24 / 32 GB 卡那样 OOM。
+- 验证什么：策略自己控制抓放（世界模型里学抓和放）能不能让梯子往上爬；`contact_target_dist` 在这个设置下有没有作用。
+- 结果：待补。
+- 结论 / 后续：待补。
+- 产物：服务器 `/data/miku/work/InstinctMJ-gpolicy-4078904/logs/instinct_rl/rp1Acp{TrackV1,Stage2V1,Stage3V1}_rp1_gpolicy_{cdist,nocdist}_s1/`
 
 #### steps_v16_all：v16_unify 各阶段的迈步指标（12-03 19:40–20:37，4090-48-4 GPU7）
 - 代码：评测脚本 `~/InstinctMJ` 的 `eval_tracker.py`（b26eac9），被评的代码 `6130c3d`（worktree `/data/miku/work/InstinctMJ-v16unify`，
