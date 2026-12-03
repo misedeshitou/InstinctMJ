@@ -4,7 +4,8 @@ A fixed fraction of the envs follows a reference motion on the reference-anchore
 reaches goals on the procedural terrains of ``goal_terrains.py`` (10 difficulty levels per terrain type, success-gated promotion). The
 mimic tracking terms are masked to the reference envs, the goal terms (``move2goal``, ``standatgoal`` and the goal style terms) to the goal
 envs; the reference-contact terms are disabled and ``track_planned_contact`` keeps its weight 1.5 (the planner targets are supplied by the
-runner). Values the paper does not give are marked ``# ACP-unspecified``.
+runner). ``arm_posture`` (ACP-unspecified, default on, ``ACP_ARM_POSTURE``) holds the free arms of the goal envs near the default pose.
+Values the paper does not give are marked ``# ACP-unspecified``.
 """
 
 from __future__ import annotations
@@ -90,6 +91,9 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         "stumbling": RewTermCfg(func=goal_mdp.stumbling, weight=-10.0),
         "slippage": RewTermCfg(func=goal_mdp.slippage, weight=-10.0, params={"force_threshold": 1.0, "min_contact_time": 0.026, "max_speed": 0.5}),
         "ang_vel_xy": RewTermCfg(func=goal_mdp.ang_vel_xy, weight=-0.1),
+        # ACP-unspecified (2026-12-03): the arms of the goal envs held near the default pose unless the elbow / hand is in contact or has a planner target
+        # (``ACP_ARM_POSTURE``: the weight, 0 / off disables)
+        "arm_posture": RewTermCfg(func=goal_mdp.arm_posture, weight=goal_mdp.arm_posture_weight(), params={"force_threshold": 1.0}),
     })  # fmt: skip
     return rewards
 

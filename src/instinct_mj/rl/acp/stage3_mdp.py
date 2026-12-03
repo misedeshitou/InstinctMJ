@@ -26,7 +26,7 @@ import torch
 from instinct_mj.rl.supermimic.mdp import invariant_features
 from instinct_mj.rl.supermimic.terrain import HeightScanner, load_or_build_heightmap
 from instinct_mj.tasks.acp.goal_terrains import ARENA_GEOM_PREFIX, FALL_MARGIN
-from instinct_mj.tasks.acp.mdp.goal import FEET
+from instinct_mj.tasks.acp.mdp.goal import ARMS, FEET, arm_joint_ids
 
 from .kinematics import ACPKinematics
 from .rays import ExactHeightScanner
@@ -42,7 +42,7 @@ REF_ONLY_TERMS = (
 )  # fmt: skip
 """Reward terms of the reference-following envs (masked off on the goal-reaching envs; the planned-contact term is on all envs when
 evaluated with the planner targets)."""
-GOAL_TERMS = ("move2goal", "standatgoal", "flat_orientation", "stumbling", "slippage", "ang_vel_xy")
+GOAL_TERMS = ("move2goal", "standatgoal", "flat_orientation", "stumbling", "slippage", "ang_vel_xy", "arm_posture")
 """Reward terms of the goal-reaching envs (masked off on the reference envs)."""
 
 
@@ -127,6 +127,8 @@ class ACPStage3MDP(ACPMDP):
         self.tau = dict(dist=cfg["goal_soft_tau_dist"], speed=cfg["goal_soft_tau_speed"], height=cfg["goal_soft_tau_height"], angle=cfg["goal_soft_tau_angle"])
         gw = env.reward_manager.get_term_cfg
         self.gp = {n: gw(n).params for n in ("move2goal", "standatgoal", "slippage")}
+        self.arm_q = [torch.tensor(ids, device=device) for ids in arm_joint_ids(list(env.scene["robot"].joint_names), self.act_ids.tolist())]
+        self.arm_links = [torch.tensor(links, device=device) for links in ARMS]
         self.feet = torch.tensor(list(FEET), device=device)  # (a device tensor: indexing with a Python list copies the indices from the host, not allowed inside a CUDA graph capture)
         # the torso's rotation / angular velocity come out of the tracked-body FK when the motion tracks the torso (rows of ``kin.forward_all``), else of ``kin_torso``
         profile = env_profile(env)
@@ -148,11 +150,13 @@ class ACPStage3MDP(ACPMDP):
         return (x > 0).float() if hard else torch.sigmoid(x / tau)
 
     # ---------------- rewards ----------------
-    def goal_terms(self, S, contact, contact_prev, goal_pos, goal_yaw, tile, hard: bool, stumbling: torch.Tensor | None = None, fk=None) -> dict[str, torch.Tensor]:
+    def goal_terms(self, S, contact, contact_prev, goal_pos, goal_yaw, tile, hard: bool, stumbling: torch.Tensor | None = None, fk=None,
+                   planned_mask: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         """Weighted goal terms (per row, ``dt`` not applied) of the transitions ending in ``S`` for goal envs on ``tile`` (rows,).
         ``contact`` / ``contact_prev``: c_meas of the nine links now and one control step earlier (probabilities in imagination),
         ``stumbling``: the count of stumbling links (measured on real transitions, the head's expected count in imagination; None: 0).
-        ``fk``: ``kin.forward_all(*S)`` when the caller has it already (the imagination does; the torso then comes out of it too)."""
+        ``fk``: ``kin.forward_all(*S)`` when the caller has it already (the imagination does; the torso then comes out of it too).
+        ``planned_mask``: (rows, 9) valid mask of the planner's targets (``arm_posture`` frees an arm with a target; None: contact only, as the env)."""
         T, tau, w = self.tables, self.tau, self.w
         if fk is None:
             bp, bR, bv, bw = self.kin.forward(*S)
@@ -194,6 +198,11 @@ class ACPStage3MDP(ACPMDP):
         fast = self._gate(bv.norm(dim=-1) - p["max_speed"], tau["speed"], hard)  # (rows, 9)
         t["slippage"] = (contact * contact_prev * fast).sum(-1) * T.slip[tile].float()  # contact for two control steps = more than 0.026 s
         t["stumbling"] = (torch.zeros_like(dist) if stumbling is None else stumbling) * T.stumble[tile].float()
+        busy = (contact > 0.5).float() if hard else contact.detach()  # the arm gate is a mask, not a gradient path
+        if planned_mask is not None:
+            busy = torch.maximum(busy, planned_mask.float())
+        dq2 = (S[4] - self.default_q).square()
+        t["arm_posture"] = sum((1.0 - busy[:, links].amax(-1)) * dq2[:, ids].sum(-1) for ids, links in zip(self.arm_q, self.arm_links))
         return {k: v * w[k] for k, v in t.items()}
 
     def reward_mixed(
@@ -209,7 +218,7 @@ class ACPStage3MDP(ACPMDP):
         for k in REF_ONLY_TERMS:
             if k in t and (planned is None or k != "track_planned_contact"):
                 t[k] = t[k] * ref
-        for k, v in self.goal_terms(S, contact, contact_prev, goal_pos, goal_yaw, tile, hard, stumbling, fk).items():
+        for k, v in self.goal_terms(S, contact, contact_prev, goal_pos, goal_yaw, tile, hard, stumbling, fk, None if planned is None else planned[1]).items():
             t[k] = v * gol
         return sum(t.values()) * self.dt, t
 

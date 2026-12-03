@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,41 @@ if TYPE_CHECKING:
 
 GOAL_COMMAND = "acp_goal"
 # ``FEET``: indices of the feet in the contact bodies (feet without contact count in ``standatgoal``).
+ARMS = (
+    (CONTACT_BODIES.index("left_elbow"), CONTACT_BODIES.index("left_hand")),
+    (CONTACT_BODIES.index("right_elbow"), CONTACT_BODIES.index("right_hand")),
+)
+"""Contact-body indices (elbow, hand) of the left / right arm: an arm whose elbow or hand is in contact (or, in the imagination, has a planner target) is not
+held to the default pose by ``arm_posture``."""
+ARM_POSTURE_WEIGHT = -2.0
+"""Default weight of ``arm_posture`` (``ACP_ARM_POSTURE`` overrides; 0 / off disables). 2026-12-03: without it the goal-reaching envs have no term on the arm pose
+while walking and the trained policies hold both arms stretched backwards; a 1.5 rad shoulder deviation costs -4.5 per arm and step (move2goal: +40)."""
+
+
+def arm_joint_ids(joint_names, act_ids) -> tuple[list[int], list[int]]:
+    """Joint indices (of the robot's joint list) of the controlled left / right arm joints: shoulder, elbow, wrist (G1: the welded wrists are no action joints)."""
+    act = {int(i) for i in act_ids}
+
+    def side(s: str) -> list[int]:
+        return [i for i, n in enumerate(joint_names) if i in act and re.fullmatch(rf"{s}_(shoulder_[a-z]+|elbow|wrist(_[a-z]+)?)_joint", n)]
+
+    left, right = side("left"), side("right")
+    if not left or len(left) != len(right):
+        raise ValueError(f"arm joints not found / not symmetric: left {left}, right {right} of {list(joint_names)}")
+    return left, right
+
+
+def arm_posture_weight(default: float = ARM_POSTURE_WEIGHT) -> float:
+    """Weight of ``arm_posture``: ``ACP_ARM_POSTURE`` if set ("0" / "off" disables: the behaviour before 2026-12-03), else ``default``."""
+    raw = os.environ.get("ACP_ARM_POSTURE", "").strip().lower()
+    if raw == "":
+        return float(default)
+    if raw in ("off", "false", "no"):
+        return 0.0
+    w = float(raw)
+    if w > 0:
+        raise ValueError(f"ACP_ARM_POSTURE is a penalty weight (<= 0), got {raw!r}")
+    return w
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------
@@ -390,6 +426,28 @@ def standatgoal(
     d_tilt = 1.0 - g_z.square()
     d_q = (robot.data.joint_pos[:, asset_cfg.joint_ids] - robot.data.default_joint_pos[:, asset_cfg.joint_ids]).abs().mean(-1)
     return gate.float() * torch.exp(-(d_foot + d_tilt + d_q) / 3.0)
+
+
+def arm_posture(
+    env: ManagerBasedRlEnv,
+    command_name: str = GOAL_COMMAND,
+    contacts_command_name: str = "acp_reference_contacts",
+    force_threshold: float = 1.0,
+) -> torch.Tensor:
+    """sum_arm (1 - c_arm) sum_j (q_j - q_0,j)^2 over the controlled shoulder / elbow / wrist joints of each arm, c_arm = measured contact of the arm's elbow or
+    hand (``ARMS``); goal envs only (ACP-unspecified, added 2026-12-03). The imagination (``ACPStage3MDP.goal_terms``) also frees an arm whose elbow / hand has
+    a planner target; without the planner's targets (the parity check of ``check_stage3.py``) it equals this term."""
+    term = _goal_term(env, command_name)
+    robot = term.robot
+    if not hasattr(term, "_arm_ids"):
+        term._arm_ids = arm_joint_ids(robot.joint_names, env.action_manager.get_term("joint_pos").target_ids.tolist())
+    contact = acp_rewards.measured_contact_flags(env, contacts_command_name, force_threshold)
+    dq2 = (robot.data.joint_pos - robot.data.default_joint_pos).square()
+    out = torch.zeros(env.num_envs, device=env.device)
+    for ids, links in zip(term._arm_ids, ARMS):
+        free = 1.0 - contact[:, list(links)].any(-1).float()
+        out = out + free * dq2[:, ids].sum(-1)
+    return out * term.is_goal.float()
 
 
 def _torso_id(env: ManagerBasedRlEnv, term: AcpStage3GoalCommand) -> int:
