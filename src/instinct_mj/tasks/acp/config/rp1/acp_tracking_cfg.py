@@ -146,12 +146,16 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # pelvis <= 1.6 m/s). Each new source has one share = the total weight of parkour_v3 (10.6 % each); every v19 clip, weight, LAFAN
 # exclusion and held-out take unchanged, the new clips all train. 850 clips (train 766 / holdout 84).
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v21 (current, 2026-12-03, build_v21.sh of the folder): v20 without vault_yzq_full_v1,
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v21 (2026-12-03, not trained on, build_v21.sh of the folder): v20 without vault_yzq_full_v1,
 # the source weights set from target TIME shares of the train split (user request 2026-12-03; time share = total weight x mean train clip
 # duration, a sampled clip plays to its end): stepstones 12 %, ladder 10 %, beam 8 %, LAFAN 15 %, vault_yzq_stk4 10 %; climb_yzq / parkour_v3 /
 # amass_stairs / box50 / stairs_v1 share the other 45 % in their v20 ratios (18.4 / 14.5 / 7.1 / 4.0 / 0.9 %). Clips, LAFAN exclusion and
 # held-out takes as v20. 809 clips (train 725 / holdout 84).
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v21"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v22 (current, 2026-12-03, build_v22.sh of the folder): the clips of v21, new target
+# TIME shares of the train split (user request 2026-12-03): LAFAN 15, stepstones 12, ladder 12, climb_yzq 12, parkour_v3 12, amass_stairs 10,
+# vault_yzq_stk4 10, beam 8 %; box50 / stairs_v1 share the other 9 % in their v20 ratio (7.3 / 1.7 %). 809 clips (train 725 / holdout 84).
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v22"
 
 
 def motion_folder() -> str:
