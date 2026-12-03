@@ -1562,6 +1562,9 @@ def _geom_aabb_half_extent(geom_type: str, size: np.ndarray, rot: np.ndarray) ->
     return half * axis + radius * np.sqrt(np.clip(1.0 - axis**2, 0.0, 1.0))
 
 
+RUNG_MAX_RADIUS = 0.04  # a cylinder / capsule terrain primitive of at most this radius is a ladder rung (``grasp.GraspCfg.bar_max_radius``)
+
+
 def _add_primitive_terrain_geoms(
     cfg: mesh_terrains_cfg.MotionMatchedTerrainCfg, spec: mujoco.MjSpec, geoms_abspath: str
 ) -> list[TerrainGeometry]:
@@ -1606,6 +1609,10 @@ def _add_primitive_terrain_geoms(
             type=mj_type, size=np.pad(size, (0, 3 - num_size)).tolist(), pos=(pos + centre).tolist(), quat=quat.tolist(),
             group=0, contype=1, conaffinity=1,
         )  # fmt: skip
+        if os.environ.get("ACP_NO_LEG_RUNG", "0") == "1" and kind in ("cylinder", "capsule") and size[0] <= RUNG_MAX_RADIUS:
+            # diagnostic (``ACP_NO_LEG_RUNG``): a rung collides only with the robot geoms of conaffinity bit 4 (all but the thighs / shanks,
+            # ``assets.acp_rp1``); with the rest of the terrain it never collides (static anyway)
+            geom.contype, geom.conaffinity = 4, 0
         geometries.append(TerrainGeometry(geom=geom))
     if len(geometries) == 0:
         raise ValueError(f"{geoms_abspath}: no primitive lies inside the {cfg.size[0]} x {cfg.size[1]} m tile.")

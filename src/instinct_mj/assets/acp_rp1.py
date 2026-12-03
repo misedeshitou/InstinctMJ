@@ -25,6 +25,8 @@ ACP_RP1_XML = ACP_RP1_DIR / "robot_24dof.xml"
 PELVIS_CAPSULE = ((0.055, 0.019), (-0.038, 0.0, -0.058), (0.707105, 0.707108, 0.0, 0.0))
 # contact parameters of the capsule: those of a collision capsule of the file
 _PELVIS_CAPSULE_TEMPLATE = "left_hip_pitch_collision"
+# ``ACP_NO_LEG_RUNG=1`` (diagnostic): the collision geoms (name substrings) that the ladder rungs pass through: thighs and shanks
+LEG_RUNG_FREE = ("hip_yaw_collision", "knee_upper_collision", "knee_lower_collision")
 
 
 def get_acp_rp1_spec(simplified_collision: bool = False) -> mujoco.MjSpec:
@@ -69,6 +71,14 @@ def get_acp_rp1_spec(simplified_collision: bool = False) -> mujoco.MjSpec:
     for g in spec.geoms:
         if g.contype or g.conaffinity:
             g.contype, g.conaffinity = 2, 1
+    if os.environ.get("ACP_NO_LEG_RUNG", "0") == "1":
+        # Diagnostic (2026-12-03): the ladder rungs (terrain contype 4 / conaffinity 0, ``mesh_terrains._add_primitive_terrain_geoms``) collide with
+        # every robot collision geom except the thighs / shanks (hip_yaw, knee upper / lower capsules); everything else unchanged.
+        legs = [g for g in spec.geoms if (g.contype or g.conaffinity) and any(k in g.name for k in LEG_RUNG_FREE)]
+        for g in spec.geoms:
+            if (g.contype or g.conaffinity) and g not in legs:
+                g.conaffinity = 1 | 4
+        print(f"[ACP_NO_LEG_RUNG] the ladder rungs do not collide with {[g.name for g in legs]}", flush=True)
     return spec
 
 
