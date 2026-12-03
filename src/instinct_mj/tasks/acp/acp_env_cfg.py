@@ -168,6 +168,19 @@ def contact_target_mode() -> str:
     return mode
 
 
+def contact_dist_cfg() -> RewTermCfg | None:
+    """``contact_target_dist`` from ``ACP_CONTACT_DIST`` (this process only, read when the config is built; off by default, 2026-12-03):
+    ``1`` adds the term with weight ``ACP_CONTACT_DIST_W`` (default -2.0 per m), axis weights ``ACP_CONTACT_DIST_AXES`` (x,y,z; default 1,1,2) and
+    the per-axis cap ``ACP_CONTACT_DIST_CLIP`` (default 0.5 m)."""
+    if os.environ.get("ACP_CONTACT_DIST", "0").strip().lower() not in ("1", "on", "true", "yes"):
+        return None
+    axes = tuple(float(x) for x in os.environ.get("ACP_CONTACT_DIST_AXES", "1,1,2").split(","))
+    if len(axes) != 3:
+        raise ValueError(f"ACP_CONTACT_DIST_AXES={axes}: expected three weights x,y,z")
+    return RewTermCfg(func=acp_mdp.contact_target_dist, weight=float(os.environ.get("ACP_CONTACT_DIST_W", "-2.0")),
+                      params={"command_name": CONTACTS_COMMAND, "axis_weights": axes, "clip": float(os.environ.get("ACP_CONTACT_DIST_CLIP", "0.5"))})
+
+
 def planned_contact_form() -> tuple[str, float]:
     """``track_planned_contact`` form from ``ACP_PLANNED_CONTACT`` (this process only, read when the config is built; recorded in ``params/env.yaml``):
     "surface" (default since 2026-12-02: per-body kernel, error = distance of the target point to the collision surface of the link, sigma
@@ -188,7 +201,7 @@ def make_rewards() -> dict[str, RewTermCfg]:
     ``track_body_lin_vel`` (1.0), ``track_body_ang_vel`` (3.14). SuperMimic's two root terms are not added (``track_base_pos`` covers them)."""
     action_joints = SceneEntityCfg("robot", joint_names=ACTION_JOINT_NAMES)
     command = {"command_name": CONTACTS_COMMAND}
-    return {
+    rewards = {
         "track_base_pos": RewTermCfg(
             func=acp_mdp.track_base_pos,
             weight=3.0,
@@ -274,6 +287,10 @@ def make_rewards() -> dict[str, RewTermCfg]:
             params={**command, "max_value": 1e4, "mode": "vel1"},  # Table 3: min(1e4, sum_b |p''_b|)
         ),
     }
+    dist = contact_dist_cfg()  # (ACP_CONTACT_DIST, off by default)
+    if dist is not None:
+        rewards["contact_target_dist"] = dist
+    return rewards
 
 
 def make_events() -> dict[str, EventTermCfg]:

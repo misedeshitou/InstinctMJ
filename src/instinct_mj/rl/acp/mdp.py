@@ -31,6 +31,7 @@ from .robot_profile import FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, wide_scan_offsets
 from instinct_mj.tasks.acp.mdp import failure
+from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance
 
 SCAN_NY, SCAN_NX = 11, 17  # planner scan, y-major (y outer, x inner), as the env
 TRACKER_Y, TRACKER_X = slice(2, 9), slice(4, 13)  # tracker scan = central 7 (y) x 9 (x) block
@@ -514,7 +515,7 @@ class ACPMDP:
         reference-contact positions, which the planner replaces) fades with ``1 - eta_rew`` as well; ``track_body_ori`` / ``track_body_lin_vel`` /
         ``track_body_ang_vel`` keep their weights (the paper keeps all other terms)."""
         w = dict(self.w)
-        for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor", "track_contact_target"):
+        for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor", "track_contact_target", "contact_target_dist"):
             if n in w:  # (track_contact_target: tasks built before 2026-12-01 do not have it)
                 w[n] = w[n] * (1 - eta_rew)
         w["track_planned_contact"] = 1.5 * eta_rew
@@ -580,6 +581,10 @@ class ACPMDP:
                 e2 = ((bp - tgt) ** 2).sum(-1)
             tv = tv.float()
             t["track_contact_target"] = 1 - ((1 - torch.exp(-e2 / sq(P["track_contact_target"]["sigma"]))) * tv).sum(-1) / tv.sum(-1).clamp(min=1.0)
+        if "contact_target_dist" in P:  # per-axis L1 distance penalty to the reference contact targets (``rewards.contact_target_dist``, ACP_CONTACT_DIST)
+            c = P["contact_target_dist"]
+            dtgt, dv = m.dist_target(f, phase)
+            t["contact_target_dist"] = contact_target_distance(bp - (dtgt + origin.unsqueeze(1)), dv, c["axis_weights"], c["clip"])
         t["action_rate"] = ((a - a_prev) ** 2).sum(-1)
         t["action_rate_2nd"] = ((a - 2 * a_prev + a_prev2) ** 2).sum(-1)
         t["joint_torque"], t["torque_limits"] = self.torque_terms(q, qd, qd0, a, a_prev, xi)  # the controlled joints
