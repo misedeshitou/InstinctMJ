@@ -121,13 +121,22 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # under the 23 cm RP1 sole, a median 72 % of the sole on the step in the reference (heel off on every up-stairs stance, toe off on every
 # down-stairs one; amass_stairs_v3: 92 %). Same clips, terrains, other weights, LAFAN exclusion and held-out takes as v15. 595 clips.
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v18 (current, 2026-12-03, build_v18.sh of the folder): v16 with the stepping
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v18 (2026-12-03, trained on until v19, build_v18.sh of the folder): v16 with the stepping
 # stones over a shallow pit (user request 2026-12-03): stepstones_v10 -> stepstones_v13 = the pit floor 0.15 m below the platform top instead
 # of 1.5 m, the platforms and stone columns standing on it, every footprint and top unchanged (scripts/acp/stepstones_shallow_pit.py; the
 # reference stays >= 0.134 m above the new floor). A foot that misses a stone lands 0.17 - 0.28 m below the stone tops (stones 0.02 - 0.13 m
 # above the platforms) instead of falling 1.5 m. Same clips, motions, weights, LAFAN exclusion and held-out takes as v16, only the 37
 # stepping-stone terrains differ. 595 clips. v17 (Mixamo ladder) was not trained on.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v18"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v19 (current, 2026-12-03, build_v19.sh of the folder): v18 with the vault source
+# vault_yzq_full_v1 added (user request 2026-12-03): 41 whole clips of yzq's PartyMimic RP1 retarget of the hhtools parkour mocap over a
+# rectangular box, PKO002 / PKO003 / PKO014 = 0.49 / 0.64 / 0.77 m (12 / 17 / 12 clips): 7 two-hand vaults with no foot on the box, 6 one-hand,
+# 14 hand + foot on the box, 7 step-on-step-off, 7 dive vaults (scripts/acp/parkour_lib_to_pm.py --fit-boxes, e32fef8: one box fitted to the
+# height field, 120 -> 50 Hz, travel along +x; README.md of the source). NOT repaired: penetration while over the box (mostly 5 - 30 cm, up to
+# 48 cm in pko014_10 / 11) and velocity spikes (fix_start_glitch check: 37 / 41 clips with an ankle / pelvis spike, up to 6.2 / 3.5 m/s).
+# The vault source has the total weight of parkour_v3 (per clip 24 x 8.320707 / 41 = 4.870658): every share x 6.6 / 7.6, vault 13.4 %; every v18
+# clip, weight, LAFAN exclusion and held-out take unchanged, the vault clips all train. 636 clips.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v19"
 
 
 def motion_folder() -> str:
