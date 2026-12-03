@@ -10,7 +10,7 @@ equality constraint or solver row is added, the G1 / non-ladder clips are untouc
              reference time AND its labelled contact point (``contact_pos_w``) lies within ``label_bar_tol`` of the surface of a bar of the clip's terrain
              (``.geoms.yaml``): a rung (cylinder / capsule of radius <= ``bar_max_radius``) or a stile (a box with its two short half sizes <=
              ``bar_max_radius`` and the long one >= ``bar_min_half_length``). Only clips whose motion file stem or group contains ``clip_pattern``.
-             The bar of the hold is the one the label points at (looked up per frame, no search at run time). ``bar_select="near"``: the label only
+             ``bar_select="label"``: the bar of the hold is the one the label points at (looked up per frame). ``bar_select="near"`` (default): the label only
              says WHEN the hand may hold; the bar is the one of the clip's terrain nearest to the robot's grip point, so a robot behind / beside the
              reference can still hold the rung its hand is at. A holding hand keeps its bar until the label turns off or the reference hand moves
              to another bar (the label's bar changes, usually without an off frame in between); then it lets go and may not take the bar it
@@ -75,11 +75,11 @@ class GraspCfg:
     > engage_dist: a hand that engages at the edge of the engage range is not lost at once)."""
     regrasp_delay_s: float = 0.2
     """No new hold of a hand for this long after a slip [s]."""
-    bar_select: str = "label"
-    """Reference envs: which bar an eligible hand may hold. "label" (default): the bar the reference hand label points at (released when the label
-    moves to another bar). "near": while the label holds any bar, the bar of the clip's terrain nearest to the robot's grip point; a holding hand
-    keeps its bar until the label turns off or changes bar, then may not re-take the released bar before the label's next change
-    (``ACP_GRASP_BAR=near``)."""
+    bar_select: str = "near"
+    """Reference envs: which bar an eligible hand may hold. "near" (default since 2026-12-03): while the label holds any bar, the bar of the clip's
+    terrain nearest to the robot's grip point; a holding hand keeps its bar until the label turns off or changes bar, then may not re-take the
+    released bar before the label's next change. "label" (``ACP_GRASP_BAR=label``, the behaviour before 2026-12-03): the bar the reference hand
+    label points at (released when the label moves to another bar); a robot 10-20 cm off the reference then holds almost nothing."""
     contacts_command: str = "acp_reference_contacts"
     goal_command: str = "acp_goal"
     goal_bar_types: tuple[str, ...] = ("ladder",)
