@@ -14,7 +14,8 @@
 - 改动：
 - 原因：
 - 开关 / 默认：
-- 验证 / 结果：
+- 验证：
+- 实验效果：（没出来先写"待补"，出结果后补上）
 ```
 
 ```
@@ -31,6 +32,36 @@
 ## 一、改动记录
 
 ### 2026-12-03
+
+#### eval_tracker 加迈步指标（0415148、b26eac9，acp-scan-soft）
+- 改动：每个片段族多报两个数：机器人脚的落地次数 / 参考的落地次数，和双脚同时着地的步占比（机器人 / 参考）。机器人用实测接触、参考用
+  接触标签，两边用同样的去抖（开着连续 `--step-min-steps` 步才算着地，关着同样步数才算离地，默认 3），只数离地 → 着地。JSON 里在
+  `families.<族>.stepping` 和 `overall.stepping`。
+- 原因：yzq 的 PartyMimic（jobs.txt A.73）发现 Stage 1 在参考指令下不迈步（落地次数只有参考的 0.30–0.60、双脚着地 82–93% 对参考
+  52–66%），要在我们的 checkpoint 上量同样的东西。
+- 开关 / 默认：没有开关，总是输出；`--step-min-steps 3`。
+- 验证 / 结果：第一版不去抖，LAFAN 上落地次数比 1.75（实测接触在支撑期断断续续，被重复计数），b26eac9 加了去抖。去抖后 walk4 一批
+  1.36，双脚着地 0.81 对参考 0.83，落地次数比仍偏高，所以落地次数比只看趋势，双脚着地占比更可靠。
+
+#### 新增 contact_target_dist：按轴 L1 距离惩罚（afbfa12 = acp-scan-soft 的 8a7ddfc cherry-pick 到 acp_reconstruct）
+- 改动：新 reward 项 `contact_target_dist`（`tasks/acp/mdp/rewards.py` 的 `contact_target_dist` + 公用公式 `contact_target_distance`，
+  `rl/acp/mdp.py` 镜像想象端），作用于全部 9 个接触体（不只是手）：`sum_b m_b sum_a w_a min(|e_ba|, clip) / max(1, sum_b m_b)`，
+  `e = link 原点 - 参考 link 位置`（当前接触帧，或接触前 `dist_target_approach_s` 内的下一次接触起点；`commands.py`/`motion.py` 新加一张
+  独立的目标表 `table_dist_target`，不复用 `track_contact_target` 的 0.25 s 窗口），世界 x/y/z 分别加权（`axis_weights`，误差先按 `clip`
+  逐轴截断）。这是一个惩罚（权重给负数），不是 `track_contact_target` 那种 0–1 的 exp 核。按 `track_contact_target` 同样方式在 Stage 2
+  的 `(1 - eta_rew)` 衰减里。
+- 原因：`track_contact_target` 用 `exp(-e²/0.2²)`、只在接触前 0.25 s 才显示目标：脚离下一根横杆还有 0.4–0.5 m 时拿到的 reward 和梯度几乎
+  是 0，没有任何力促使机器人抬脚——这是梯子微调时"脚卡在第二根横档不抬"的一个候选解释。改用 L1 距离（而不是会在远处饱和成 0 梯度的
+  exp 核）、把目标窗口放宽到 1 s（覆盖整个摆动相，而不只是落地前最后 0.25 s），这样远离目标时梯度也不会消失。
+- 开关 / 默认：`ACP_CONTACT_DIST`（"1"/"on"/"true"/"yes" 开，其余都是关，默认关）。开启时 `ACP_CONTACT_DIST_W`（默认 -2.0，每米）、
+  `ACP_CONTACT_DIST_AXES`（x,y,z 权重，默认 `1,1,2`，z 权重更高）、`ACP_CONTACT_DIST_CLIP`（每轴误差截断，默认 0.5 m）。关闭时这一项根本
+  不注册进 reward 字典（和 `track_planned_contact` 在 Stage 1 权重给 0 但仍注册的做法不同）。
+- 验证：本机 `python -m py_compile` 5 个文件通过（本机没装 torch/mjlab，不能 import）。服务器上：4090-9 `smoke_cdist` 冒烟跑通
+  （`SMOKE_OK`）；4090-48-1 GPU7 的 `rp1AcpTrackV1_cdist_cdist`（同一份改动，服务器 worktree 上的提交是 4429f9f）从 12-03 20:53 起连续训练，
+  12-04 01:03 到 it 22540 没有报错，说明这一项在训练里能正常算。
+- 实验效果（初步，详见「训练 / 评测记录」的 `rp1AcpTrackV1_cdist_cdist`）：model_10000 对比 `ladonly_acp`（无这一项），3 条梯子片段 × 3 次，
+  两脚平均最大抬脚高度 0.294 m 对 0.186 m，"几乎不抬脚"的次数 0/18 对 5/18，lean30 上 3 次都撑到 608–610 步（对照 80–567 步）。
+  方向和设计一致，但样本小、checkpoint 只到 1/3；爬梯成功率的最终结果待补。
 
 #### 项目目录整理（782142a，以及它之后的目录整理提交）
 - 改动：`datasets/` 和 `logs/` 都不进 git；`datasets/` 只放从服务器拷下来的数据集预览视频，按 `datasets/<场景>/<版本>/` 存放；`logs/` 放 checkpoint、tensorboard 和训练/评测的渲染视频（`logs/eval/<run>_<checkpoint>/`）。本地原来的 `videos/` 拆到这两处后删掉。仓库里的 Mixamo 梯子 FBX（`ladder_dataset/`，333228a 加入）取消跟踪，原文件放到 `4090-9:/data/miku/datasets/raw/mixamo_ladder_fbx_20261130/`（sha256 已核对）；`.gitignore` 加了 `*.fbx / *.bvh / *.c3d / *.tar.zst`。新增本文档、`docs/datasets/` 数据集归档和 `CLAUDE.md`。
@@ -343,10 +374,62 @@
 
 ## 二、训练 / 评测记录
 
+#### steps_v16_all：v16_unify 各阶段的迈步指标（12-03 19:40–20:37，4090-48-4 GPU7）
+- 代码：评测脚本 `~/InstinctMJ` 的 `eval_tracker.py`（b26eac9），被评的代码 `6130c3d`（worktree `/data/miku/work/InstinctMJ-v16unify`，
+  `PYTHONPATH` 指向它）；数据：`..._amassstairs_v16`（595 段）；开关：`ACP_CONTACT_TARGET=surface ACP_PLANNED_CONTACT=surface ACP_GRASP=1
+  ACP_EVAL_TERMS=1 ACP_EVAL_Z=1`；`--task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 512 --episodes 4`，即全部 checkpoint 都用**参考**
+  接触指令跑。checkpoint：Stage 1 30k；Stage 2 3k / 5k / 7k / 10k（η_rew 0 / 0.5 / 1 / 1）；Stage 3 10k。
+- 验证什么：yzq 的两个发现在我们这里是否成立：Stage 1 不迈步（A.73），交接后迈步消失（A.82）。
+- 结果（落地次数比，双脚着地 机器人/参考，成功率）：
+
+  | 族（段数） | S1 30k | S2 3k | S2 5k | S2 7k | S2 10k | S3 10k |
+  |---|---|---|---|---|---|---|
+  | ladder（28） | 0.75, 0.82/0.58, 0% | 0.68, 0.89/0.59, 0% | 0.77, 0.85/0.59, 0% | 1.13, 0.78/0.59, 0% | 1.18, 0.69/0.58, 0% | 1.20, 0.59/0.58, 0% |
+  | stairs（34） | 0.96, 0.68/0.35, 62% | 1.03, 0.64/0.34, 63% | 1.19, 0.55/0.34, 93% | 1.19, 0.60/0.34, 75% | 1.17, 0.59/0.34, 75% | 1.34, 0.54/0.34, 71% |
+  | stepping（355） | 1.10, 0.83/0.63, 75% | 1.19, 0.81/0.64, 68% | 1.26, 0.80/0.64, 74% | 1.25, 0.82/0.64, 72% | 1.38, 0.79/0.64, 72% | 1.40, 0.77/0.63, 76% |
+  | walk（178） | 1.00, 0.71/0.62, 98% | 1.08, 0.79/0.66, 65% | 1.11, 0.74/0.63, 91% | 1.63, 0.65/0.64, 82% | 1.47, 0.66/0.64, 83% | 1.84, 0.57/0.63, 91% |
+  | 全部 | 1.03, 0.77/0.62, 78% | 1.10, 0.80/0.64, 63% | 1.16, 0.77/0.62, 77% | 1.43, 0.74/0.63, 72% | 1.40, 0.72/0.63, 72% | 1.61, 0.67/0.62, 76% |
+- 结论：
+  - A.73 在我们这里**部分成立**：Stage 1 和交接前的 Stage 2，各族双脚着地都多于参考，楼梯 0.68 对 0.35、梯子 0.82–0.89 对 0.58，
+    梯子上落地次数只有参考的 0.68–0.77。平地较轻（0.71 对 0.62）。
+  - A.82 **不成立**：η_rew 升到 1 后我们的落地次数反而增加（全部 1.03 → 1.61），双脚着地降到接近参考，Stage 3 的 walk 落地次数比
+    1.84，更像小碎步，而不是不迈步。
+  - 梯子在每个 checkpoint 都是 0%，交接后脚的统计已接近参考，说明梯子失败不只是"脚贴着不抬"。
+- 产物：4090-48-4 `/data/miku/runs/eval_steps_v16/*.json`（5090D-3、4090-9 上有同一批 checkpoint 的副本）。
+
+#### rp1AcpTrackV1_cdist_cdist（12-03 20:53 起，4090-48-1 GPU7）
+- 代码：`4429f9f`（worktree `/data/miku/work/InstinctMJ-cdist`，从 4090-1 的 `InstinctMJ-cdist@8a7ddfc` 用 `git format-patch` + `git am`
+  搬过来，缺的 RP1 资源文件——`robot_24dof.xml`、`meshes/`，这两个不进 git——从同机的 `InstinctMJ-ladonly` 复制补齐）；数据：
+  `exp_v16_ladder_only`；从头训，4096 env（默认，没传 `--num-envs`）；开关：`ACP_CONTACT_DIST=1`（`contact_target_dist`，-2/m，
+  轴权重 1,1,2，截断 0.5 m）、`ACP_GRASP=1`、`ACP_CONTACT_TARGET=surface ACP_PLANNED_CONTACT=surface ACP_EVAL_TERMS=1 ACP_EVAL_Z=1`；
+  `start_cdist.sh cdist`；Stage 1。GPU 7 原来跑着 `ladonly_ppo`（见下面一节），已训了约 6.5 小时、3 亿步左右，结论已经清楚（PPO 挂得住但
+  不往上爬），用户决定停掉腾卡，`kill -TERM` 后 4 秒内正常退出，显存立刻清空；用 `fleet/launch.sh 4090-48-1 7` 启动 cdist，没有等待
+  窗口被别人抢走。
+- 对照：`ladonly_acp`（见下面一节，GPU 1，同机，同数据集，同样 4096 env，`ACP_CONTACT_DIST` 不存在/关闭，其余开关一致）——两者唯一的
+  已知差异是 `901bdf9`（cdist 的基）到 `de12c09`（ladonly_acp 的基）之间的几个中间提交（`move2goal`、`arm_posture` 等），但那些都是
+  Stage 3 goal env 专用的改动，这条 Stage 1 ladder-only 训练不会用到，可以当作同一套代码只差 `ACP_CONTACT_DIST` 这一个开关。本地
+  `ctrl`（`ACP_CONTACT_DIST=0`、4096 env，和 cdist 严格对齐）还没有单独起——先用 `ladonly_acp` 顶替对照，缺口是 `ladonly_acp` 这个
+  worktree 没有 `contact_target_dist` 代码本身（权重 0 等价于没有这一项，不是同一份代码跑出来的"关"状态），需要时再补一个真正对齐的
+  `ctrl` run。
+- 验证什么：全身 L1 距离惩罚能不能让"该抬脚/该抓下一根横杆时却不动"的情况变少（根因见上面"新增 contact_target_dist"一节），能不能让
+  梯子的爬升表现好于 `ladonly_acp`。
+- 结果：刚起（it 50，world model 预热阶段 `pi`/`v`/`imag_r`/`surv` 仍是 nan，正常现象），`ladder eligible 0.62 held_of_eligible 0.60
+  force ~142N`；1.88 it/s，显存 26.6 GB / 48 GB，GPU 利用率 80%。还没有到可以看爬梯指标的阶段。
+- 中间检查（12-03 22:5X，双方都在 model_10000.pt，约 1/3 训练进度）：用 `replay_episodes.py` 直接量脚的世界坐标 z 高度（不是对参考的误差），
+  3 条梯子片段（lean20/lean25/lean30）× 3 次重复、同 seed，取每只脚 0.8 s 滑窗内最大抬升。两脚合计平均 max_lift：`ladonly_acp`（无惩罚）
+  0.186 m，`cdist`（有惩罚）0.294 m；`ladonly_acp` 有 5/18 次几乎不抬脚（0.06-0.08 m，"卡住"模式），`cdist` 没有（最低 0.142 m）；
+  最难的 lean30 片段上 `ladonly_acp` 3 次只撑 567/80/234 步就终止，`cdist` 3 次都撑到 608-610 步。方向上和设计目标一致，但样本小
+  （9 段×2 脚）、checkpoint 还早（1/3），不是最终结论。脚本：`/data/miku/runs/diag_ladder/foot_lift.py`；数据：
+  `/data/miku/runs/diag_ladder/footcmp_{ladonly,cdist}_m10000/`（GPU0，空闲卡，不占用两边训练本身的卡）。
+- 产物：`4090-48-1:/data/miku/runs/launch/rp1AcpTrackV1_cdist_cdist.log`（`.pid` 同目录）；checkpoint 目录待 pipeline 生成后补。
+
 #### ladonly_acp / ladonly_ppo（12-03 约 14:20 起，4090-48-1 GPU1 / GPU7）
 - 代码：de12c09（worktree `/data/miku/work/InstinctMJ-ladonly`）；数据：`exp_v16_ladder_only`（v16 的 28 段梯子）；从头训，4096 env；启动脚本 `start_ladonly.sh <acp|ppo>`。
 - 验证什么：只练梯子时，ACP（世界模型）和 PPO（无模型）谁能学会爬梯，判断梯子 0% 是 ACP 的问题还是任务本身的问题。
-- 结果（进行中，每小时评测一轮，eval_tracker robust）：第 1–4 轮两边 success 都是 0；ACP 的 survive 从 0 升到 0.03（第 3 轮）、0.20（第 4 轮），PPO 一直 0。
+- 结果（12-03 20:53 `ladonly_ppo` 已停，`ladonly_acp` 仍在跑；每小时评测一轮，eval_tracker robust）：第 1–4 轮两边 success 都是 0；
+  ACP 的 survive 从 0 升到 0.03（第 3 轮）、0.20（第 4 轮），PPO 一直 0。
+- 结论 / 后续：`ladonly_ppo` 训了约 6.5 小时 / 3 亿步，结论已经清楚（挂得住但不往上爬），用户决定停掉腾出 GPU 7 给 `rp1AcpTrackV1_cdist_cdist`
+  （见上面一节）；`ladonly_acp` 不受影响，继续跑，兼作 `cdist` 的对照（4096 env、同数据集，差异见上面一节）。
 - 产物：`4090-48-1:/data/miku/runs/diag_ladder/ladonly_r<k>_<acp|ppo>/`。
 
 #### v16_unify Stage 3 m10000 评测（12-03，4090-15）
