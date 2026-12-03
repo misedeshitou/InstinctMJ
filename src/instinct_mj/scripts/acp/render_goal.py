@@ -164,6 +164,10 @@ def main() -> None:
                 live[i] = False
                 outcome[i] = dict(success=bool(rch[i] and not failed[i]), reach=bool(rch[i]), failed=bool(failed[i]),
                                   fired=[n for n in term_names if fired[n][i]] + (["nonfinite"] if bool(bad[i]) else []), length_s=len(qpos[i]) * dt)
+        if done.any():  # auto_reset is off: a finished env must be reset before the next step (its later frames are not recorded)
+            env.reset(env_ids=torch.as_tensor(np.nonzero(done)[0], device=device))
+            obs, extras = vec.get_observations()
+            planner_obs = extras["observations"]["planner"]
     m = env.sim.mj_model
     PW, PH = args.width, args.width * 9 // 16
     m.vis.global_.offwidth, m.vis.global_.offheight = max(m.vis.global_.offwidth, PW), max(m.vis.global_.offheight, PH)
