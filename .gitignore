@@ -1,7 +1,7 @@
 # Local data, not part of the repository
 # datasets/: demo videos of the repaired datasets copied from the servers
 # logs/: checkpoints and render videos of the training / eval runs
-datasets/
+/datasets/
 logs/
 # raw mocap / dataset archives belong on the servers, never in the repository
 *.fbx
