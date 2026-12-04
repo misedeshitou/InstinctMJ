@@ -33,7 +33,7 @@
 
 ### 2026-12-04
 
-#### Stage 1 终止条件和同事一致；Stage 2 / 3 的摔倒倾斜阈值改成同事的（未提交）
+#### Stage 1 终止条件和同事一致；Stage 2 / 3 的摔倒倾斜阈值改成同事的（26ef9ef）
 - 改动：
   - RP1 Stage 1（`Instinct-ACP-Track-RP1-v1`）的失败条件换成同事 PartyMimic 的默认（`partymimic/acp/mdp.py` `TermCfg`）：骨盆高度 `|z − z_ref|` > 0.25 m（`base_pos_too_far`）、倾斜 `|R_zz − R_zz_ref|` > 0.8（`base_pg_too_far`）、骨盆水平距离 > 0.5 m（`base_xy_too_far`），每步和同一时刻的参考帧比较（窗口 0）。脚终止 `foot_pos_too_far`、躯干 `contact_violation` 关掉（阈值 `UNREACHABLE`，runner 仍记录），`pelvis_fall` 和片段结束处的两项不注册。入口 `acp_env_cfg.apply_stage1_terminations`。
   - Stage 2 / 3 保持我们的距离检查（`apply_eval_terminations`：任何时刻骨盆水平 / 竖直 > 1.0 m，片段结束时水平 > 0.5 m、竖直 > 0.25 m），摔倒 `pelvis_fall` 的倾斜判据改成同事的 `|R_zz − R_zz_ref|` > 0.8（原来是固定 70° 倾斜、参考更倾斜时放宽 20°）。高度判据（骨盆低于 0.4 m，参考更低时放宽）不变。`FailureSpec.fall_tilt_deg / ref_tilt_margin_deg` 换成 `fall_tilt`，`failure.fall_limits` 只返回高度限。
