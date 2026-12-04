@@ -33,6 +33,21 @@
 
 ### 2026-12-04
 
+#### 采样器先验改为按"权重 × 时长"分配；训练集换成 v24（642c666）
+- 改动：
+  - `ReturnBins` 的片段权重先验从 `base_b = w_c / n_c` 改成 `base_b ∝ w_c`：片段的每个 1 s bin 都拿到片段权重，所以一个片段的先验质量 = 权重 × bin 数（时长），一个来源的占比 = Σ 权重 × 时长。这个先验同时是 explore 那一半和聚焦项的先验。
+  - 启动时的 `[bins] clip-weight prior (...)` 一行会写明是哪种先验，并给出各来源的占比。
+  - `MOTION_FOLDER` 换成 v24：v23 去掉 climb_yzq 里 php_highclimb（40）、php_lowclimb（40）、climbing_up_down（9）共 89 段，它们的时长占比 6.6 % 全部给梯子。详见 `docs/datasets/training_mix.md` v24。
+  - `merge_datasets --exclude`、`split_holdout` 的说明改成按时长先验的含义（代码没改）。
+- 原因：v23 的权重按时长占比构建（`build_v23.sh`），采样器却按片段数分配权重。梯子片段平均 21.5 s，实际只拿到 5.5 %（目标 13.5 %）；vault 片段最短，拿到 18.3 %（目标 10 %）。gpolicy 两条 s1 训练里，梯子前 1 万 iter 只占约 3 % 的起点，到 m30000 梯子 0 / 224。用户 12-04 选了改采样器先验，同时删掉两条训练都完全没学会的 PHP high / lowclimb 和 climbing_up_down。
+- 开关 / 默认：runner 配置 `return_clip_weights_by_time`，默认 True（新的时长先验）；False 回到旧的按片段先验。只在 `return_clip_weights=True` 时生效（RP1 三个阶段默认开，G1 默认关）。用 `ACP_DATASET=..._v23` 可以回到 v23。
+- 验证：py_compile；在 4090-48-1 上用真实片段长度（stub motion buffer，CPU）构造 `ReturnBins`：
+  - by_time=False 在 v23 上复现了旧的占比（梯子 5.5、vault 18.3 %）。
+  - by_time=True 在 v23 上的占比是梯子 13.5、vault 10.0、梅花桩 12.2 %，和构建目标一致。
+  - by_time=True 在 v24 上：梯子 20.2、climb_yzq 5.4 %，其他来源和 v23 相同。
+  - 还没在训练里跑过。
+- 实验效果：待补（需要用 v24 + 新先验重训 gpolicy s1）。
+
 #### 策略自己控制双手抓 / 放，世界模型和想象里同步（4078904）
 - 改动：
   - 新抓握模式 `ACP_GRASP=policy`（`tasks/acp/grasp.py` 的 `PolicyGraspCfg` / `PolicyGrasp`），三个阶段都用。
@@ -424,8 +439,21 @@
 - 启动脚本：`/data/miku/runs/gpolicy/run_{cdist,nocdist}.sh`；流水线状态：`/data/miku/runs/gpolicy/rp1_gpolicy_{cdist,nocdist}_s1/`；日志：`/data/miku/runs/launch/rp1_gpolicy_{cdist,nocdist}_s1.log`。
 - 选卡：用户要求优先用本组卡和公共卡。本组 5090D-17 是新机器，还没部署：Python 环境要从 NAS 拉，拉不到，这次没用（已建好 `/data/miku` 并放了 v23）。5090D-2 GPU2/4 在拷数据的空档里被别人占了。最后用公共区 4090-48-1 的空卡，48 GB 显存，Stage 3 不会像 24 / 32 GB 卡那样 OOM。
 - 验证什么：策略自己控制抓放（世界模型里学抓和放）能不能让梯子往上爬；`contact_target_dist` 在这个设置下有没有作用。
-- 结果：待补。
-- 结论 / 后续：待补。
+- 结果（Stage 1 m30000，robust 评测，从片段开头起步，`logs/eval/gpolicy_s1_m30000/eval_s1.sh`）：
+
+  | 地形 | cdist | nocdist |
+  |---|---|---|
+  | 梯子 28 段 × 8 | 0 / 224 | 0 / 224 |
+  | 梅花桩 ss_*（37） | 0.85 | 0.89 |
+  | or_climb（53） | 0.61 | 0.57 |
+  | PHP high / lowclimb（各 40） | 0 | 0 |
+  | climbing_up_down（9） | 0 | 0.08 |
+  | stepping 族合计（170） | 0.376 | 0.371 |
+
+  - 梯子回放 56 个全部以 `base_pos_too_far` 结束（中位 9.7 / 10.3 s，片段长 21.5 s）。骨盆最大上升 0.05 / 0.25 m，同期参考已上升 1.00 / 1.24 m。`held_of_eligible` 0.55 / 0.80。
+  - PHP high / lowclimb 全部以 `base_xy_too_far` 结束。
+  - 视频：`logs/eval/gpolicy_s1_m30000/videos_s1_m30000/{cdist,nocdist,sbs}/`：每个 arm 有梯子 2 段（典型的 lean25_R_101、nocdist 最好的 lean20_R_002）和梅花桩 / climb 10 段，外加 cdist | nocdist 并排对比。
+- 结论 / 后续：自己抓放没能让梯子往上爬。nocdist 握得更好，也多爬了一点，但离参考还远。一个原因是采样器把梯子的占比压到了约 3 %。已改成时长先验并换 v24（梯子 20 %，去掉学不会的 PHP climb，见改动记录 642c666），待重训。
 - 产物：服务器 `/data/miku/work/InstinctMJ-gpolicy-4078904/logs/instinct_rl/rp1Acp{TrackV1,Stage2V1,Stage3V1}_rp1_gpolicy_{cdist,nocdist}_s1/`
 
 #### steps_v16_all：v16_unify 各阶段的迈步指标（12-03 19:40–20:37，4090-48-4 GPU7）

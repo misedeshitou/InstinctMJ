@@ -4,14 +4,15 @@
 - 主副本：`5090D-4:/data/miku/datasets/acp/`（每版目录里有 `SOURCES.txt`：来源目录、段数、每段权重、来源 metadata.yaml 的 sha256；v8 起有 `EXCLUDED.txt`；v9 起有 `build_vN.sh`；v10–v17 有 README）。
 - 生成：`scripts/acp/merge_datasets.py`（`--weights`、`--exclude` 删片段时保持该来源总权重、`--link` 用软链接）；`split_holdout.py` 生成 `_train` / `_holdout`（每个来源按 take 留出约 15%，seed 0，训练部分权重按来源重新缩放、占比不变；v5 起沿用 v3 的留出 take）。
 - 训练读 `MOTION_FOLDER`（`src/instinct_mj/tasks/acp/config/rp1/acp_tracking_cfg.py`，注释里有每版说明），或者环境变量 `ACP_DATASET`。
-- "占比"指采样权重占比（metadata 里 weight 之和），不是时长占比。
+- "占比"：v20 及以前指采样权重占比（metadata 里 weight 之和）；v21 起指时长占比（Σ 权重 × 时长）。642c666 起，采样器先验（`return_clip_weights_by_time`，默认开）也按时长占比分配。在这之前，采样器实际按权重占比分配。
 本地预览：`datasets/training_mix/<版本>/`。
 
 ## 版本 ↔ MOTION_FOLDER 提交
 
 | 版本 | 日期 | 段数（train / holdout） | MOTION_FOLDER 提交 | 状态 |
 |---|---|---|---|---|
-| v23 | 12-03 19:46 | 809（725 / 84） | 7578ffa（acp_reconstruct：ce4274a） | **当前**，未定稿 |
+| v24 | 12-04 11:15 | 720（没切分） | 642c666 | **当前**，未定稿 |
+| v23 | 12-03 19:46 | 809（725 / 84） | 7578ffa（acp_reconstruct：ce4274a） | 未定稿 |
 | v22 | 12-03 19:39 | 809（725 / 84） | 07fdcd6（dac3041） | 未定稿 |
 | v21 | 12-03 19:34 | 809（725 / 84） | 19a462a（eb73bfa） | 未定稿 |
 | v20 | 12-03 17:51 | 850（766 / 84） | 901bdf9 | 未定稿 |
@@ -52,6 +53,7 @@ v2 起的比例约定（v2–v15）：amass_stairs : LAFAN : box50 : stepstones 
 
 | 版本 | parkour | box50 | stairs | stepstones | lafan | ladder | beam | amass_stairs | 新增 |
 |---|---|---|---|---|---|---|---|---|---|
+| v24（时长占比） | v3, 11.9% | v2, 3.7% | v1, 0.8% | v13, 12.2% | v4, 15% | v5, **20.1%** | mocap_v1, 7.9% | v3, 12.9% | climb_yzq 85 段 **5.4%**（去掉 php high / lowclimb、climbing_up_down）；vault_stk4 10% |
 | v23（时长占比） | v3, 12% | v2, 3.7% | v1, 0.8% | v13, 12% | v4, 15% | v5, **13.4%** | mocap_v1, 8% | v3, **13.1%** | climb_yzq 12%；vault_stk4 10% |
 | v22（时长占比） | v3, 12% | v2, 7.3% | v1, 1.7% | v13, 12% | v4, 15% | v5, 12% | mocap_v1, 8% | v3, 10% | climb_yzq 12%；vault_stk4 10% |
 | v21（时长占比） | v3, 14.5% | v2, 4.0% | v1, 0.9% | v13, 12% | v4, 15% | v5, 10% | mocap_v1, 8% | v3, 7.1% | climb_yzq 18.4%；vault_stk4 10%；**去掉 vault_full** |
@@ -80,7 +82,15 @@ v3–v15 的占比都和 v2 相同（表里省略）。粗体 = 这一版改动�
 
 ## 每版说明（新的在上）
 
-### v23（12-03，当前）
+### v24（12-04，当前）
+- = v23 去掉 climb_yzq_v1 的 89 段：php_highclimb 40、php_lowclimb（含 left / right）40、climbing_up_down 9。它们在 v23 里的时长占比 6.64 % 全部给梯子：梯子每段权重 ×1.492154，其他片段的权重不变。
+- 时长占比（Σ 权重 × 时长）：梯子 20.1、LAFAN 15.0、amass_stairs 12.9、梅花桩 12.2、parkour_v3 11.9、vault_stk4 10.0、平衡木 7.9、climb_yzq 5.4、box50 3.7、stairs_v1 0.8 %。按 1 s bin 算（时长先验的实际值）梯子是 19.5–20.2 %。720 段，113.4 min（v23 是 809 段，133.6 min）。
+- 为什么：gpolicy cdist / nocdist s1 训到 m30000 时，PHP high / lowclimb（80 段）和 climbing_up_down 的成功率都是 0（nocdist 的 climbing_up_down 0.08）。梯子同时是最差的一项（0 / 224）。用户 12-04 要求删掉这些片段，把占比全部给梯子，并配合时长先验（642c666）使用。
+- 构建：目录里的 `build_v24.sh`，从 v23 目录派生，不重新合并（来源目录不在 4090-48-1 上）。复用 `split_holdout.write_split` 写 metadata：只保留用到的 546 个地形并重新编号；`motions` / `terrains` 是指向 v23 目录的软链接；`REMOVED_FROM_V23.txt` 列出删掉的片段，`EXCLUDED.txt` = v23 的排除列表 + 这 89 段。地块检查通过（720 段都在各自地块内，最小间隙 2.77 m）。没切 train / holdout（gpolicy 的训练本来就用全集）。
+- 云端：`5090D-4:/data/miku/datasets/acp/..._amassstairs_v24`，`4090-48-1` 上同路径也有一份，两份 metadata.yaml 的 sha256 都是 `ee6d41cc…`。依赖同一台机器上的 v23 目录，所以不要删 v23。状态：未定稿，没打包。
+- 用在：acp_reconstruct 642c666 起的默认 MOTION_FOLDER。
+
+### v23（12-03）
 - = v21 的片段，目标时长占比：LAFAN 15、梯子 13.4、amass_stairs 13.1、梅花桩 12、climb_yzq 12、parkour_v3 12、vault_stk4 10、平衡木 8 %；box50 / stairs_v1 按 v20 的比例分剩下的 4.5 %（3.7 / 0.8 %）。
 - 为什么：用户 12-03 给的时长占比，梯子和楼梯比 v22 再多一点。
 - 构建：目录里的 `build_v23.sh`。云端：`5090D-4:/data/miku/datasets/acp/..._amassstairs_v23`（1618 个 npz）。状态：未定稿，没打包。

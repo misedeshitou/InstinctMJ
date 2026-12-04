@@ -24,7 +24,7 @@ RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git�
 | [vault](vault.md) | yzq 的 RP1 parkour 重定向：撑越 | vault_yzq_stk4_v1（未定稿） | vault_yzq_full_v1 + vault_yzq_stk4_v1 | 5090D-4 `acp/` |
 | [climb](climb.md) | 双手撑上高箱（yzq stk4）；攀岩墙 CIMI4D 等原始数据 | climb_yzq_v1（未定稿） | climb_yzq_v1 | 5090D-4 `acp/`；攀岩 5090D-3 |
 | [php](php.md) | Perceptive Humanoid PHP（yzq 的 RP1 版、官方 G1 版），原始数据 | php_rp1_yzq_20261128 | 不用（部分经 climb_yzq 进入） | 5090D-4 `raw/` |
-| [training_mix](training_mix.md) | 合并训练集 `..._amassstairs_vN` 和 `exp_*` 子集 | v23（未定稿） | v23 | 5090D-4 `acp/` |
+| [training_mix](training_mix.md) | 合并训练集 `..._amassstairs_vN` 和 `exp_*` 子集 | v24（未定稿） | v24 | 5090D-4 `acp/` |
 
 ## 合并训练集 ↔ MOTION_FOLDER 提交
 
@@ -32,6 +32,7 @@ RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git�
 
 | 版本 | MOTION_FOLDER 提交 | 相对上一个训练版本 |
 |---|---|---|
+| v24 | 642c666 | v23 去掉 php high / lowclimb 和 climbing_up_down（89 段），它们的时长占比给梯子（20.1 %）；配合时长先验 |
 | v23 | 7578ffa（acp_reconstruct 上是 ce4274a） | v21 的片段，时长占比 梯子 13.4 / amass_stairs 13.1 % |
 | v22 | 07fdcd6（dac3041） | v21 的片段，换一组时长占比 |
 | v21 | 19a462a（eb73bfa） | v20 去掉 vault_yzq_full_v1，来源权重按目标时长占比定 |
