@@ -33,6 +33,12 @@
 
 ### 2026-12-04
 
+#### RP1 连续握力与握力消耗（2c7dbd3、8d4a2c9）
+- 每只手的握紧程度由 `g = sigmoid(a / 0.5)` 给出。弹簧阻尼力先限幅到 250 N，再乘以已挂杆手的 `g`。仿真和想象共用握持强度与锚点的处理，世界模型增加 8 维握持上下文。
+- 默认启用。用 `ACP_GRASP_SOFT=0` 恢复离散抓放。默认 `ACP_GRIP_EFFORT=-0.5`，对两手已挂杆的强度平方取均值后加权。平均握力按挂杆手计数，力饱和率按各手的 `g × 250 N` 计算。
+- 4090-48-1 上，逐步对照覆盖 64 个环境、300 步，抓放、握持奖励和握力消耗一致。混合 v24 的 Stage 1 在 `ffc9aa9` 上完成 80 轮冒烟，前 20 轮只训练世界模型。统计修正在 CPU 上核对了分母、空样本和消耗梯度。
+- 正式训练结果待补。旧硬开关 Stage 1 的 `grasp/close_cmd_frac` 在第 30000 轮为 0.8342（cdist）和 0.9589（nocdist）。
+
 #### Stage 1 终止条件和同事一致；Stage 2 / 3 的摔倒倾斜阈值改成同事的（26ef9ef）
 - 改动：
   - RP1 Stage 1（`Instinct-ACP-Track-RP1-v1`）的失败条件换成同事 PartyMimic 的默认（`partymimic/acp/mdp.py` `TermCfg`）：骨盆高度 `|z − z_ref|` > 0.25 m（`base_pos_too_far`）、倾斜 `|R_zz − R_zz_ref|` > 0.8（`base_pg_too_far`）、骨盆水平距离 > 0.5 m（`base_xy_too_far`），每步和同一时刻的参考帧比较（窗口 0）。脚终止 `foot_pos_too_far`、躯干 `contact_violation` 关掉（阈值 `UNREACHABLE`，runner 仍记录），`pelvis_fall` 和片段结束处的两项不注册。入口 `acp_env_cfg.apply_stage1_terminations`。

@@ -630,7 +630,7 @@ class PolicyGrasp(HandGrasp):
         self.command = torch.zeros(N, 2, device=self.device)
         self.g = torch.zeros(N, 2, device=self.device)  # grip strength of the step's command (``grip_strength``)
         self.step_acc.update({k: torch.zeros((), device=self.device) for k in ("held_any", "held_free", "closed_cmd", "attached", "g_attached")})
-        self.ep.update({k: torch.zeros(N, 2, device=self.device) for k in ("held_any", "held_free")})
+        self.ep.update({k: torch.zeros(N, 2, device=self.device) for k in ("held_any", "held_free", "attached")})
         mode = f"grip strength g = sigmoid(a / {cfg.grip_tau}), loose < {cfg.loose_grip}, effort weight {cfg.effort_weight}" if cfg.soft else "close / open (a > 0)"
         print(f"[grasp] policy grasp: the policy grips with the hands (grip actions: {mode}), engage {cfg.engage_dist * 100:.1f} cm at < {cfg.engage_speed} m/s, "
               f"slip cooldown {self.delay_steps} steps, observed bar range {cfg.obs_range} m", flush=True)
@@ -722,6 +722,7 @@ class PolicyGrasp(HandGrasp):
         ep["held_any"] += heldf * ref
         ep["held_free"] += free
         ep["force"] += fn
+        ep["attached"] += attached * ref
         ep["breaks"] += broke * ref
         ep["engages"] += core.engaged.float() * ref
         ep["goal_tile"] += tile * gl
@@ -736,7 +737,8 @@ class PolicyGrasp(HandGrasp):
         acc["attached"] += (attached * ref).sum()
         acc["g_attached"] += (heldf * ref).sum()
         acc["force"] += fn.sum()
-        acc["cap"] += (fn >= 0.99 * cfg.max_force).float().sum()
+        at_cap = core.held & (fn >= 0.99 * cfg.max_force * self.g)
+        acc["cap"] += (at_cap.float() * ref).sum()
         acc["breaks"] += (broke * ref).sum()
         acc["n"] += ref.expand_as(elig).sum()
         acc["goal_tile"] += (tile * gl).sum()
@@ -750,7 +752,9 @@ class PolicyGrasp(HandGrasp):
         if len(env_ids) > 0:
             n = ep["held_any"][env_ids].sum().clamp(min=1.0)
             log["Grasp/held_when_ref_free"] = ep["held_free"][env_ids].sum() / n
-        log.update(super().reset(env_ids))
+            attached = ep["attached"][env_ids].sum().clamp(min=1.0)
+            log["Grasp/mean_force_held"] = ep["force"][env_ids].sum() / attached
+        log = {**super().reset(env_ids), **log}
         self.core.anchor[env_ids] = 0.0
         return log
 
@@ -758,10 +762,17 @@ class PolicyGrasp(HandGrasp):
         """``HandGrasp.pop_step_stats`` (eligible = the reference holds a bar) plus: the share of the holds while the reference holds nothing
         (``grasp_held_when_ref_free``), the share of the hand-steps the policy commands "close" (g > 0.5, ``grasp_close_cmd_frac``), the share of the hand-steps
         attached to a bar (``grasp_attached_frac``) and the mean grip strength of the attached hands (``grasp_g_attached``). The hold statistics weight every
-        hand-substep by attached x g."""
+        hand-substep by attached x g. Force, saturation and slips use the number of attached reference hand-substeps,
+        with saturation measured against each hand's scaled cap."""
         a = self.step_acc
         extra = {"grasp_held_when_ref_free": a["held_free"] / a["held_any"].clamp(min=1.0), "grasp_close_cmd_frac": a["closed_cmd"] / a["n"].clamp(min=1.0),
                  "grasp_attached_frac": a["attached"] / a["n"].clamp(min=1.0), "grasp_g_attached": a["g_attached"] / a["attached"].clamp(min=1.0)}
+        attached = a["attached"].clamp(min=1.0)
+        extra.update(
+            grasp_force_mean_N=a["force"] / attached,
+            grasp_at_cap_frac=a["cap"] / attached,
+            grasp_slips_per_held=a["breaks"] / attached,
+        )
         out = super().pop_step_stats()
         out.update({k: v.clone() for k, v in extra.items()})
         return out
