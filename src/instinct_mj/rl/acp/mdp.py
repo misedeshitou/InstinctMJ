@@ -31,7 +31,7 @@ from .robot_profile import FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, wide_scan_offsets
 from instinct_mj.tasks.acp.mdp import failure
-from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance, grasp_match
+from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance, grasp_match, grip_effort_of
 
 SCAN_NY, SCAN_NX = 11, 17  # planner scan, y-major (y outer, x inner), as the env
 TRACKER_Y, TRACKER_X = slice(2, 9), slice(4, 13)  # tracker scan = central 7 (y) x 9 (x) block
@@ -546,7 +546,7 @@ class ACPMDP:
         positions (velocities with ``contact_acc`` mode vel1) of the contact links at the two states before the start (for ``contact_acc``), ``ep0`` (B,): episode step of the start
         state (``contact_acc`` needs three positions of the episode), ``qd0``: joint velocities at the start of every transition (same layout as ``S``), ``planned``: (world targets (H*B, 9, 3), mask) of the planner (``targets_to_world``; None: the
         reference targets, as the env evaluates the term). ``eta_rew`` None = the env's weights. ``fk``: ``kin.forward_all(*S)`` when the caller has it already.
-        ``held``: (H*B, 2) the hold flags of the policy grasp at the states ``S`` (``track_grasp``; None: no hand holds)."""
+        ``held``: (H*B, 2) the holds m = attached x grip strength of the policy grasp at the states ``S`` (``track_grasp``, ``grip_effort``; None: no hand holds)."""
         m, P = self.motion, self.p
         w = self.w if eta_rew is None else self.weights(eta_rew)
         p, R, v, wv, q, qd = S
@@ -607,7 +607,9 @@ class ACPMDP:
             t["contact_target_dist"] = contact_target_distance(bp - (dtgt + origin.unsqueeze(1)), dv, c["axis_weights"], c["clip"])
         if "track_grasp" in P:  # policy grasp: the hold of every hand matches the reference label (``rewards.track_grasp``)
             label = self.grip.label(f, phase) if self.grip is not None else torch.zeros(f.shape[0], 2, dtype=torch.bool, device=f.device)
-            t["track_grasp"] = grasp_match(torch.zeros_like(label) if held is None else held.bool(), label)
+            t["track_grasp"] = grasp_match(torch.zeros_like(label, dtype=p.dtype) if held is None else held, label)
+        if "grip_effort" in P:  # policy grasp with the grip strength: the grip force spent (``rewards.grip_effort``)
+            t["grip_effort"] = grip_effort_of(held) if held is not None else torch.zeros(f.shape[0], device=f.device, dtype=p.dtype)
         t["action_rate"] = ((a - a_prev) ** 2).sum(-1)
         t["action_rate_2nd"] = ((a - 2 * a_prev + a_prev2) ** 2).sum(-1)
         t["joint_torque"], t["torque_limits"] = self.torque_terms(q, qd, qd0, a, a_prev, xi)  # the controlled joints

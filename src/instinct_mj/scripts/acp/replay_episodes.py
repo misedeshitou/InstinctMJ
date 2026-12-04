@@ -155,7 +155,7 @@ def main() -> None:
             a = (q - act_term.offset) / act_term.scale
             if "grip" in env.action_manager.active_terms:  # policy grasp: close a hand while its reference hand holds a bar (+1 / -1)
                 close = grasp.label() if hasattr(grasp, "label") else torch.zeros(a.shape[0], 2, dtype=torch.bool, device=a.device)
-                a = torch.cat((a, close.float() * 2.0 - 1.0), -1)
+                a = torch.cat((a, (close.float() * 2.0 - 1.0) * 4.0), -1)  # (+-4: g = 0.9997 / 0.0003 with the grip strength, tau 0.5)
             return a
     free_q, joint_q = reader.free_q, reader.joint_q
     weights0 = mb._motion_weights.clone()

@@ -4,9 +4,11 @@ the simulation, the world-model context of the hold and the ``grip_state`` obser
 The hold is no world-model output: it is a deterministic function of the grip action, the grip points of the (imagined) state and the bars of the env's
 terrain, so the imagination applies ``grasp.policy_grip_rule`` (engage / release, once per env step, before the world-model step) and ``grasp.grip_slip``
 (after it: the simulation tests the slip every substep, the imagination on the end state) to its own states. The world model sees the hold through its
-context (``ctx``: held and the spring vector anchor - grip point in the pelvis frame, 8 entries; it learns the pull of the spring from the real transitions,
-whose context is the hold the simulation used, ``PolicyGrasp.step_held`` / ``step_anchor``). Hold state = (held (B, 2) bool, anchor (B, 2, 3) world,
-bar (B, 2) long, cooldown (B, 2) long env steps).
+context (``ctx``: the hold m = held x grip strength g and the spring vector m R_pelvis^T (anchor - grip point), 8 entries; it learns the pull of the spring
+from the real transitions, whose context is the hold the simulation used, ``PolicyGrasp.step_held`` / ``step_anchor`` and the step's grip action). With the
+grip strength (``PolicyGraspCfg.soft``) g = sigmoid(a / tau) is differentiable in the policy's grip action: the imagination's gradient reaches it through
+the world-model context and the rewards ``track_grasp`` / ``grip_effort`` (:meth:`GripModel.hold`). Hold state = (held (B, 2) bool = attached, anchor
+(B, 2, 3) world, bar (B, 2) long, cooldown (B, 2) long env steps).
 
 Without a live policy grasp in the env (no grippable bar in the dataset) the model is inactive: nothing is held, the observation and the context are zero.
 """
@@ -16,14 +18,14 @@ from __future__ import annotations
 import torch
 
 from instinct_mj.rl.supermimic.rotations import mv
-from instinct_mj.tasks.acp.grasp import PolicyGrasp, grip_obs_noise, grip_observation, grip_slip, nearest_bar, policy_grip_rule
+from instinct_mj.tasks.acp.grasp import PolicyGrasp, grip_obs_noise, grip_observation, grip_slip, grip_strength, nearest_bar, policy_grip_rule
 
 from .motion import PELVIS
 from .robot_profile import CONTACT_BODIES
 
 HANDS = (CONTACT_BODIES.index("left_hand"), CONTACT_BODIES.index("right_hand"))
 WM_CTX_DIM = 8
-"""World-model context of the hold: held (2), R_pelvis^T (anchor - grip point) of the holding hands (2 x 3)."""
+"""World-model context of the hold: m = held x g (2), m R_pelvis^T (anchor - grip point) (2 x 3)."""
 
 
 class GripModel:
@@ -105,15 +107,24 @@ class GripModel:
         held, cooldown, _ = grip_slip(self.cfg, held, anchor, p, cooldown, self.delay)
         return held, anchor, torch.where(held, bar, torch.full_like(bar, -1)), cooldown
 
-    def wm_context(self, held: torch.Tensor, anchor: torch.Tensor, fk) -> torch.Tensor:
-        """(B, 8) context of the hold used during a step from the state of ``fk``: held, then R_pelvis^T (anchor - grip point) of the holding hands
-        (differentiable in the state; zeros for the free hands)."""
+    def strength(self, command: torch.Tensor) -> torch.Tensor:
+        """Grip strength g (B, 2) of the grip actions (``grasp.grip_strength``; differentiable with the grip strength, 0 / 1 otherwise)."""
+        return grip_strength(self.cfg, command)
+
+    def hold(self, held: torch.Tensor, command: torch.Tensor) -> torch.Tensor:
+        """The hold m = held x g (B, 2) of the hands (float): the scale of their spring force, the input of ``track_grasp`` / ``grip_effort``."""
+        return held.to(command.dtype) * self.strength(command)
+
+    def wm_context(self, held: torch.Tensor, anchor: torch.Tensor, fk, command: torch.Tensor) -> torch.Tensor:
+        """(B, 8) context of the hold used during a step from the state of ``fk`` with the grip actions ``command``: m = held x g, then m R_pelvis^T (anchor -
+        grip point) (differentiable in the state and, with the grip strength, in the command; zeros for the free hands)."""
         if not self.active:
             return torch.zeros(fk[0].shape[0], WM_CTX_DIM, device=fk[0].device, dtype=fk[0].dtype)
         p, _ = self.grip_points(fk)
         R = fk[1][:, PELVIS]
-        e = mv(R.transpose(-1, -2).unsqueeze(1), anchor.detach() - p) * held.unsqueeze(-1).to(p.dtype)
-        return torch.cat((held.to(p.dtype), e.flatten(1)), -1)
+        m = self.hold(held, command.to(p.dtype))
+        e = mv(R.transpose(-1, -2).unsqueeze(1), anchor.detach() - p) * m.unsqueeze(-1)
+        return torch.cat((m, e.flatten(1)), -1)
 
     def observation(self, held: torch.Tensor, fk, cand: torch.Tensor, origin: torch.Tensor, est_yaw: torch.Tensor, noisy: bool = True) -> torch.Tensor:
         """``grip_state`` of an imagined state (``fk``; the estimated pelvis heading ``est_yaw``), as the env's term (``noisy``: its vector noise)."""
