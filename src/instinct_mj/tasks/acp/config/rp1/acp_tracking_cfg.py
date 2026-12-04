@@ -338,12 +338,18 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     """The terminations are the robust evaluation's success test: fall, pelvis xy or height > 1.0 m, xy >= 0.5 m or height >= 0.25 m at the clip end (``ACP_EVAL_TERMS``, on by default; 0 = the tracking terminations; the height
     since 2026-12-02, ``ACP_EVAL_Z=0`` drops it,
     ``acp_cfg.apply_eval_terminations``). Stage 2 inherits it and Stage 3 applies it to its reference envs (2026-12-02: one failure definition in all three stages)."""
+    stage1_terms: bool = field(default_factory=acp_cfg.stage1_terminations_from_env)
+    """Stage 1 only (2026-12-04, ``ACP_STAGE1_TERMS``, on by default; Stage 2 sets it off, Stage 3 never reads it): with ``eval_terminations`` the terminations are the
+    colleague's PartyMimic ones (``acp_cfg.apply_stage1_terminations``: height 0.25 m, tilt 0.8, pelvis xy 0.5 m) instead of the robust evaluation's failure set."""
     run_name: str = "rp1AcpTrackV1"
 
     def __post_init__(self):
         apply_rp1_terms(self)
         if self.eval_terminations:
-            acp_cfg.apply_eval_terminations(self)
+            if self.stage1_terms:
+                acp_cfg.apply_stage1_terminations(self)
+            else:
+                acp_cfg.apply_eval_terminations(self)
         _set_motion_terrain(self)
         if isinstance(self.grasp, FingerGraspCfg):
             apply_finger_grasp(self)
@@ -357,6 +363,8 @@ class RP1AcpStage2V1EnvCfg(RP1AcpTrackV1EnvCfg):
     (``eval_terminations`` from ``ACP_EVAL_TERMS``, inherited; until 2026-12-02 Stage 2 forced the tracking terminations)."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=2048))
+    stage1_terms: bool = False
+    """Stage 2 fails as Stage 3 and the robust evaluation (``apply_eval_terminations``), not as Stage 1 (``ACP_STAGE1_TERMS`` is not read)."""
     episode_length_s: float = 26.0
     """26 s (20 s until 2026-12-02): the planner learns from episodes that start in the first 10 % of a clip and reach 90 % of it
     (``hindsight.episode_success_reference``); the longest v14 clips (ladder, up to 24.5 s; 25 clips > 20 s) need 22.1 s for that. The planner

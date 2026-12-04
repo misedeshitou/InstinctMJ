@@ -83,8 +83,8 @@ def main() -> None:
     cfg = load_env_cfg(args.task)
     cfg.scene.num_envs = args.num_envs
     cfg.episode_length_s = 120.0  # the episodes last until the clip end
-    if not getattr(cfg, "eval_terminations", False):  # the failure set of training (ACP_EVAL_TERMS), also for a task built with the tracking terminations
-        print(f"[eval] {args.task}: the task has the tracking terminations (ACP_EVAL_TERMS=0); evaluating with the failure set of training instead", flush=True)
+    if not getattr(cfg, "eval_terminations", False) or getattr(cfg, "stage1_terms", False):  # the failure set of Stages 2 / 3 (the robust evaluation), also for a task built with the tracking / Stage 1 terminations
+        print(f"[eval] {args.task}: the task has the tracking / Stage 1 terminations (ACP_EVAL_TERMS=0 or ACP_STAGE1_TERMS); evaluating with the failure set of Stages 2 / 3 instead", flush=True)
         acp_cfg.apply_eval_terminations(cfg)
     if paper:
         cfg.disable_randomization()  # no physics / sensor / odometry randomization, no pose and joint reset noise

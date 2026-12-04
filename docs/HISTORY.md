@@ -33,6 +33,18 @@
 
 ### 2026-12-04
 
+#### Stage 1 终止条件和同事一致；Stage 2 / 3 的摔倒倾斜阈值改成同事的（未提交）
+- 改动：
+  - RP1 Stage 1（`Instinct-ACP-Track-RP1-v1`）的失败条件换成同事 PartyMimic 的默认（`partymimic/acp/mdp.py` `TermCfg`）：骨盆高度 `|z − z_ref|` > 0.25 m（`base_pos_too_far`）、倾斜 `|R_zz − R_zz_ref|` > 0.8（`base_pg_too_far`）、骨盆水平距离 > 0.5 m（`base_xy_too_far`），每步和同一时刻的参考帧比较（窗口 0）。脚终止 `foot_pos_too_far`、躯干 `contact_violation` 关掉（阈值 `UNREACHABLE`，runner 仍记录），`pelvis_fall` 和片段结束处的两项不注册。入口 `acp_env_cfg.apply_stage1_terminations`。
+  - Stage 2 / 3 保持我们的距离检查（`apply_eval_terminations`：任何时刻骨盆水平 / 竖直 > 1.0 m，片段结束时水平 > 0.5 m、竖直 > 0.25 m），摔倒 `pelvis_fall` 的倾斜判据改成同事的 `|R_zz − R_zz_ref|` > 0.8（原来是固定 70° 倾斜、参考更倾斜时放宽 20°）。高度判据（骨盆低于 0.4 m，参考更低时放宽）不变。`FailureSpec.fall_tilt_deg / ref_tilt_margin_deg` 换成 `fall_tilt`，`failure.fall_limits` 只返回高度限。
+  - `eval_tracker` 对 Stage 1 任务也套用 Stage 2 / 3 的评测失败集，鲁棒评测的成功判据不随 Stage 1 的训练终止变。
+  - 新增仓库根目录 `AGENTS.md`：改代码和调试默认在服务器上，以及上面的终止条件约定。
+- 原因：Stage 1 和同事的实验对齐，方便直接比较；摔倒的倾斜判据和同事的阈值写成一样，Stage 2 / 3 的距离检查保留我们的。
+- 开关 / 默认：`ACP_STAGE1_TERMS`（默认 1，只在 `ACP_EVAL_TERMS=1` 时生效）；`ACP_STAGE1_TERMS=0` 时 Stage 1 和 Stage 2 / 3 一样用评测失败集；`ACP_EVAL_TERMS=0` 仍是旧的跟踪终止集（含脚 0.5 m 和躯干接触）。Stage 2 配置 `stage1_terms=False`，不读这个变量。摔倒倾斜没有开关（旧的 70° 判据已删）。
+- 验证：py_compile 通过；4090-9 CPU 上构造 RP1 Stage 1 / 2 / 3 任务 cfg（ACP_DATASET=v16）：Stage 1 只有 base_pos_too_far 0.25、base_pg_too_far 0.8、base_xy_too_far 0.5（脚终止关），Stage 2 / 3 是评测失败集且 pelvis_fall 的 fall_tilt=0.8；fall_ratio 小张量测试（直立参考：倾斜 70° 不触发、80° 触发；骨盆 0.3 m 触发、参考同样 0.3 m 不触发）；4090-48-1 GPU 2 上 Stage 1（Instinct-ACP-Track-RP1-v1，ladder-only 数据集，512 env）跑 60 次迭代无报错。没跑 Stage 2 / 3 的训练和 eval_tracker（只验证了 cfg 和失败判据）。
+- 实验效果：待补（Stage 1 / 2 / 3 用新终止条件训练后补，对照 v24 上用旧终止条件的 run）。
+- 注意：新的摔倒倾斜判据对称，和同事一样：机器人比参考更直立、R_zz 差超过 0.8 也算摔倒（例如参考躺平或接近躺平、机器人却直立），这和旧判据不同（旧的只看机器人本身是否倾斜）；参考直立时，机器人倾斜约 80° 以上才触发，比原来的 70° 略松。get_up 类参考片段上的影响要看 Stage 2 / 3 的评测数字。
+
 #### 采样器先验改为按"权重 × 时长"分配；训练集换成 v24（642c666）
 - 改动：
   - `ReturnBins` 的片段权重先验从 `base_b = w_c / n_c` 改成 `base_b ∝ w_c`：片段的每个 1 s bin 都拿到片段权重，所以一个片段的先验质量 = 权重 × bin 数（时长），一个来源的占比 = Σ 权重 × 时长。这个先验同时是 explore 那一半和聚焦项的先验。

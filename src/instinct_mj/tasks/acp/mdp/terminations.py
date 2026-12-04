@@ -113,14 +113,13 @@ def pelvis_fall(
     env: ManagerBasedRlEnv,
     command_name: str,
     fall_z: float = 0.4,
-    fall_tilt_deg: float = 70.0,
+    fall_tilt: float = 0.8,
     ref_z_margin: float = 0.15,
-    ref_tilt_margin_deg: float = 20.0,
 ) -> torch.Tensor:
     """The robot fell, however well it tracks (``ACP_EVAL_TERMS``, ``acp_env_cfg.apply_eval_terminations``): the pelvis is lower than ``fall_z`` above the motion origin
-    (the ground of the clip terrain) or tilted more than ``fall_tilt_deg`` from upright, as ``replay_episodes --free``. Where the reference itself is
-    that low / tilted the limits follow it (``failure.fall_limits``)."""
-    return failure_fired(env, command_name, "pelvis_fall", fall_z=fall_z, fall_tilt_deg=fall_tilt_deg, ref_z_margin=ref_z_margin, ref_tilt_margin_deg=ref_tilt_margin_deg)
+    (the ground of the clip terrain; lower where the reference itself is lower, ``failure.fall_limits``) or its upright cosine differs from the reference's by more than
+    ``fall_tilt`` (``|R_zz - R_zz_ref|``, the colleague's tilt threshold, 2026-12-04)."""
+    return failure_fired(env, command_name, "pelvis_fall", fall_z=fall_z, fall_tilt=fall_tilt, ref_z_margin=ref_z_margin)
 
 
 def reference_at_last_frame(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:

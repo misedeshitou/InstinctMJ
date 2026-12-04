@@ -13,7 +13,6 @@ code on the pelvis pose (rotation matrices; the env passes its quaternions as ma
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import torch
@@ -41,13 +40,13 @@ class FailureSpec:
     50 cm box pass); None: not registered (``ACP_EVAL_Z=0``)."""
     fall_z: float = 0.4
     """``pelvis_fall``: pelvis height above the clip ground below which the robot fell [m] (lowered where the reference is lower, ``fall_limits``)."""
-    fall_tilt_deg: float = 70.0
-    """``pelvis_fall``: pelvis tilt from upright above which the robot fell [deg] (raised where the reference is more tilted)."""
+    fall_tilt: float = 0.8
+    """``pelvis_fall``: the robot fell when the pelvis upright cosine differs from the reference's by more than this, ``|R_zz - R_zz_ref|`` (since 2026-12-04 the
+    tilt threshold of the colleague's PartyMimic / SuperMimic ``base_pg_too_far`` (z only); until then a fixed 70 deg tilt that followed the reference + 20 deg)."""
     ref_z_margin: float = 0.15
-    ref_tilt_margin_deg: float = 20.0
 
     def fall_params(self) -> dict:
-        return dict(fall_z=self.fall_z, fall_tilt_deg=self.fall_tilt_deg, ref_z_margin=self.ref_z_margin, ref_tilt_margin_deg=self.ref_tilt_margin_deg)
+        return dict(fall_z=self.fall_z, fall_tilt=self.fall_tilt, ref_z_margin=self.ref_z_margin)
 
 
 @dataclass
@@ -104,22 +103,19 @@ def foot_error(s: FailureInputs, frame: str = "world") -> torch.Tensor:
     return (local - local_ref).norm(dim=-1).max(-1).values
 
 
-def fall_limits(z_ref: torch.Tensor, cos_ref: torch.Tensor, fall_z: float, fall_tilt_deg: float, ref_z_margin: float, ref_tilt_margin_deg: float):
-    """Limits of ``pelvis_fall`` from the reference pelvis height above the clip ground and its upright cosine R_zz: (pelvis height limit, R_zz limit).
-    Where the reference itself is low / tilted the limit follows it: ``min(fall_z, z_ref - ref_z_margin)``, ``max(fall_tilt_deg, tilt_ref + ref_tilt_margin_deg)``
-    (LAFAN crouches down to 0.29 m, the lean-40 ladder clips tilt 76 deg)."""
-    z_lim = torch.clamp(z_ref - ref_z_margin, max=fall_z)
-    tilt_ref = torch.rad2deg(torch.acos(cos_ref.clamp(-1.0, 1.0)))
-    cos_lim = torch.cos(torch.deg2rad(torch.clamp(tilt_ref + ref_tilt_margin_deg, min=fall_tilt_deg, max=180.0)))
-    return z_lim, cos_lim
+def fall_limits(z_ref: torch.Tensor, fall_z: float, ref_z_margin: float) -> torch.Tensor:
+    """Pelvis height limit of ``pelvis_fall`` from the reference pelvis height above the clip ground: ``min(fall_z, z_ref - ref_z_margin)`` (where the reference
+    itself is low the limit follows it: LAFAN crouches down to 0.29 m)."""
+    return torch.clamp(z_ref - ref_z_margin, max=fall_z)
 
 
-def fall_ratio(s: FailureInputs, fall_z: float, fall_tilt_deg: float, ref_z_margin: float, ref_tilt_margin_deg: float) -> torch.Tensor:
-    """``pelvis_fall`` as a ratio: 1 + the larger normalized excess of the pelvis height below its limit (/ ``fall_z``) and of the upright cosine below its
-    limit (/ (1 - cos ``fall_tilt_deg``)); above 1 = fallen (pelvis lower than the limit OR more tilted), 1 at a limit."""
-    z_lim, cos_lim = fall_limits(s.p_ref[..., 2] - s.z0, s.R_ref[..., 2, 2], fall_z, fall_tilt_deg, ref_z_margin, ref_tilt_margin_deg)
+def fall_ratio(s: FailureInputs, fall_z: float, fall_tilt: float, ref_z_margin: float) -> torch.Tensor:
+    """``pelvis_fall`` as a ratio: 1 + the larger of the normalized excess of the pelvis height below its limit (/ ``fall_z``) and of the upright-cosine error
+    ``|R_zz - R_zz_ref|`` above ``fall_tilt`` (error / ``fall_tilt`` - 1); above 1 = fallen (pelvis lower than the limit OR tilted away from the reference's
+    by more than ``fall_tilt``), 1 at a limit."""
+    z_lim = fall_limits(s.p_ref[..., 2] - s.z0, fall_z, ref_z_margin)
     dz = (z_lim - (s.p[..., 2] - s.z0)) / fall_z
-    dc = (cos_lim - s.R[..., 2, 2]) / (1.0 - math.cos(math.radians(fall_tilt_deg)))
+    dc = (s.R[..., 2, 2] - s.R_ref[..., 2, 2]).abs() / fall_tilt - 1.0
     return 1.0 + torch.maximum(dz, dc)
 
 
@@ -134,7 +130,7 @@ def term_ratio(name: str, params: dict, s: FailureInputs) -> torch.Tensor:
     if name == "foot_pos_too_far":
         return foot_error(s, params.get("frame", "world")) / params["distance_threshold"]
     if name == "pelvis_fall":
-        return fall_ratio(s, params["fall_z"], params["fall_tilt_deg"], params["ref_z_margin"], params["ref_tilt_margin_deg"])
+        return fall_ratio(s, params["fall_z"], params["fall_tilt"], params["ref_z_margin"])
     if name == "clip_end_xy_far":
         return torch.where(s.at_end, xy_error(s.p, s.p_ref) / params["distance_threshold"], torch.zeros_like(s.p[..., 0]))
     if name == "clip_end_z_far":

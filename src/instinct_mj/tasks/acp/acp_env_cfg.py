@@ -516,6 +516,18 @@ def eval_terminations_from_env() -> bool:
     raise ValueError(f"ACP_EVAL_TERMS={raw!r}: expected 1 / on or 0 / off")
 
 
+def stage1_terminations_from_env() -> bool:
+    """``ACP_STAGE1_TERMS`` (this process only, read when the config is built): the RP1 Stage 1 terminations are the colleague's PartyMimic ones
+    (``apply_stage1_terminations``). ON by default since 2026-12-04 (unset / "1" / "on"), only with ``ACP_EVAL_TERMS`` on (``ACP_EVAL_TERMS=0`` = the older
+    tracking terminations of ``make_terminations``); "0" / "off": Stage 1 fails as Stages 2 / 3 (``apply_eval_terminations``). Stage 2 and 3 never read it."""
+    raw = os.environ.get("ACP_STAGE1_TERMS", "1").strip().lower()
+    if raw in ("1", "on", "true", "yes"):
+        return True
+    if raw in ("0", "off", "false", "no"):
+        return False
+    raise ValueError(f"ACP_STAGE1_TERMS={raw!r}: expected 1 / on or 0 / off")
+
+
 def eval_height_from_env() -> bool:
     """``ACP_EVAL_Z`` (this process only, read when the config is built): the pelvis height failures of ``apply_eval_terminations`` (on by default since
     2026-12-02; "0" / "off": the terminations of the runs started before, horizontal only)."""
@@ -532,9 +544,25 @@ def eval_failure_spec() -> failure.FailureSpec:
     return failure.FailureSpec() if eval_height_from_env() else failure.FailureSpec(z_max=None, z_end=None)
 
 
+def apply_stage1_terminations(cfg: "AcpTrackEnvCfg") -> None:
+    """The RP1 Stage 1 terminations of the colleague (``partymimic/acp/mdp.py`` ``TermCfg`` defaults, window 0, no foot / torso term): pelvis height
+    ``|z - z_ref|`` > 0.25 m (``base_pos_too_far``, height only), tilt ``|R_zz - R_zz_ref|`` > 0.8 (``base_pg_too_far``, z only) and pelvis horizontal
+    distance > 0.5 m (``base_xy_too_far``), every step against the reference frame of the same time. ``foot_pos_too_far`` and ``contact_violation`` get
+    ``failure.UNREACHABLE`` (registered, the runner logs them; the imagination leaves them out); ``pelvis_fall`` and the clip-end terms are not registered.
+    Stages 2 / 3 use ``apply_eval_terminations`` (our distance checks, the fall with the same tilt threshold)."""
+    t = cfg.terminations
+    t["base_pos_too_far"].params.update(distance_threshold=0.25, height_only=True)
+    t["base_pg_too_far"].params.update(projected_gravity_threshold=0.8, z_only=True)
+    t["base_xy_too_far"].params["distance_threshold"] = 0.5
+    for name, key in (("foot_pos_too_far", "distance_threshold"), ("contact_violation", "threshold")):
+        t[name].params[key] = failure.UNREACHABLE
+    for name in ("pelvis_fall", "clip_end_xy_far", "clip_end_z_far"):
+        t.pop(name, None)
+
+
 def apply_eval_terminations(cfg: "AcpTrackEnvCfg", spec: failure.FailureSpec | None = None) -> None:
     """The ONE failure set of training (``ACP_EVAL_TERMS``, Stages 1 - 3) and of ``eval_tracker`` (which applies it in every evaluation): ``spec``
-    (default ``eval_failure_spec()``: ``failure.FailureSpec`` = fall, pelvis xy > 1.0 m or height > 1.0 m at any time, xy > 0.5 m or height > 0.25 m at the
+    (default ``eval_failure_spec()``: ``failure.FailureSpec`` = fall (pelvis lower than 0.4 m, or ``|R_zz - R_zz_ref|`` > 0.8 as the colleague's tilt), pelvis xy > 1.0 m or height > 1.0 m at any time, xy > 0.5 m or height > 0.25 m at the
     clip end; ``ACP_EVAL_Z=0`` drops the two height terms, the set of the runs started before 2026-12-02). ``pelvis_fall`` (fell, as ``replay_episodes --free``),
     ``base_xy_too_far`` at ``xy_max``, ``clip_end_xy_far`` at ``xy_end``, ``base_pos_too_far`` (height only) at ``z_max``, ``clip_end_z_far`` at ``z_end``
     (2026-12-02: 0.25 m, was 0.5 m: the v15 box50 climbs raise the reference pelvis only 0.33 - 0.47 m). The other tracking terminations (``base_pg_too_far``,
