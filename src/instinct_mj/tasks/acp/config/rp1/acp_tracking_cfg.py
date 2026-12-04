@@ -156,10 +156,16 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # TIME shares of the train split (user request 2026-12-03): LAFAN 15, stepstones 12, ladder 12, climb_yzq 12, parkour_v3 12, amass_stairs 10,
 # vault_yzq_stk4 10, beam 8 %; box50 / stairs_v1 share the other 9 % in their v20 ratio (7.3 / 1.7 %). 809 clips (train 725 / holdout 84).
 #
-# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v23 (current, 2026-12-03, build_v23.sh of the folder): the clips of v21, target
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v23 (2026-12-03, build_v23.sh of the folder): the clips of v21, target
 # TIME shares of the train split (user request 2026-12-03): LAFAN 15, ladder 13.4, amass_stairs 13.1, stepstones 12, climb_yzq 12, parkour_v3 12,
 # vault_yzq_stk4 10, beam 8 %; box50 / stairs_v1 share the other 4.5 % in their v20 ratio (3.7 / 0.8 %). 809 clips (train 725 / holdout 84).
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v23"
+#
+# parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v24 (current, 2026-12-04, build_v24.sh of the folder, derived from v23 with motions /
+# terrains symlinked to it): v23 without the 89 climb_yzq clips php_highclimb / php_lowclimb / climbing_up_down (user request 2026-12-04); their
+# time share (6.6 %) goes to ladder (clip weights x1.49), every other clip keeps its v23 weight. Time shares (weight x duration, the sampler prior
+# with return_clip_weights_by_time): ladder 20.1, LAFAN 15, amass_stairs 12.9, stepstones 12.2, parkour_v3 11.9, vault 10, beam 7.9, climb_yzq 5.4,
+# box50 3.7, stairs_v1 0.8 %. 720 clips, no train / holdout split.
+MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v24"
 
 
 def motion_folder() -> str:

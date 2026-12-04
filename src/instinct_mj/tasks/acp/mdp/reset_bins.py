@@ -91,7 +91,7 @@ class ReturnBins(ResetBins):
     explore / B + (1 - explore - keep) softmax(-steepness V / v_max) + keep effort / sum(effort), effort = the summed square of each bin's focus. Unmeasured bins read v_max."""
 
     def __init__(self, motion_buffer, num_envs: int, device, max_return: float, gamma: float = 0.99, horizon: int = 20, memory: int = 256, steepness: float = 25.0,
-                 explore: float = 0.5, keep: float = 0.1, clip_weights: torch.Tensor | None = None):
+                 explore: float = 0.5, keep: float = 0.1, clip_weights: torch.Tensor | None = None, clip_weights_by_time: bool = True):
         super().__init__(motion_buffer, num_envs, device, max_return, v2=True, difficulty_k=0.0)
         self.gamma = gamma
         assert explore + keep < 1.0, "explore + keep must leave room for the focus"
@@ -99,13 +99,14 @@ class ReturnBins(ResetBins):
         nb = len(self.bin_clip)
         self.num_bins_clip = torch.bincount(self.bin_clip, minlength=self.num_clips)
         self.bin_offset = torch.cumsum(self.num_bins_clip, 0) - self.num_bins_clip
-        # prior of the bins (``return_clip_weights``): uniform (official) or the clip weights spread over the clip's bins
+        # prior of the bins (``return_clip_weights``): uniform (official), or the clip weight on every bin of the clip (``clip_weights_by_time``: a clip's mass is
+        # weight x length), or the clip weight spread over the clip's bins (a clip's mass is its weight)
         if clip_weights is None:
             self.base, self.log_base = torch.full((nb,), 1.0 / nb, device=device), None
         else:
             w = torch.as_tensor(clip_weights, dtype=torch.float32, device=device).clamp(min=0.0)
             assert len(w) == self.num_clips and bool(w.sum() > 0), "clip_weights: one non-negative weight per clip, not all zero"
-            base = (w / self.num_bins_clip.clamp(min=1))[self.bin_clip]
+            base = w[self.bin_clip] if clip_weights_by_time else (w / self.num_bins_clip.clamp(min=1))[self.bin_clip]
             self.base = base / base.sum()
             self.log_base = self.base.clamp(min=1e-30).log()
             self.bin_p = self.base.clone()  # the first resets (before any value is measured) follow the clip weights

@@ -18,7 +18,8 @@ training.
 Both outputs are folders like the source: ``metadata.yaml`` with the selected motion entries (all fields kept) and only the terrains they use
 (new consecutive ``terrain_id``s), ``motions`` / ``terrains`` are symlinks to the source folders (nothing is copied), and ``SPLIT.txt``
 records the source, its ``metadata.yaml`` sha256, the options and the held-out takes. The clip weights of the training part are rescaled
-per source so that every source keeps its share of the total weight (the sampling shares of ``return_clip_weights``; ``--no-rescale`` keeps them). Train on the split with ``ACP_DATASET=<out>/<name>_train``
+per source so that every source keeps its total weight (``--no-rescale`` keeps them); with the time prior of ``return_clip_weights_by_time`` a source's
+sampling share is its total weight x the mean duration of its training clips. Train on the split with ``ACP_DATASET=<out>/<name>_train``
 (read by the G1 / RP1 task configs, see ``acp_tracking_cfg.motion_folder``).
 """
 

@@ -8,7 +8,7 @@ The motions (with their ``.contacts.npz`` sidecars) and the terrains (STL, ``geo
 ``--weights``: a sampling weight per source, multiplied into the ``weight`` of each of its motions (default 1, i.e. every clip equally likely).
 ``SOURCES.txt`` records the source folders and their ``metadata.yaml`` sha256.
 ``--exclude a,b,...``: clips (names without .npz) left out; the remaining clips of their source get their weights scaled so the source keeps its
-total weight (its sampling share stays the same).
+total weight (with the time prior of ``return_clip_weights_by_time`` its sampling share is total weight x mean duration of the kept clips).
 ``--link``: symlink the motion / terrain files (to their resolved paths) instead of copying them; the sources must then stay in place (pack the
 result with ``tar -h``).
 """

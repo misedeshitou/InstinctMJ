@@ -485,10 +485,12 @@ class ACPRunner:
             g_max = sum(max(w_, 0.0) for w_ in self.mdp.w.values()) * self.mdp.dt / (1 - c["gamma"])
             self.reset_bins = self.episode_start().enable_return_bins(g_max, gamma=c["gamma"], horizon=c["return_horizon"], memory=c["return_memory"], steepness=c["return_steepness"],
                                                                       explore=c["return_explore"], keep=c["return_keep"],
-                                                                      clip_weights=self.clip_weights if c.get("return_clip_weights", False) else None)  # fmt: skip
+                                                                      clip_weights=self.clip_weights if c.get("return_clip_weights", False) else None,
+                                                                      clip_weights_by_time=c.get("return_clip_weights_by_time", True))  # fmt: skip
             if c.get("return_clip_weights", False):
                 shares = {n: float(self.reset_bins.base[self.clip_family[self.reset_bins.bin_clip] == i].sum()) for i, n in enumerate(self.family_names)}
-                print("[bins] clip-weight prior, base share by source: " + ", ".join(f"{n} {100 * s:.1f} %" for n, s in shares.items()), flush=True)
+                how = "weight x length" if c.get("return_clip_weights_by_time", True) else "weight per clip"
+                print(f"[bins] clip-weight prior ({how}), base share by source: " + ", ".join(f"{n} {100 * s:.1f} %" for n, s in shares.items()), flush=True)
         # The env reward feeds the reset bins (V_b) and the Stage 2 / 3 reward sync only; the actor and the critic train on the imagined rewards. A run without bins and without a planner
         # has neither, so the env's reward manager is not evaluated there (~18 % of a collection step at 2048 envs, mostly the SDF contact of track_contact_label). The env reward is not logged.
         self.env_reward = self.uses_env_reward()
