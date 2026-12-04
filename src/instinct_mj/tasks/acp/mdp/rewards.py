@@ -237,8 +237,9 @@ def track_contact_target(env: ManagerBasedRlEnv, command_name: str, sigma: float
 def contact_target_distance(err: torch.Tensor, mask: torch.Tensor, axis_weights, clip: float) -> torch.Tensor:
     """sum_b m_b sum_a w_a min(|e_ba|, clip) / max(1, sum_b m_b) of the link-target errors ``err`` (..., 9, 3) (world x, y, z) and mask (..., 9): the
     value of ``contact_target_dist`` (the env term and the runner's imagination both use this)."""
-    w = torch.as_tensor(axis_weights, dtype=err.dtype, device=err.device)
-    d = (err.abs().clamp(max=clip) * w).sum(-1)
+    e = err.abs().clamp(max=clip)
+    # Python-float weights: building a tensor from host data would be a host-to-device copy, which a CUDA graph capture (Stage 3) rejects.
+    d = (e * axis_weights.to(e)).sum(-1) if torch.is_tensor(axis_weights) else sum(float(w) * e[..., i] for i, w in enumerate(axis_weights))
     m = mask.to(err.dtype)
     return (d * m).sum(-1) / m.sum(-1).clamp(min=1.0)
 
