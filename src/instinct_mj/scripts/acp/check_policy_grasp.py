@@ -9,8 +9,13 @@ the reference hand holds a bar" (with a share of random flips, so that releases 
 2. slip: the env's hold after the step vs ``GripModel.slip`` on the real end state (the env tests every substep, the imagination the end state: the
    agreement is reported, not required to be exact);
 3. ``grip_state`` (noise-free): the env's ``PolicyGrasp.observation`` vs ``GripModel.observation`` of the real end state: within 1 mm;
-4. ``track_grasp``: the reference label of the env vs ``GripModel.label``, and the env's reward term vs ``grasp_match`` of the imagined hold;
-5. the dimensions: 26 actions, the policy observation of ``AcpDims``, the world-model context (+8).
+4. ``track_grasp``: the reference label of the env vs ``GripModel.label``, and the env's reward term vs ``grasp_match`` of the imagined hold m = held x g
+   (``grip_effort`` likewise, with the grip strength);
+5. the dimensions: 26 actions, the policy observation of ``AcpDims``, the world-model context (+8);
+6. with the grip strength (``PolicyGraspCfg.soft``, default): the grip force of every hand within g ``max_force``, and the gradient of the world-model
+   context and of ``track_grasp`` with respect to the grip actions is non-zero on the attached hands (the imagination reaches the grip action).
+
+With the grip strength a share of the grip actions is drawn at random (``--random``, N(0, 1.5^2)) so that loose / partial grips occur.
 
     ACP_DATASET=<dataset with ladder clips> python -m instinct_mj.scripts.acp.check_policy_grasp [--num-envs 64] [--steps 300]
 """
@@ -24,7 +29,7 @@ import torch
 import instinct_mj.tasks  # noqa: F401  (registers the tasks)
 from instinct_mj.rl import InstinctRlVecEnvWrapper
 from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
-from instinct_mj.tasks.acp.mdp.rewards import grasp_match
+from instinct_mj.tasks.acp.mdp.rewards import grasp_match, grip_effort_of
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg
 
 TASK = "Instinct-ACP-Track-RP1-v1"
@@ -41,6 +46,7 @@ def main() -> None:
     parser.add_argument("--num-envs", type=int, default=64)
     parser.add_argument("--steps", type=int, default=300)
     parser.add_argument("--flip", type=float, default=0.05, help="share of the grip actions flipped at random")
+    parser.add_argument("--random", type=float, default=0.3, help="grip strength: share of the grip actions drawn from N(0, 1.5^2)")
     args = parser.parse_args()
     from instinct_mj.rl.acp.runner import ACPRunner
 
@@ -66,7 +72,9 @@ def main() -> None:
     act_idx = torch.tensor([joint_names.index(n) for n in act.target_names], device=device)
     sensor = env.scene["height_scanner"]
     N = env.num_envs
-    stats = dict(steps=0, engaged=0, held=0, held_mis=0, anchor_err=0.0, slip_agree=0, slip_n=0, obs_err=0.0, label_mis=0, rew_err=0.0, released=0)
+    soft = bool(getattr(g.cfg, "soft", False))
+    stats = dict(steps=0, engaged=0, held=0, held_mis=0, anchor_err=0.0, slip_agree=0, slip_n=0, obs_err=0.0, label_mis=0, rew_err=0.0, released=0,
+                 effort_err=0.0, force_excess=0.0, grad_ctx=0, grad_rew=0, grad_n=0, partial=0)
     for _ in range(args.steps):
         S = runner.reader.state()
         f, phase, origin = motion.current_frame()
@@ -77,6 +85,8 @@ def main() -> None:
         close = g.label().float() * 2.0 - 1.0
         flip = torch.rand_like(close) < args.flip
         a_g = torch.where(flip, -close, close)
+        if soft:  # crisp grips (g 0.99 / 0.01) and a share of random ones
+            a_g = torch.where(torch.rand_like(close) < args.random, 1.5 * torch.randn_like(close), 2.5 * a_g)
         a = torch.cat((a_j, a_g), -1)
         # imagination of the step's hold from the same state
         fk = kin.forward_all(*S)
@@ -106,8 +116,27 @@ def main() -> None:
         stats["obs_err"] = max(stats["obs_err"], float((o_im - o_env).abs().max()))
         lab_im, lab_env = grip.label(f1, phase1), g.label()
         stats["label_mis"] += int((lab_im != lab_env).sum())
+        m_im = grip.hold(gs2[0], a_g)  # the imagined hold m = held x g (the env's hold: post x g.g)
+        m_env = post.float() * g.g
         r_env = env.reward_manager._termwise_reward_buf["rewards"]["track_grasp"] / env.reward_manager.get_term_cfg("track_grasp").weight
-        stats["rew_err"] = max(stats["rew_err"], float((r_env - grasp_match(post, lab_env)).abs().max()))
+        stats["rew_err"] = max(stats["rew_err"], float((r_env - grasp_match(m_env, lab_env)).abs().max()))
+        if soft:
+            e_env = env.reward_manager._termwise_reward_buf["rewards"]["grip_effort"] / env.reward_manager.get_term_cfg("grip_effort").weight
+            stats["effort_err"] = max(stats["effort_err"], float((e_env - grip_effort_of(m_env)).abs().max()))
+            stats["force_excess"] = max(stats["force_excess"], float((g.core.force.norm(dim=-1) - g.g * g.cfg.max_force).max()))
+            both = gs2[0] & post
+            stats["partial"] += int((both & (g.g > 0.1) & (g.g < 0.9)).sum())
+            # gradient of the world-model context and of track_grasp w.r.t. the grip actions (the imagination's path to them)
+            a_req = a_g.clone().requires_grad_(True)
+            ctx = grip.wm_context(gs1[0], gs1[1], fk, a_req)
+            (gc,) = torch.autograd.grad(ctx.sum(), a_req)
+            a_req2 = a_g.clone().requires_grad_(True)
+            (gr,) = torch.autograd.grad(grasp_match(grip.hold(gs2[0], a_req2), lab_im).sum(), a_req2)
+            stats["grad_ctx"] += int(((gc.abs() > 0) & gs1[0]).sum())
+            stats["grad_rew"] += int(((gr.abs() > 0) & gs2[0]).sum())
+            stats["grad_n"] += int(gs1[0].sum())
+        else:
+            stats["rew_err"] = max(stats["rew_err"], float((grasp_match(m_im, lab_im) - grasp_match(post, lab_env)).abs().max()))
         stats["steps"] += 1
         done = env.termination_manager.dones
         if done.any():
@@ -121,6 +150,12 @@ def main() -> None:
     check(stats["obs_err"] < 1e-3, f"grip_state: max error {stats['obs_err']:.2e}")
     check(stats["label_mis"] == 0, f"reference hold label: {stats['label_mis']} mismatches")
     check(stats["rew_err"] < 1e-5, f"track_grasp: env term vs grasp_match max error {stats['rew_err']:.2e}")
+    if soft:
+        check(stats["effort_err"] < 1e-5, f"grip_effort: env term vs grip_effort_of max error {stats['effort_err']:.2e}")
+        check(stats["force_excess"] < 1e-3, f"grip force within g x max_force (max excess {stats['force_excess']:.2e} N)")
+        print(f"[check] attached hand-steps with a partial grip (0.1 < g < 0.9): {stats['partial']}", flush=True)
+        check(stats["grad_n"] > 0 and stats["grad_ctx"] == stats["grad_n"], f"world-model context: non-zero gradient to the grip action on {stats['grad_ctx']} / {stats['grad_n']} attached hand-steps")
+        check(stats["grad_rew"] > 0, f"track_grasp: non-zero gradient to the grip action on {stats['grad_rew']} attached hand-steps")
     wm_ctx = runner.wm.in_dim
     print(f"[check] world model input {wm_ctx}", flush=True)
     print("CHECK_POLICY_GRASP_OK", flush=True)

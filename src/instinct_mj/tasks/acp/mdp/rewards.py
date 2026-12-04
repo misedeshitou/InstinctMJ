@@ -254,20 +254,38 @@ def contact_target_dist(env: ManagerBasedRlEnv, command_name: str, axis_weights=
 
 
 def track_grasp(env: ManagerBasedRlEnv) -> torch.Tensor:
-    """Policy grasp (``ACP_GRASP=policy``): mean over the two hands of 1[the hand holds a bar == the reference hand holds a bar at the current reference
-    frame] (``grasp.PolicyGrasp``: ``core.held`` against the hold label of the clip). 1 without a live policy grasp (no hand holds, no label). The
-    imagination evaluates the same function of its hold state (``rl/acp/mdp.py``)."""
+    """Policy grasp (``ACP_GRASP=policy``): mean over the two hands of the match of the hand's hold m = attached x grip strength (``grasp.PolicyGrasp``:
+    ``core.held`` x ``g``; the 0 / 1 grasp: held) with the reference hand holding a bar at the current reference frame (:func:`grasp_match`). 1 without
+    a live policy grasp (no hand holds, no label). The imagination evaluates the same function of its hold state (``rl/acp/mdp.py``)."""
     from instinct_mj.tasks.acp.grasp import PolicyGrasp
 
     grasp = getattr(env, "grasp", None)
     if not isinstance(grasp, PolicyGrasp):
         return torch.ones(env.num_envs, device=env.device)
-    return grasp_match(grasp.core.held, grasp.label())
+    return grasp_match(grasp.core.held.float() * grasp.g, grasp.label())
+
+
+def grip_effort(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """Policy grasp with the grip strength (``PolicyGraspCfg.soft``): mean over the two hands of m^2, m = attached x grip strength (the grip force spent;
+    a negative weight). 0 without a live policy grasp."""
+    from instinct_mj.tasks.acp.grasp import PolicyGrasp
+
+    grasp = getattr(env, "grasp", None)
+    if not isinstance(grasp, PolicyGrasp):
+        return torch.zeros(env.num_envs, device=env.device)
+    return grip_effort_of(grasp.core.held.float() * grasp.g)
 
 
 def grasp_match(held: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
-    """``track_grasp`` of the hold flags (N, 2) and the reference hold labels (N, 2)."""
-    return (held == label).float().mean(-1)
+    """``track_grasp`` of the holds m (N, 2) in [0, 1] (0 / 1 flags: 1[held == label]) and the reference hold labels (N, 2): mean over the hands of
+    label m + (1 - label) (1 - m)."""
+    m, lab = held.float(), label.float()
+    return (lab * m + (1 - lab) * (1 - m)).mean(-1)
+
+
+def grip_effort_of(held: torch.Tensor) -> torch.Tensor:
+    """``grip_effort`` of the holds m (N, 2): mean over the hands of m^2."""
+    return (held.float() ** 2).mean(-1)
 
 
 def joint_pos_limits_clipped(

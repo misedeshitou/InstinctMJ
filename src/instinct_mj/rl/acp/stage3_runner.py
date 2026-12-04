@@ -346,7 +346,7 @@ class ACPStage3Runner(ACPRunner):
                 a, S, fk, logits, hard = self.step_wm(*step_args)
             if grip is not None:
                 gs = grip.slip(gs, fk)
-                Held.append(gs[0])
+                Held.append(grip.hold(gs[0], a[:, self.dims.grip]))
             if self.wm_contact_feedback:
                 wm_contact0 = torch.sigmoid(logits)
             a_prev2, a_prev = a_prev, a

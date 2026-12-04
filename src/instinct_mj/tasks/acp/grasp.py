@@ -525,6 +525,26 @@ class PolicyGraspCfg(GraspCfg):
     obs_noise: float = 0.02
     """Uniform noise half-width of the observed bar vector (only where it is given) [m]."""
     goal_bar_types: tuple[str, ...] = ("ladder",)
+    soft: bool = True
+    """Grip strength (default since 2026-12-04; ``ACP_GRASP_SOFT=0``: the 0 / 1 close / open of 4078904). The grip action sets the strength
+    g = sigmoid(a / ``grip_tau``) in (0, 1) of a hand; the whole spring-damper, its cap included, is scaled by g (stiffness g k, damping g c, cap g
+    ``max_force``), so the force, the world-model context and the rewards are smooth in the action and the imagination's gradient reaches it. A hand
+    attaches (anchor) whenever it comes within the engage range of a bar slower than ``engage_speed`` (not in the slip cooldown), whatever g;
+    while g < ``loose_grip`` its anchor follows the hand (re-placed on the nearest bar every env step, released cleanly out of range); a hand at
+    g >= ``loose_grip`` keeps its anchor until it slips (``break_dist``: with g < 1 the hand holds at most g ``max_force``)."""
+    grip_tau: float = 0.5
+    """Temperature of the grip strength (a = +-1.5 tau ~ g = 0.05 / 0.95; ``ACP_GRIP_TAU``)."""
+    loose_grip: float = 0.1
+    """Below this grip strength the anchor follows the hand (see ``soft``)."""
+    effort_weight: float = -0.5
+    """Weight of the reward ``grip_effort`` = mean over the hands of (attached g)^2 (the grip force spent; ``ACP_GRIP_EFFORT``; soft only)."""
+
+
+def grip_strength(cfg, command: torch.Tensor) -> torch.Tensor:
+    """Grip strength g (N, H) of the grip actions: sigmoid(a / ``grip_tau``) (``PolicyGraspCfg.soft``), else 1[a > 0] (the 0 / 1 grasp)."""
+    if getattr(cfg, "soft", False):
+        return torch.sigmoid(command / cfg.grip_tau)
+    return (command > 0).to(command.dtype)
 
 
 def nearest_bar(p: torch.Tensor, cand: torch.Tensor, origin: torch.Tensor, center, rot, half, kind):
@@ -547,11 +567,23 @@ def policy_grip_rule(cfg: PolicyGraspCfg, r_hand: torch.Tensor, command: torch.T
     """One env step of the policy grasp (the simulation, ``PolicyGrasp.prepare``, and the imagination, ``rl/acp/grip.py``, both call it).
     ``command`` (N, H) the grip action (> 0: close), ``held`` (N, H) bool / ``anchor`` (N, H, 3) / ``bar`` (N, H) / ``cooldown`` (N, H) env steps: the hold
     before the step, ``v`` (N, H, 3) the grip point velocity, ``near`` / ``q`` / ``n`` / ``d``: :func:`nearest_bar` of the grip points. Returns the hold
-    of the step (held, anchor, bar, cooldown) and the hands that engaged."""
+    of the step (held, anchor, bar, cooldown) and the hands that engaged. ``cfg.soft``: ``held`` = attached (the force is scaled by the grip strength,
+    :func:`grip_strength`), every hand in reach attaches, a loose hand (g < ``loose_grip``) re-anchors in reach and is released out of it."""
+    reach = (near >= 0) & (d <= r_hand + cfg.engage_dist) & (v.norm(dim=-1) <= cfg.engage_speed)
+    new_anchor = q + n * (r_hand - cfg.press).unsqueeze(-1)
+    if getattr(cfg, "soft", False):
+        loose = grip_strength(cfg, command) < cfg.loose_grip
+        held = held & ~(loose & ~reach)  # a loose hand out of reach: a clean release
+        moved = held & loose  # (in reach) its anchor follows the hand
+        can = ~held & reach & (cooldown <= 0)
+        put = can | moved
+        anchor = torch.where(put.unsqueeze(-1), new_anchor, anchor)
+        bar = torch.where(put, near, torch.where(held, bar, torch.full_like(bar, -1)))
+        return held | can, anchor, bar, (cooldown - 1).clamp(min=0), can
     close = command > 0
     held = held & close  # "open": a clean release
-    can = close & ~held & (cooldown <= 0) & (near >= 0) & (d <= r_hand + cfg.engage_dist) & (v.norm(dim=-1) <= cfg.engage_speed)
-    anchor = torch.where(can.unsqueeze(-1), q + n * (r_hand - cfg.press).unsqueeze(-1), anchor)
+    can = close & ~held & (cooldown <= 0) & reach
+    anchor = torch.where(can.unsqueeze(-1), new_anchor, anchor)
     bar = torch.where(can, near, torch.where(held, bar, torch.full_like(bar, -1)))
     return held | can, anchor, bar, (cooldown - 1).clamp(min=0), can
 
@@ -596,9 +628,11 @@ class PolicyGrasp(HandGrasp):
         self.pre_held, self.pre_anchor = self.step_held.clone(), self.step_anchor.clone()
         self.pre_cooldown = torch.zeros(N, 2, dtype=torch.long, device=self.device)
         self.command = torch.zeros(N, 2, device=self.device)
-        self.step_acc.update({k: torch.zeros((), device=self.device) for k in ("held_any", "held_free", "closed_cmd")})
+        self.g = torch.zeros(N, 2, device=self.device)  # grip strength of the step's command (``grip_strength``)
+        self.step_acc.update({k: torch.zeros((), device=self.device) for k in ("held_any", "held_free", "closed_cmd", "attached", "g_attached")})
         self.ep.update({k: torch.zeros(N, 2, device=self.device) for k in ("held_any", "held_free")})
-        print(f"[grasp] policy grasp: the policy closes / opens the hands (grip actions), engage {cfg.engage_dist * 100:.1f} cm at < {cfg.engage_speed} m/s, "
+        mode = f"grip strength g = sigmoid(a / {cfg.grip_tau}), loose < {cfg.loose_grip}, effort weight {cfg.effort_weight}" if cfg.soft else "close / open (a > 0)"
+        print(f"[grasp] policy grasp: the policy grips with the hands (grip actions: {mode}), engage {cfg.engage_dist * 100:.1f} cm at < {cfg.engage_speed} m/s, "
               f"slip cooldown {self.delay_steps} steps, observed bar range {cfg.obs_range} m", flush=True)
 
     def candidates(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -645,6 +679,7 @@ class PolicyGrasp(HandGrasp):
             label_bar = torch.where(self.goal.is_goal.unsqueeze(-1), torch.where(near >= 0, near, torch.full_like(near, -1)), label_bar)
         self.pre_held, self.pre_anchor, self.pre_cooldown = core.held.clone(), core.anchor.clone(), core.cooldown.clone()
         self.command = self.env.action_manager.get_term("grip").raw_action.clone()
+        self.g = grip_strength(cfg, self.command)
         held, anchor, bar, cooldown, engaged = policy_grip_rule(cfg, self.r_hand_d, self.command, core.held, core.anchor, core.bar, core.cooldown, v, near, q, n, d)
         core.held, core.anchor, core.bar, core.cooldown, core.engaged = held, anchor, bar, cooldown, engaged
         self.step_held, self.step_anchor = held.clone(), anchor.clone()
@@ -665,7 +700,7 @@ class PolicyGrasp(HandGrasp):
         core.stretch = e.norm(dim=-1)
         f = cfg.stiffness * e - cfg.damping * v
         f = f * torch.clamp(cfg.max_force / f.norm(dim=-1, keepdim=True).clamp(min=1e-9), max=1.0)
-        core.force = f * core.held.unsqueeze(-1)
+        core.force = f * (core.held.float() * self.g).unsqueeze(-1)  # (the 0 / 1 grasp: g = 1 on every holding hand)
         core.bar = torch.where(core.held, core.bar, torch.full_like(core.bar, -1))
         xfrc = self.env.sim.data.xfrc_applied
         xfrc[:, self.global_body_ids, 0:3] = core.force
@@ -676,7 +711,8 @@ class PolicyGrasp(HandGrasp):
         ref, gl = (~is_goal).float(), is_goal.float()
         tile = (self.bar_id >= 0).float()
         elig = tile * ref
-        heldf = core.held.float()
+        attached = core.held.float()
+        heldf = attached * self.g  # the hold of a hand: attached x grip strength (the 0 / 1 grasp: held)
         held = heldf * elig  # a hold while the reference holds a bar
         free = heldf * (1.0 - tile) * ref  # a hold while the reference does not
         fn = core.force.norm(dim=-1) * ref
@@ -697,6 +733,8 @@ class PolicyGrasp(HandGrasp):
         acc["held_any"] += (heldf * ref).sum()
         acc["held_free"] += free.sum()
         acc["closed_cmd"] += ((self.command > 0).float() * ref).sum()
+        acc["attached"] += (attached * ref).sum()
+        acc["g_attached"] += (heldf * ref).sum()
         acc["force"] += fn.sum()
         acc["cap"] += (fn >= 0.99 * cfg.max_force).float().sum()
         acc["breaks"] += (broke * ref).sum()
@@ -718,9 +756,12 @@ class PolicyGrasp(HandGrasp):
 
     def pop_step_stats(self) -> dict[str, torch.Tensor]:
         """``HandGrasp.pop_step_stats`` (eligible = the reference holds a bar) plus: the share of the holds while the reference holds nothing
-        (``grasp_held_when_ref_free``), the share of the hand-steps the policy commands "close" (``grasp_close_cmd_frac``)."""
+        (``grasp_held_when_ref_free``), the share of the hand-steps the policy commands "close" (g > 0.5, ``grasp_close_cmd_frac``), the share of the hand-steps
+        attached to a bar (``grasp_attached_frac``) and the mean grip strength of the attached hands (``grasp_g_attached``). The hold statistics weight every
+        hand-substep by attached x g."""
         a = self.step_acc
-        extra = {"grasp_held_when_ref_free": a["held_free"] / a["held_any"].clamp(min=1.0), "grasp_close_cmd_frac": a["closed_cmd"] / a["n"].clamp(min=1.0)}
+        extra = {"grasp_held_when_ref_free": a["held_free"] / a["held_any"].clamp(min=1.0), "grasp_close_cmd_frac": a["closed_cmd"] / a["n"].clamp(min=1.0),
+                 "grasp_attached_frac": a["attached"] / a["n"].clamp(min=1.0), "grasp_g_attached": a["g_attached"] / a["attached"].clamp(min=1.0)}
         out = super().pop_step_stats()
         out.update({k: v.clone() for k, v in extra.items()})
         return out
@@ -776,8 +817,9 @@ class GraspCommandAction(ActionTerm):
 
 def apply_policy_grasp(cfg, stage3: bool = False) -> None:
     """Add the policy grasp to an RP1 ACP env cfg whose ``grasp`` is a :class:`PolicyGraspCfg`: the action term ``grip`` (after ``joint_pos``), the policy
-    observation ``grip_state`` (after the goal command) and the reward ``track_grasp`` (weight of ``track_contact_target``; Stage 3: masked to the
-    reference envs with weight 0, as the other reference-contact terms). Idempotent (tyro rebuilds the cfg)."""
+    observation ``grip_state`` (after the goal command), the reward ``track_grasp`` (weight of ``track_contact_target``; Stage 3: masked to the
+    reference envs with weight 0, as the other reference-contact terms) and, with the grip strength (``soft``), the reward ``grip_effort``
+    (``effort_weight``, all envs). Idempotent (tyro rebuilds the cfg)."""
     from mjlab.managers import ObservationTermCfg
     from mjlab.managers import RewardTermCfg
 
@@ -793,6 +835,10 @@ def apply_policy_grasp(cfg, stage3: bool = False) -> None:
         rewards["track_grasp"] = RewardTermCfg(func=goal_mdp.track_grasp_ref, weight=0.0, params={})
     else:
         rewards["track_grasp"] = RewardTermCfg(func=acp_mdp.track_grasp, weight=ref.weight, params={})
+    if cfg.grasp.soft:  # the grip force spent (all envs: a regularizer, as action_rate)
+        rewards["grip_effort"] = RewardTermCfg(func=acp_mdp.grip_effort, weight=cfg.grasp.effort_weight, params={})
+    else:
+        rewards.pop("grip_effort", None)
 
 
 # ------------------------------------------------------------------------------------------------

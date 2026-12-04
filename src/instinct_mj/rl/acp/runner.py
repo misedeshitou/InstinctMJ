@@ -672,7 +672,7 @@ class ACPRunner:
                 if grip is None:
                     ctx.append(torch.zeros(fk[0].shape[0], GRIP_CTX_DIM, device=fk[0].device, dtype=fk[0].dtype))
                 else:
-                    ctx.append(grip_model.wm_context(grip[0], grip[1], fk))
+                    ctx.append(grip_model.wm_context(grip[0], grip[1], fk, a[:, self.dims.grip]))
             if self.wm_contact_spec:
                 ctx.append(self.wm_contact_inputs.features(S, a, a_prev, xi_n, contact0, cmd))
             return torch.cat(ctx, -1)
@@ -1268,9 +1268,9 @@ class ACPRunner:
                 a, S, fk, logits, hard = torch.utils.checkpoint.checkpoint(self.step_wm, *step_args, use_reentrant=False)
             else:
                 a, S, fk, logits, hard = self.step_wm(*step_args)
-            if grip is not None:  # a hand pulled off its anchor slips (tested on the end state)
+            if grip is not None:  # a hand pulled off its anchor slips (tested on the end state); the hold m = held x g of the end state (differentiable in g)
                 gs = grip.slip(gs, fk)
-                Held.append(gs[0])
+                Held.append(grip.hold(gs[0], a[:, self.dims.grip]))
             if self.wm_contact_feedback:
                 wm_contact0 = torch.sigmoid(logits)
             a_prev2, a_prev = a_prev, a
@@ -1436,7 +1436,7 @@ class ACPRunner:
             planned = mdp.planned_targets(im["Ptgt"][1:], torch.sigmoid(torch.stack(Ls)), im["frz0"])
         eta_rew = (im["eta_rew"] if torch.is_tensor(im["eta_rew"]) else torch.tensor(im["eta_rew"], device=dev)) if im["plan_rew"] else None
         qd_start = torch.cat((S0[5].unsqueeze(0), torch.stack([St[5] for St in Sc[:-1]])), 0).flatten(0, 1)  # joint velocities at the transition starts
-        held = flat(im["Held"]) if im.get("Held") else None  # policy grasp: the hold flags of the states 1 .. H (``track_grasp``)
+        held = flat(im["Held"]) if im.get("Held") else None  # policy grasp: the holds m = held x g of the states 1 .. H (``track_grasp``, ``grip_effort``)
         r, d, terms = self.reward_term(S_all, qd_start, flat(Fs), rep(phase), rep(origin), flat(As), flat(Aps), flat(Aps2), rep(xi), flat(Ls),
                                        im["lp_hist"], im["ep0"], planned, eta_rew, HZ, fk_all, held)  # fmt: skip
         if replay:
