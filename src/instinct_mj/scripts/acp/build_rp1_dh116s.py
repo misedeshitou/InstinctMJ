@@ -2,7 +2,10 @@
 hand, and the grip specification of the ladder grasp (``grip_spec_dh116s.yaml``).
 
     python -m instinct_mj.scripts.acp.build_rp1_dh116s --urdf ~/rp1_resources/rp1_dh116s_description/urdf/rp1_dh116s.urdf \
-        --out-dir src/instinct_mj/assets/resources/acp_rp1 [--copy-dir ~/rp1_resources/rp1_dh116s_description/mjcf] [--spec grip_spec_dh116s.yaml]
+        [--copy-dir ~/rp1_resources/rp1_dh116s_description/mjcf] [--spec grip_spec_dh116s.yaml]
+
+Output: ``--out-dir``, by default ``ACP_RP1_MODEL_DIR`` (``assets/acp_rp1.py``: the machine's shared copy of the model, where the hand meshes must
+be next to the robot's); the hand files ``dh116s_<side>.xml`` (in the repository) are also written to ``assets/resources/acp_rp1``.
 
 Model (the 24-DoF body is unchanged: joints, ranges, inertias, collision capsules, incl. the wrist capsule):
 * hand mount: the 24-DoF ``*_wrist_link`` is the URDF ``*_wrist_roll_link`` frame (same origin / axis); its mesh already spans the wrist yaw / pitch
@@ -34,7 +37,7 @@ import mujoco
 import numpy as np
 import yaml
 
-from instinct_mj.assets.acp_rp1 import ACP_RP1_DIR, ACP_RP1_XML
+from instinct_mj.assets.acp_rp1 import ACP_RP1_DIR, ACP_RP1_MODEL_DIR, ACP_RP1_XML
 
 FINGERS = {"thumb": ("finger11", "finger12", "finger13"), "index": ("finger21", "finger22"), "middle": ("finger31", "finger32"),
            "ring": ("finger41", "finger42"), "little": ("finger51", "finger52")}
@@ -328,7 +331,7 @@ def collision_table(model: mujoco.MjModel, us) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--urdf", required=True)
-    ap.add_argument("--out-dir", default=str(ACP_RP1_DIR))
+    ap.add_argument("--out-dir", default=str(ACP_RP1_MODEL_DIR))
     ap.add_argument("--copy-dir", default=None, help="also write a self-contained copy (xml + every mesh) here")
     ap.add_argument("--spec", default=None, help="grip spec yaml path")
     ap.add_argument("--thumb-rot", type=float, default=1.2, help="locked thumb rotation finger11 [rad] (0 .. 1.75)")
@@ -352,7 +355,7 @@ def main() -> None:
         for f in (mesh_root / hd).glob("*.STL"):
             if not (out / "meshes" / hd / f.name).exists():
                 shutil.copy(f, out / "meshes" / hd / f.name)
-    for f in (ACP_RP1_DIR / "meshes").glob("*.STL"):  # the 24-DoF meshes next to the file (resources layout: <dir>/meshes/*.STL)
+    for f in (ACP_RP1_MODEL_DIR / "meshes").glob("*.STL"):  # the 24-DoF meshes next to the file (resources layout: <dir>/meshes/*.STL)
         if not (out / "meshes" / f.name).exists():
             shutil.copy(f, out / "meshes" / f.name)
     spec.meshdir = str(out)  # (to_xml compiles: absolute while writing, then relative to the file)
@@ -372,7 +375,7 @@ def main() -> None:
         hspec, _ = build(args, only=side)
         hspec.meshdir = str(out)
         hxml = hspec.to_xml().replace(f'meshdir="{out}/"', 'meshdir="."').replace(f'meshdir="{out}"', 'meshdir="."')
-        for d_ in [out] + ([Path(os.path.expanduser(args.copy_dir))] if args.copy_dir else []):
+        for d_ in [out] + ([Path(os.path.expanduser(args.copy_dir))] if args.copy_dir else []) + ([ACP_RP1_DIR] if out != ACP_RP1_DIR.resolve() else []):
             (d_ / f"dh116s_{side}.xml").write_text(hxml)
         hm = mujoco.MjModel.from_xml_path(str(out / f"dh116s_{side}.xml"))
         print(f"dh116s_{side}.xml: nq {hm.nq} nv {hm.nv} neq {hm.neq} nu {hm.nu} mass {hm.body_subtreemass[1]:.3f} kg")

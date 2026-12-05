@@ -57,7 +57,8 @@ webplay_hoi.py
 /src/instinct_mj/scripts/acp/run_stage*.sh
 # local web viewers (viser), not part of the repository
 /webplay_*.py
-# RP1 model files: fetched by `python -m instinct_mj.scripts.acp.fetch_rp1_description` (rp1_description gives no license)
+# RP1 model files (rp1_description gives no license, the repository is public): one copy per machine in ~/rp1_resources/acp_rp1
+# (`python -m instinct_mj.scripts.acp.fetch_rp1_description`); a per-worktree copy here is the old layout and stays ignored
 /src/instinct_mj/assets/resources/acp_rp1/robot_24dof.xml
 /src/instinct_mj/assets/resources/acp_rp1/robot_24dof_dh116s.xml
 /src/instinct_mj/assets/resources/acp_rp1/meshes/

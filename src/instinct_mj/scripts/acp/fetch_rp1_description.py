@@ -1,5 +1,7 @@
-"""Fetch the RP1 24-DoF model into ``assets/resources/acp_rp1`` (see its README): ``robot_24dof.xml`` and the meshes it references, from the
+"""Fetch the RP1 24-DoF model into ``ACP_RP1_MODEL_DIR`` (``assets/acp_rp1.py``: ``~/rp1_resources/acp_rp1`` unless the worktree has its own
+copy or ``$ACP_RP1_MODEL_DIR`` is set; see ``assets/resources/acp_rp1/README.md``): ``robot_24dof.xml`` and the meshes it references, from the
 pinned commit of Roboparty/rp1_description. The files are not redistributed with the repository (``rp1_description`` gives no license).
+Once per machine: every worktree reads the same copy.
 
     python -m instinct_mj.scripts.acp.fetch_rp1_description [--force]
 
@@ -13,7 +15,7 @@ import re
 import tarfile
 import urllib.request
 
-from instinct_mj.assets.acp_rp1 import ACP_RP1_DIR, ACP_RP1_XML
+from instinct_mj.assets.acp_rp1 import ACP_RP1_MODEL_DIR, ACP_RP1_XML
 
 COMMIT = "8c12d13ae05143bc1f67f51f1046ddb14cc9d112"
 URL = f"https://codeload.github.com/Roboparty/rp1_description/tar.gz/{COMMIT}"
@@ -31,10 +33,10 @@ def main() -> None:
         archive = tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz")
     root = f"rp1_description-{COMMIT}"
     xml = archive.extractfile(f"{root}/mjcf/robot_24dof.xml").read()
-    (ACP_RP1_DIR / "meshes").mkdir(parents=True, exist_ok=True)
+    (ACP_RP1_MODEL_DIR / "meshes").mkdir(parents=True, exist_ok=True)
     meshes = _mesh_files(xml.decode())
     for name in meshes:
-        (ACP_RP1_DIR / "meshes" / name).write_bytes(archive.extractfile(f"{root}/meshes/{name}").read())
+        (ACP_RP1_MODEL_DIR / "meshes" / name).write_bytes(archive.extractfile(f"{root}/meshes/{name}").read())
     ACP_RP1_XML.write_bytes(xml)
     print(f"[fetch_rp1_description] wrote {ACP_RP1_XML} and {len(meshes)} meshes")
 
@@ -44,7 +46,7 @@ def _mesh_files(xml: str) -> list[str]:
 
 
 def _present() -> bool:
-    return ACP_RP1_XML.is_file() and all((ACP_RP1_DIR / "meshes" / n).is_file() for n in _mesh_files(ACP_RP1_XML.read_text()))
+    return ACP_RP1_XML.is_file() and all((ACP_RP1_MODEL_DIR / "meshes" / n).is_file() for n in _mesh_files(ACP_RP1_XML.read_text()))
 
 
 if __name__ == "__main__":

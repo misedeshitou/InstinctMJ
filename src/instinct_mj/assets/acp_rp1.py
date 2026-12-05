@@ -2,7 +2,9 @@
 waist roll / yaw, arms 5 x 2 whose single wrist joint is the wrist roll of the 28-DoF model). Every collision geom of the file is a capsule (7 per
 foot on ``*_ankle_roll_link``), so the robot needs none of the G1's simplified-collision pass (``acp_g1``).
 
-The file is not part of the repository (``resources/acp_rp1``, see its README; ``python -m instinct_mj.scripts.acp.fetch_rp1_description``).
+The file and its meshes are not part of the repository (``rp1_description`` gives no license): they are read from ``ACP_RP1_MODEL_DIR``, one
+copy per machine shared by every worktree (``~/rp1_resources/acp_rp1``; see ``resources/acp_rp1/README.md``,
+``python -m instinct_mj.scripts.acp.fetch_rp1_description``).
 What the task does not use is stripped when the spec is loaded: the sensors and the motor actuators (mjlab adds its own position actuators).
 The root ``base_link`` has no collision geom in the file; ``PELVIS_CAPSULE`` adds one, so the ``pelvis`` contact body exists (sitting, crawling).
 """
@@ -16,7 +18,22 @@ from pathlib import Path
 import mujoco
 
 ACP_RP1_DIR = Path(__file__).resolve().parent / "resources" / "acp_rp1"
-ACP_RP1_XML = ACP_RP1_DIR / "robot_24dof.xml"
+"""The files of the repository: the README and the generated DH116S hands (``dh116s_<side>.xml``)."""
+ACP_RP1_SHARED_DIR = Path.home() / "rp1_resources" / "acp_rp1"
+"""Machine-wide copy of the files that are not in the repository (``robot_24dof.xml``, ``meshes/``), shared by every worktree."""
+
+
+def _model_dir() -> Path:
+    """Where ``robot_24dof.xml`` and ``meshes/`` are read from: ``$ACP_RP1_MODEL_DIR`` when set, else the worktree's own copy in
+    ``ACP_RP1_DIR`` when it has one (old layout), else ``ACP_RP1_SHARED_DIR`` (2026-12-05: a new worktree needs no copy of the model)."""
+    override = os.environ.get("ACP_RP1_MODEL_DIR")
+    if override:
+        return Path(os.path.expanduser(override)).resolve()
+    return ACP_RP1_DIR if (ACP_RP1_DIR / "robot_24dof.xml").is_file() else ACP_RP1_SHARED_DIR
+
+
+ACP_RP1_MODEL_DIR = _model_dir()
+ACP_RP1_XML = ACP_RP1_MODEL_DIR / "robot_24dof.xml"
 
 # Collision capsule of the pelvis (``base_link``), a y-axis capsule in the base_link frame: (radius, half length), pos, quat. # ACP-unspecified
 # (the file has none). Fitted inside the base_link mesh (x [-0.101, 0.025], y [-0.074, 0.074], bottom z -0.113 m in the base_link frame,
@@ -36,9 +53,9 @@ def get_acp_rp1_spec(simplified_collision: bool = False) -> mujoco.MjSpec:
     geometry of the file is all capsules already."""
     del simplified_collision
     if not ACP_RP1_XML.is_file():
-        raise FileNotFoundError(f"{ACP_RP1_XML} is missing: run `python -m instinct_mj.scripts.acp.fetch_rp1_description`.")
+        raise FileNotFoundError(f"{ACP_RP1_XML} is missing: run `python -m instinct_mj.scripts.acp.fetch_rp1_description` (once per machine).")
     spec = mujoco.MjSpec.from_file(str(ACP_RP1_XML))
-    spec.meshdir = str(ACP_RP1_DIR)  # the file's meshdir is relative to rp1_description/mjcf
+    spec.meshdir = str(ACP_RP1_MODEL_DIR)  # the file's meshdir is relative to rp1_description/mjcf
     for sensor in list(spec.sensors):
         spec.delete(sensor)
     for actuator in list(spec.actuators):
@@ -90,7 +107,7 @@ def get_dh116s_hand_spec(side: str) -> mujoco.MjSpec:
     if not path.is_file():
         raise FileNotFoundError(f"{path} is missing: run `python -m instinct_mj.scripts.acp.build_rp1_dh116s --urdf <rp1_dh116s.urdf>`.")
     spec = mujoco.MjSpec.from_file(str(path))
-    spec.meshdir = str(ACP_RP1_DIR)
+    spec.meshdir = str(ACP_RP1_MODEL_DIR)  # (the hand meshes are next to the robot's: ``meshes/dh116s_<side>/``)
     for actuator in list(spec.actuators):
         spec.delete(actuator)
     for g in spec.geoms:

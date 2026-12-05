@@ -29,7 +29,7 @@ import mujoco
 import numpy as np
 import yaml
 
-from instinct_mj.assets.acp_rp1 import ACP_RP1_DIR
+from instinct_mj.assets.acp_rp1 import ACP_RP1_DIR, ACP_RP1_MODEL_DIR
 from instinct_mj.tasks.acp.grasp import GRIP_CENTER_BASE, FingerGraspCfg
 
 R_BAR = 0.02
@@ -37,7 +37,7 @@ R_BAR = 0.02
 
 def build(cfg: FingerGraspCfg, mass: float, bar_shift: float = 0.0) -> tuple[mujoco.MjModel, dict]:
     hand = mujoco.MjSpec.from_file(str(ACP_RP1_DIR / "dh116s_left.xml"))
-    hand.meshdir = str(ACP_RP1_DIR)
+    hand.meshdir = str(ACP_RP1_MODEL_DIR)
     for a in list(hand.actuators):
         hand.delete(a)
     for g in hand.geoms:  # no meshes needed
