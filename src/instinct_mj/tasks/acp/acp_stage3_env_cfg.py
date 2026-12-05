@@ -94,10 +94,11 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         # ACP-unspecified (2026-12-03): the arms of the goal envs held near the default pose unless the elbow / hand is in contact or has a planner target
         # (``ACP_ARM_POSTURE``: the weight, 0 / off disables)
         "arm_posture": RewTermCfg(func=goal_mdp.arm_posture, weight=goal_mdp.arm_posture_weight(), params={"force_threshold": 1.0}),
-        # 2026-12-05: potential-based 3D progress toward the goal on every goal terrain (``move2goal`` keeps its horizontal term); the
-        # vertical component gives ladders / stairs a gradient where the horizontal one is blind (``ACP_S3_PROGRESS``: the weight, 0 / off disables)
+        # 2026-12-05: 3D progress toward the goal on every goal terrain (``move2goal`` keeps its horizontal term); the vertical component gives
+        # ladders / stairs a gradient where the horizontal one is blind (``ACP_S3_PROGRESS``: the weight, 0 / off disables;
+        # ``ACP_S3_PROGRESS_GAMMA``: default 1 = the plain progress difference, 0.99 = the first, potential-shaping form)
         "goal_progress": RewTermCfg(func=goal_mdp.goal_progress, weight=goal_mdp.progress_weight(),
-                                    params={"command_name": acp_cfg.GOAL_COMMAND, "gamma": 0.99}),
+                                    params={"command_name": acp_cfg.GOAL_COMMAND, "gamma": goal_mdp.progress_gamma()}),
     })  # fmt: skip
     return rewards
 

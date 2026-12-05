@@ -547,7 +547,12 @@ class ACPStage3Runner(ACPRunner):
         warm = self.it < c["vfs_warmup_iters"]
         eta_obs, eta_rew = self.eta()  # 1 / 1 (contact_source "planner")
         self.update_value_bound(eta_rew)  # Vm: the tracking terms of the reference starts
-        self.v_max_goal = self.mdp.max_step_reward(eta_rew, goal=True) / (1 - c["gamma"])  # Vfs: the goal terms, the regularizers and the planned-contact term of the goal starts
+        first = self.v_max_goal is None
+        # Vfs: the per-step terms of the goal starts (goal terms, regularizers, planned contact) / (1 - gamma) + the episode bound of goal_progress
+        self.v_max_goal = self.mdp.max_step_reward(eta_rew, goal=True) / (1 - c["gamma"]) + self.mdp.goal_progress_bound(eta_rew)
+        if first:
+            g_p = self.mdp.gp["goal_progress"]["gamma"] if "goal_progress" in self.mdp.gp else None
+            print(f"[stage3] value bounds: Vm {self.v_max:.1f}, Vfs {self.v_max_goal:.1f} (goal_progress: episode bound {self.mdp.goal_progress_bound(eta_rew):.1f}, gamma {g_p})", flush=True)
         B_g = int(c["pi_batch"] * c["pi_goal_fraction"])
         B_m = c["pi_batch"] - B_g
         s_m, h_m = self.sample_valid_starts(B_m)

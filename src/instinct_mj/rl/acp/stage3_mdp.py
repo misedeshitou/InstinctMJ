@@ -204,7 +204,7 @@ class ACPStage3MDP(ACPMDP):
             busy = torch.maximum(busy, planned_mask.float())
         dq2 = (S[4] - self.default_q).square()
         t["arm_posture"] = sum((1.0 - busy[:, links].amax(-1)) * dq2[:, ids].sum(-1) for ids, links in zip(self.arm_q, self.arm_links))
-        if "goal_progress" in w:  # 2026-12-05: potential-based 3D progress (``goal_mdp.goal_progress``); ``progress_prev``: previous pelvis
+        if "goal_progress" in w:  # 2026-12-05: 3D progress over the step (``goal_mdp.goal_progress``); ``progress_prev``: previous pelvis
             ref = T.progress_ref[tile]
             phi = torch.clamp(1.0 - (goal_pos - pel_p).norm(dim=-1) / ref, 0.0, 1.0)
             pp = pel_p if progress_prev is None else progress_prev
@@ -250,10 +250,19 @@ class ACPStage3MDP(ACPMDP):
     def max_step_reward(self, eta_rew: float, names=None, goal: bool = False) -> float:
         """Largest per-step reward of the objective of one critic. Reference critic Vm (``goal=False``): the tracking terms of ``ACPMDP.reward`` (the goal terms are not in its
         return). Goal critic Vfs (``goal=True``, ``reward_mixed`` on goal rows): the goal terms, the regularizers and the planned-contact term (``planned`` targets); the other
-        reference-only terms are masked off."""
+        reference-only terms are masked off. ``goal_progress`` is not a per-step amount (it cannot be paid on every step): its bound is :meth:`goal_progress_bound`."""
         if names is None:
-            names = [n for n in self.w if n not in GOAL_TERMS] if not goal else [n for n in self.w if n in GOAL_TERMS or n not in REF_ONLY_TERMS or n == "track_planned_contact"]
+            names = ([n for n in self.w if n not in GOAL_TERMS] if not goal else
+                     [n for n in self.w if n != "goal_progress" and (n in GOAL_TERMS or n not in REF_ONLY_TERMS or n == "track_planned_contact")])  # fmt: skip
         return super().max_step_reward(eta_rew, names)
+
+    def goal_progress_bound(self, eta_rew: float) -> float:
+        """Bound of the discounted sum of ``goal_progress`` from any state on: weight x dt (0 without the term). With phi in [0, 1], a shaping
+        ``gamma`` <= 1 and non-increasing weights c_t in [0, 1] (discount x survival): sum_t c_t (gamma phi_{t+1} - phi_t) <= sum_t c_t (phi_{t+1} - phi_t)
+        = c_{T-1} phi_T - c_0 phi_0 + sum_t (c_{t-1} - c_t) phi_t <= c_0 <= 1. (As a per-step weight in ``max_step_reward`` it put 3000 x dt / (1 - gamma) = 6000
+        into the bound of Vfs, ~123 without it: no clamp at all.)"""
+        w = self.weights(eta_rew)
+        return max(float(w["goal_progress"]), 0.0) * self.dt if "goal_progress" in w else 0.0
 
     # ---------------- critic ----------------
     def goal_critic_features(self, S, goal_pos, goal_yaw, t_norm, planned_b, planned_valid, xi_n, fk=None) -> torch.Tensor:

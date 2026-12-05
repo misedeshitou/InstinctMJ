@@ -406,21 +406,37 @@ def move2goal(
 
 
 PROGRESS_WEIGHT = 3000.0
-"""Default weight of ``goal_progress`` (``ACP_S3_PROGRESS`` overrides; 0 / off disables). The telescoped total of a full climb is
+"""Default weight of ``goal_progress`` (``ACP_S3_PROGRESS`` overrides; 0 / off disables). The total of a full climb is
 ``weight x dt`` (~60 at 50 Hz), ~12 % of ``move2goal``'s episode total on a goal-reaching run (2026-12-05)."""
+PROGRESS_GAMMA = 1.0
+"""Default ``gamma`` of ``goal_progress`` (``ACP_S3_PROGRESS_GAMMA`` overrides, in (0, 1]). 1: the plain progress difference ``phi(s') - phi(s)``
+(0 when the robot does not move). 0.99 is the first form (ef086b1): it costs ``(1 - gamma) x weight x phi`` = 30 phi per step at rest, more the
+nearer the goal (mean -16.5 in the imagination of the progress_v24_s3 runs, next to move2goal +31.5), which is not a progress reward."""
 
 
 def progress_weight() -> float:
-    v = os.environ.get("ACP_S3_PROGRESS")
-    return PROGRESS_WEIGHT if v is None else float(v)
+    raw = os.environ.get("ACP_S3_PROGRESS", "").strip().lower()
+    if raw == "":
+        return PROGRESS_WEIGHT
+    return 0.0 if raw in ("off", "false", "no") else float(raw)
 
 
-def goal_progress(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND, gamma: float = 0.99) -> torch.Tensor:
-    """Goal envs, every terrain: potential-based shaping ``gamma phi(s') - phi(s)`` of the 3D distance to the goal,
+def progress_gamma() -> float:
+    raw = os.environ.get("ACP_S3_PROGRESS_GAMMA", "").strip()
+    g = PROGRESS_GAMMA if raw == "" else float(raw)
+    if not 0.0 < g <= 1.0:
+        raise ValueError(f"ACP_S3_PROGRESS_GAMMA must be in (0, 1] (got {g}): the value bound of the goal critic assumes it")
+    return g
+
+
+def goal_progress(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND, gamma: float = PROGRESS_GAMMA) -> torch.Tensor:
+    """Goal envs, every terrain: the progress ``gamma phi(s') - phi(s)`` of the 3D distance to the goal over the step,
     ``phi = clamp(1 - d3 / d_ref, 0, 1)`` (``d_ref``: the spawn -> goal distance of the env's tile, ``GoalArenaTables.progress_ref``).
     ``d3`` is the 3D pelvis-to-goal distance, so the vertical progress that ``move2goal`` cannot see (ladders, stairs) is paid and the
-    horizontal one is paid again; the potential form pays only net progress (no up-down farming). The weight is the term's
-    (``ACP_S3_PROGRESS``). The previous potential is the pelvis of the reward's last call of the same env (0 on the first step)."""
+    horizontal one is paid again. ``gamma`` 1 (default, ``progress_gamma``): the plain difference, i.e. the speed towards the goal
+    (weight x v dt / d_ref), 0 at rest, the same amount back when the robot retreats; its discounted episode total is at most 1 for any
+    ``gamma`` <= 1 (``ACPStage3MDP.goal_progress_bound``). The weight is the term's (``ACP_S3_PROGRESS``). The previous potential is the
+    pelvis of the reward's last call of the same env (the first step of an episode pays ``(gamma - 1) phi``)."""
     term = _goal_term(env, command_name)
     ref = term.tables.progress_ref[term.tile_id]
     d3 = (term.target_pos_w - term.base_pos_w).norm(dim=-1)

@@ -259,7 +259,7 @@ supported; `rl/supermimic/` keeps its defaults for the vision / parkour tasks, t
 - Optimizer: `MuonAdam` (Muon on the hidden Linear weights, fused capturable Adam / AdamW on the rest) for the world model, the actor (AdamW, betas (0.9, 0.95)) and every critic (Vfs too).
 - Critic: LN + GELU MLP on the raw features (no input normalization), raw values inside the lambda return, targets clamped at the analytic v_max (sum of the positive reward weights x dt / (1 - gamma));
   actor bootstraps clamped at v_max; one permutation for all critic epochs. Stage 3: v_max per critic from its own objective (`ACPStage3MDP.max_step_reward`: Vm = the tracking terms, Vfs = goal terms +
-  regularizers + planned contact).
+  regularizers + planned contact; `goal_progress` enters the bound of Vfs with its episode total weight x dt, `goal_progress_bound`, not per step).
 - Imagined termination: one sigmoid of the largest threshold-normalized error, softness 0.05 (`mdp.soft_termination`), plus the contact-violation hazard.
 - Reset sampling: `ReturnBins` (official `ReturnSampler`); a step that times out (cap, clip end) and terminates counts as the time-out (`runner.episode_end_flags`), a non-finite simulator step still
   counts as a failure.
