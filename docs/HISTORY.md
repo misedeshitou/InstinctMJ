@@ -462,6 +462,76 @@
 
 ## 二、训练 / 评测记录
 
+#### gripsoft_term：连续握力 + 握力消耗 + Stage 1 同事终止条件，Stage 1 全量训练（12-04 21:09 起，4090-48-1 GPU5 / GPU6 / GPU7）
+- 代码：`a93ac8a`（`acp_reconstruct`，含 2c7dbd3 / 8d4a2c9 的连续握力和握力消耗、26ef9ef 的 Stage 1 终止条件）。服务器 worktree `/data/miku/work/InstinctMJ-gripsoft-term`（分离 HEAD，除未跟踪的 `MUJOCO_LOG.TXT` 外干净）。`fleet/launch.sh --mode train` 启动，只跑 Stage 1（`Instinct-ACP-Track-RP1-v1`），seed 1，4096 个环境，每 500 次迭代存盘。
+- 三个 run：
+
+  | run（launch 日志名） | 卡 | 启动 | 数据 | contact_target_dist | 迭代 | `--agent.experiment-name` |
+  |---|---|---|---|---|---|---|
+  | `gripsoft_term_v24_s1_cdist` | GPU5 | 21:08:53 | 混合 v24（`..._amassstairs_v24`） | 开（默认） | 30000 | `rp1AcpTrackV1_gripsoft_term_v24_cdist` |
+  | `gripsoft_term_v24_s1_nocdist` | GPU6 | 21:09:11 | 混合 v24 | 关（`ACP_CONTACT_DIST=0`） | 30000 | `rp1AcpTrackV1_gripsoft_term_v24_nocdist` |
+  | `gripsoft_term_ladderonly_s1_long` | GPU7 | 21:09:28 | `exp_v24_ladder_only`（只有梯子） | 开（默认） | 15000 | `rp1AcpTrackV1_gripsoft_term_ladderonly_long` |
+
+- 开关：除上表外全是默认：`ACP_GRASP=policy`、`ACP_GRASP_SOFT` 开（连续握力）、`ACP_GRIP_EFFORT=-0.5`、`ACP_STAGE1_TERMS=1`。
+- 日志：`/data/miku/runs/launch/<run 名>.log`；产物：`/data/miku/work/InstinctMJ-gripsoft-term/logs/instinct_rl/<experiment-name>/`。
+- 验证什么：连续握力和握力消耗在 Stage 1 新终止条件下，是否让手不再一直握死、梯子能不能爬（看 `held_of_eligible`、握力、`at_cap` 和梯子失败占比）；v24 上有 / 无 `contact_target_dist`；梯子专练一路单看梯子。
+- 对照：旧硬开关的 `rp1_gpolicy_{cdist,nocdist}_s1`（4078904，v23，旧终止条件，数字见 12-04「RP1 连续握力与握力消耗」一节）。数据集、终止条件和握法三处都不同，不是单变量对照；只有同一设置下的 cdist 对 nocdist 是干净对照。
+- 日志里 `ladder it N …` 一行的含义：`term` = 梯子片段已结束回合中以失败结束的占比（各梯子族取平均，越低越好）；`eligible` = 参考手标签为"握"的手-步占比；`held_of_eligible` = 其中实际握住的占比；`force` = 握住时的平均握力（N）；`at_cap` = 握力顶到上限的占比；`slips/held` = 滑脱 / 握住（`grasp/slips_per_held`）。
+- 中途快照（12-04 23:30，已跑约 2.3 h，**不是结果**）：
+
+  | run | it | ladder term | eligible | held_of_eligible | force | at_cap | slips/held |
+  |---|---|---|---|---|---|---|---|
+  | v24 cdist | 11360 | 0.850 | 0.175 | 0.694 | 150 N | 0.377 | 0.0005 |
+  | v24 nocdist | 11260 | 0.747 | 0.214 | 0.518 | 117 N | 0.359 | 0.0007 |
+  | ladderonly long | 12390 | 0.448 | 0.623 | 0.647 | 113 N | 0.306 | 0.0008 |
+
+- 后续阶段：两路 v24 的 Stage 1 跑完后接着跑了 Stage 2（12-05 03:16 / 03:18 起，GPU5 / GPU6，10000 次，07:01 结束，`rp1AcpStage2V1_gripsoft_term_v24_{cdist,nocdist}`）和 Stage 3（07:02 起，10000 次，11:08 / 11:13 结束，`rp1AcpStage3V1_gripsoft_term_v24_{cdist,nocdist}`）。Stage 3 还没评测。
+- 训练日志末 500 次迭代的均值（tensorboard，`logs/eval/gripsoft_term_v24_s2_m10000/tb.json`）：
+
+  | | S1 cdist | S1 nocdist | S2 cdist | S2 nocdist |
+  |---|---|---|---|---|
+  | 梯子失败占比（`sim/terminated_fraction/ladder_v5`） | 0.383 | 0.496 | 0.369 | 0.425 |
+  | `grasp/held_of_eligible` | 0.623 | 0.579 | 0.233 | 0.214 |
+  | 握力 `grasp/force_mean_N` | 115 N | 124 N | 61 N | 61 N |
+  | `grasp/at_cap_frac` | 0.300 | 0.374 | 0.445 | 0.472 |
+  | `grasp/close_cmd_frac` | 0.194 | 0.126 | 0.075 | 0.053 |
+
+  S1 和 S2 的失败集不同（Stage 1 是同事的终止条件，高度差 0.25 m；Stage 2 是 1.0 m），第一行不能跨阶段比。`close_cmd_frac` 旧硬开关是 0.834 / 0.959。
+- 结果（12-05 10:14–11:12，4090-48-1 GPU0–3，`eval_tracker --mode robust`，从片段开头起步，无 unfinished；S1 = m30000，S2 = m10000；`plan` = Stage2 任务读规划器接触，`ref` = Track 任务读参考接触，`置空` = `eval_tracker_targets.py none`；失败集都是 Stage 2 / 3 的评测失败集；脚本 `logs/eval/gripsoft_term_v24_s2_m10000/eval_gst.sh`）：
+
+  全部 720 段 × 4 回合，成功率（括号内 strict）：
+
+  | | cdist | nocdist |
+  |---|---|---|
+  | S1 参考接触 | 0.709 (0.357) | 0.687 (0.353) |
+  | S2 规划器接触 | 0.685 (0.264) | 0.655 (0.257) |
+  | S2 参考接触 | 0.686 (0.266) | 0.650 (0.260) |
+  | S2 接触目标置空 | 0.626 (0.242) | 0.604 (0.235) |
+
+  梯子 28 段 × 8 回合（224 回合），成功率（括号内 strict）：
+
+  | | cdist | nocdist |
+  |---|---|---|
+  | S1 参考接触 | 0.871 (0.138) | 0.701 (0.121) |
+  | S2 规划器接触 | 0.589 (0.000) | 0.549 (0.000) |
+  | S2 参考接触 | 0.580 (0.004) | 0.518 (0.000) |
+  | 梯子专练 S1 m15000（`gripsoft_term_ladderonly_s1_long`，只有 cdist 一路） | 0.826 (0.612) | – |
+
+  - S1 梯子按梯型（cdist / nocdist）：lean20 0.688 / 0.604，lean25 0.844 / 0.594，lean25_s08 0.979 / 0.875，lean30 0.953 / 0.750。
+  - 分来源成功率（S1 → S2 规划器接触，cdist）：下降的是 ladder 0.875 → 0.634、beam 0.750 → 0.518、lafan 0.981 → 0.877；上升的是 amass_stairs 0.696 → 0.736、box50 0.770 → 0.799、stairs 0.728 → 0.779、stepstones 0.750 → 0.838；climb_yzq 0.25 → 0.31、vault 0.21 → 0.17 仍然很低。（全量这一轮里梯子只有 112 回合，和上面 224 回合的那一行差几个点属于抽样波动。）
+  - 接触目标置空（S2，cdist / nocdist）：总体掉 6 / 5 个点；ladder 0.634 → 0.321 / 0.536 → 0.161，box50 0.799 → 0.622 / 0.760 → 0.546，stairs 0.779 → 0.529 / 0.794 → 0.478；lafan、parkour、vault 基本不变。
+  - 梯子回放（28 段 × 2 回合，每路 56 回合；`replay_episodes` 用任务自己的终止条件，S1 是 Stage 1 的 0.25 m 高度阈值）：S1 成功 51 / 56、40 / 56，S2 规划器接触 32 / 56、25 / 56，失败几乎都是 `base_pos_too_far`。成功回合里握住时的平均握力 S1 是 104 / 128 N，S2 是 34 / 46 N；S2 骨盆比参考平均低 0.20–0.23 m（成功）和 0.43–0.46 m（失败）。S2 参考接触的回放（3 / 56、0 / 56）是 S2 策略套 Stage 1 阈值的结果，和上表不可比。
+  - 非梯子 12 段 × 2 回合的回放：S1 13 / 24、9 / 24，S2 规划器接触 13 / 24、13 / 24；梅花桩 5 段和 `pko001_low_01` 基本走完，`or_climb` 两段和 `beyond_reverse_vault` 全部失败。
+  - `eval_gst.sh` 里的 "sc" 回放点了 v24 已删除的 `php_highclimb_run_forward_1.2s_step0.8s`，四个任务的这一步都报 `ValueError`（跟踪评测不受影响）；用 `gst2.sh` 换成 v24 里存在的 12 段重跑，Stage 2 的渲染用 `par.sh` 16 段并行。4090-48-1 没有 ffmpeg，并排对比用 `bin/ffmpeg` 软链到环境里的 imageio_ffmpeg 二进制（`sbs_par.sh`）。
+- 结论：
+  - 梯子在 Stage 1 能爬了：0.871 / 0.701，旧硬开关的 `rp1_gpolicy_{cdist,nocdist}_s1` 是 0 / 224。数据集、终止条件、握法三处都变了，不能归因到其中某一项。手也不再一直握死（`close_cmd_frac` 0.19 / 0.13 对 0.83 / 0.96）。
+  - `contact_target_dist` 在梯子上有用：S1 高 17 个点（四种梯型都是 cdist 高），S2 高 4–6 个点；全量上高 2–3 个点。
+  - Stage 2 在梯子上比 Stage 1 低约 30 个点，strict 为 0，握力约减半，骨盆落后于参考；规划器接触和参考接触结果一样，所以掉的这部分不是规划器的问题。全量上 Stage 2 只比 Stage 1 低 2–3 个点。
+  - 这一版的 Stage 2 控制器在用接触目标：置空后梯子、箱子、楼梯各掉 18–38 个点。gpolicy_s23 的 Stage 2（nocdist）置空只掉 3 个点（0.637 → 0.606）。
+  - 混合训练的 S1 梯子成功率（0.871）不低于梯子专练 m15000（0.826），但 strict 低很多（0.138 对 0.612），即四肢跟踪更松。
+- 待做：Stage 3 m10000 的同口径评测。
+- 产物：服务器 `/data/miku/runs/diag_gripsoft_term/`（JSON、`replay_{s1,s2plan,s2ref}_{cdist,nocdist}/`、`videos_{s1,s2plan}/`）；本地 `logs/eval/gripsoft_term_v24_s1_m30000/`（S1 的 JSON，`videos_s1_m30000/{cdist,nocdist,sbs}/` 各 16 段）和 `logs/eval/gripsoft_term_v24_s2_m10000/`（S2 的 JSON、tb.json、脚本，`videos_s2plan_m10000/{cdist,nocdist,sbs}/` 各 16 段）。视频是梯子 4 段 + 非梯子 12 段的第 0 回合。
+
 #### gpolicy_s23：rp1_gpolicy_{cdist,nocdist}_s1 的 Stage 2 / 3 结果，Stage 3 是跟随规划器还是靠自己的扫描（12-04 分析）
 - 代码 / 数据：4078904（worktree `/data/miku/work/InstinctMJ-gpolicy-4078904`），v23；两路 Stage 2 各 10000 次迭代跑完；nocdist Stage 3 10000 次跑完；**cdist Stage 3 在 CUDA graph 捕获时崩了**（`contact_target_distance` 里 `torch.as_tensor(axis_weights)` 是从主机的拷贝，capture 时不合法），没有留下 checkpoint，`8d4a2c9` 已修，但没重跑。
 - 训练曲线（tensorboard，10000 次迭代）：
