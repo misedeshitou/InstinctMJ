@@ -97,7 +97,7 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         # 2026-12-05: potential-based 3D progress toward the goal on every goal terrain (``move2goal`` keeps its horizontal term); the
         # vertical component gives ladders / stairs a gradient where the horizontal one is blind (``ACP_S3_PROGRESS``: the weight, 0 / off disables)
         "goal_progress": RewTermCfg(func=goal_mdp.goal_progress, weight=goal_mdp.progress_weight(),
-                                    params={"command_name": GOAL_COMMAND, "gamma": 0.99}),
+                                    params={"command_name": acp_cfg.GOAL_COMMAND, "gamma": 0.99}),
     })  # fmt: skip
     return rewards
 
