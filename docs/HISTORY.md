@@ -33,6 +33,19 @@
 
 ### 2026-12-05
 
+#### RP1 模型文件每台机器共享一份，新 worktree 不用再拷（0d78142）
+- 原因：`robot_24dof.xml` 和 `meshes/` 不进仓库（rp1_description 没给许可证，仓库又是公开的），以前放在每个 worktree 的 `assets/resources/acp_rp1/` 里，被 git 忽略，所以每建一个 worktree 都要手动拷一遍（12-04 4090-15 的 gripsoft run 就死在缺这个文件上）。直接提交进仓库的方案因为许可证问题没采用。
+- 改动：
+  - `assets/acp_rp1.py`：模型目录 `ACP_RP1_MODEL_DIR` 按顺序取：环境变量 `ACP_RP1_MODEL_DIR` → worktree 自己的 `resources/acp_rp1/`（里面有 `robot_24dof.xml` 时，即旧布局，已有 worktree 行为不变）→ `~/rp1_resources/acp_rp1/`（每台机器一份）。机器人和 DH116S 手的网格都从这里读；手的 `dh116s_<side>.xml` 仍在仓库里。
+  - `fetch_rp1_description` 下载到 `ACP_RP1_MODEL_DIR`；`build_rp1_dh116s` 默认输出到那里，同时刷新仓库里的两个手部文件；`finger_physics_test` 跟着改。`.gitignore` 里旧路径继续忽略。
+- 开关 / 默认：无行为开关；`ACP_RP1_MODEL_DIR` 只用来指定别的模型目录。
+- 验证：
+  - 4090-48-4：没有模型副本的新 worktree（读共享目录）和带副本的旧 worktree 编译出的机器人（nq 31、71 个 geom、29 个网格、39.109 kg）及左右手，几何 / 惯量 / 关节范围 / 网格顶点的摘要完全一致；Track、Stage 3 的 RP1 env cfg 能加载；环境变量覆盖生效。
+  - 4090-48-4 GPU 6：没有模型副本的 worktree 上 Stage 3 RP1（v24，512 env，从 gripsoft_term Stage 2 m10000 起）训练 6 次迭代并存盘。
+  - 4090-48-1：`build_rp1_dh116s --out-dir <临时目录>` 正常生成，写回仓库的两个手部文件和已提交的逐字节相同。
+  - 没跑：`fetch_rp1_description` 的真实下载（下载逻辑没动，只改了目标目录）。
+- 实验效果：不改变任何数值（编译出的模型相同）。共享目录目前在 4090-48-1 和 4090-48-4 上建好（64 个文件，67 MB）；其他服务器已有的 worktree 照旧用自己的副本，`fleet/deploy.sh` 部署时会把 `~/rp1_resources` 一起带过去。
+
 #### check_stage3：`track_planned_contact` 的对拍补上冻结落点（对拍脚本的问题，训练不受影响）
 - 原因：`051f469` 上 `check_stage3` 只有一项不过：`track_planned_contact` 解析式和 env 相对差 0.25（阈值 0.05）。这个差从 12-02 `ACP_PLANNED_CONTACT=surface` 成为默认形式起就有（下面 953fc25 一节记过"改动前就有"），和 `goal_progress` 无关。
   - env 的 `rewards.track_planned_contact`（surface）：接触中的部位拉向**冻结落点**（最后一次离地时的目标），状态记在 command term 上。
@@ -45,7 +58,7 @@
   - 不带冻结落点的参考值这次是 0.171（上一次 0.251，随采样变）。
 - 实验效果：不改变训练和评测的任何数值。
 
-#### Stage 3 统一的 3D 势函数奖励 goal_progress（全 goal 地形）
+#### Stage 3 统一的 3D 势函数奖励 goal_progress（全 goal 地形）（ef086b1、051f469）
 - 改动：
   - 新奖励项 `goal_progress`（`tasks/acp/mdp/goal.py`）：potential-based shaping `r = weight × (γ Φ(s') − Φ(s))`，`Φ = clamp(1 − d3 / d_ref, 0, 1)`，`d3` 是骨盆到目标点的 3D 距离，`d_ref` 是 tile 的出生→目标距离（`GoalArenaTables.progress_ref`，按 spawn / goal patch 的加权中心算）。作用于所有 goal 地形，参考 env 上掩码为 0。
   - `move2goal` 的水平项不动，新项叠加；上一状态的势取 goal 命令上存的骨盆位置（回合第一步为 0）。
@@ -54,7 +67,10 @@
 - 原因：S3 goal env 的奖励只有水平速度，梯子（和高台阶）的垂直进度没有任何信号：12-05 的 gripsoft_term v24 S3 里 `terrain_level/ladder` 两路都是 0、eval 梯子全 0 且全是 15 s 超时。统一的 3D 势函数比按梯子特判更符合“到达目标”的语义，potential 形式不奖励上下摩擦。
 - 开关 / 默认：`ACP_S3_PROGRESS`（权重，默认 3000；`0` 回到只有 move2goal 的旧行为）；gamma 0.99，参数 env / 想象共享。
 - 验证：`py_compile` 6 个文件通过；`check_stage3`（4090-48-4，RP1 Stage 3、v24）里 `goal_progress` 的 env vs 解析式相对差为 0，补上 `track_planned_contact` 的冻结落点后整份检查通过（见上一节）；训练见「训练 / 评测记录」的 progress_v24_s3。
-- 实验效果：待补。
+- 实验效果：待补（progress_v24_s3 跑完后补）。训练中途看到的两点（it 2210，见该 run 记录）：
+  - ef086b1 注册奖励时用了没导入的 `GOAL_COMMAND`，Stage 3 任务一建 env 就 NameError（`py_compile` 查不出），051f469 改成 `acp_cfg.GOAL_COMMAND`。
+  - 这一项在想象里的均值是**负的**（约 −16.5，同时 move2goal +31.5、standatgoal +8.4）：γ = 0.99 的势函数形式里，原地不动每步是 `(γ − 1) × Φ × weight` = −30 Φ，离目标越近扣得越多；它不改变最优策略（回合内求和只剩首尾两项），但量级和 move2goal 同级，不是原来估的 12 %。
+  - `max_step_reward(goal=True)` 把 3000 整个权重算进每步上界，目标 critic 的价值上界 `v_max_goal` 从约 123 变成约 6123，等于不再截断（这一项整回合的总额其实不超过 `weight × dt` ≈ 60）。两点都还没改，等这两个 run 的结果再定。
 
 #### Stage 3 的 `arm_posture` 也豁免"规划器给了手部目标"的手臂（66076e9）
 - 改动：
@@ -514,6 +530,16 @@
 - 注意：启动时 `check_stage3` 的 env / 想象对拍还没跑完（用户要求先占卡启动），对拍结果见改动记录里 goal_progress 一节；对拍不过就停掉重跑。
 - 对拍结果（16:39）：`goal_progress` 相对差 0；16:07 那次唯一的失败项 `track_planned_contact`（0.251）是对拍脚本没带冻结落点，和本次改动无关、不影响训练，补上后 `check_stage3` 全部通过（见改动记录第一节）。两个 run 不用停。
 - 日志：`/data/miku/runs/launch/progress_v24_s3_{cdist,nocdist}.log`；产物：`/data/miku/work/InstinctMJ-progress-run/logs/instinct_rl/<experiment-name>/`。
+- 中途快照（it 2210，约 17:05，tensorboard 最近 5 个点的均值，**不是结果**；对照是旧 run 在同一迭代数的值）：
+
+  | run | 梯子等级 | 平均等级 | stairs_up | walled_stairs_up | 想象 move2goal | standatgoal | goal_progress |
+  |---|---|---|---|---|---|---|---|
+  | progress cdist | 0.00 | 4.99 | 5.70 | 4.48 | 31.4 | 8.31 | −16.4 |
+  | progress nocdist | 0.00 | 5.12 | 6.18 | 5.40 | 31.6 | 8.56 | −16.6 |
+  | gripsoft_term cdist（对照） | 0.00 | 5.14 | 6.68 | 5.80 | 31.2 | 8.27 | – |
+  | gripsoft_term nocdist（对照） | 0.00 | 5.16 | 6.71 | 5.53 | 31.1 | 8.34 | – |
+
+  到这一步梯子等级还是 0，其他地形和对照差不多（上楼梯两项略低，还在单次波动范围内，不下结论）。
 - 结果：待补。
 - 结论 / 后续：待补（跑完后做 goal / clip / 梯子评测，和上面的对照比）。
 
