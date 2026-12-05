@@ -31,6 +31,18 @@
 
 ## 一、改动记录
 
+### 2026-12-05
+
+#### Stage 3 的 `arm_posture` 也豁免"规划器给了手部目标"的手臂（66076e9）
+- 改动：
+  - `rl/acp/runner.py` 的 `plan_contacts`：把规划器输出里有效的目标掩码（只算本步拿到规划器指令的环境）写到 `env.planner_target_mask`（N, 9），每次做动作前更新，所以它就是这一步开始时策略拿到的规划结果。
+  - `tasks/acp/mdp/goal.py` 的 `arm_posture`：一条手臂的"忙"条件从"肘或手**已经在接触**"放宽为"接触**或**规划器给肘或手的目标有效"。没有 `planner_target_mask` 属性时（`check_stage3.py` 的对拍脚本）行为不变。
+  - `stage3_mdp.goal_terms` 的说明同步。想象一侧本来就用规划器掩码（`planned_mask`），这次是让真实转移上的环境奖励（`sync_env_reward` 用的就是环境奖励项）与想象一致。
+- 原因：Stage 3 的梯子一直是 0。分析发现目标环境里手部只剩惩罚：`track_grasp` 在 Stage 3 权重 0，`grip_effort` −0.5 全环境生效，`arm_posture`（−2.0）又把没有接触的手臂往默认姿势拉，于是策略干脆不伸不抓（`goal_held_frac` 持续下降，`diag_ladder_s3` 一次都没抓住）。规划器给出手部目标时，手臂应该被当作"要用"的手臂。
+- 开关 / 默认：没有环境变量，默认即新行为。`ACP_ARM_POSTURE` 仍然控制这一项的权重（0 / off 关掉整项）。
+- 验证：`py_compile` 通过；4090-48-1 上从新 commit 建 worktree `/data/miku/work/InstinctMJ-armfree`（起重前把 `assets/resources` 从 gripsoft-term 拷过去，仓库里不带），跑单测 `test_armfree.py`（假环境，覆盖"无掩码 / 左手目标 / 右肘目标 / 左肘接触 / 非目标环境"五种情况，全部通过）；用 v24 数据 + v24 cdist Stage 2 m10000 起 60 次迭代的 Stage 3 冒烟，规划器正常运行、无报错，`arm_posture` 仍是 −2.0。
+- 实验效果：待补（需要在 Stage 2 → Stage 3 的训练里重训对比，看梯子和 `goal_held_frac` 有没有起色）。
+
 ### 2026-12-04
 
 #### 两个诊断评测脚本：规划器输出干预（`eval_planner_use.py`）、跟踪器接触目标干预（`eval_tracker_targets.py`）
@@ -529,8 +541,18 @@
   - Stage 2 在梯子上比 Stage 1 低约 30 个点，strict 为 0，握力约减半，骨盆落后于参考；规划器接触和参考接触结果一样，所以掉的这部分不是规划器的问题。全量上 Stage 2 只比 Stage 1 低 2–3 个点。
   - 这一版的 Stage 2 控制器在用接触目标：置空后梯子、箱子、楼梯各掉 18–38 个点。gpolicy_s23 的 Stage 2（nocdist）置空只掉 3 个点（0.637 → 0.606）。
   - 混合训练的 S1 梯子成功率（0.871）不低于梯子专练 m15000（0.826），但 strict 低很多（0.138 对 0.612），即四肢跟踪更松。
-- 待做：Stage 3 m10000 的同口径评测。
-- 产物：服务器 `/data/miku/runs/diag_gripsoft_term/`（JSON、`replay_{s1,s2plan,s2ref}_{cdist,nocdist}/`、`videos_{s1,s2plan}/`）；本地 `logs/eval/gripsoft_term_v24_s1_m30000/`（S1 的 JSON，`videos_s1_m30000/{cdist,nocdist,sbs}/` 各 16 段）和 `logs/eval/gripsoft_term_v24_s2_m10000/`（S2 的 JSON、tb.json、脚本，`videos_s2plan_m10000/{cdist,nocdist,sbs}/` 各 16 段）。视频是梯子 4 段 + 非梯子 12 段的第 0 回合。
+- Stage 3 m10000 的结果（12-05 11:20–13:56，4090-48-1 GPU 0–3）：
+  - 目标地形（`eval_goal`，17 类 × 10 级 × 50 回合 = 8500 回合）：paper 总体 cdist 0.607 / nocdist 0.675，robust 0.578 / 0.641；去掉训练里没有的 getup 后 paper **0.645 / 0.717**、robust 0.614 / 0.681。gpolicy_s23 的同口径是 nocdist paper 0.643 / robust 0.580，**nocdist 高 7–10 个点，cdist 持平或略低**。
+  - 分地形（paper，cdist / nocdist）：平台 1.00 / 1.00，上楼梯 0.93 / 0.96，下楼梯 1.00 / 1.00，墙梯上 0.72 / 0.78，墙梯下 0.97 / 0.99，上平台 0.97 / 1.00，缺口 0.89 / 1.00，箱子下行 1.00 / 1.00，不均匀攀爬 0.84 / 0.93，撑越 0.68 / 0.88；**梯子 0 / 0、getup 0 / 0**；平衡木 0.09 / 0.22，梅花桩 0.28 / 0.42，双石 0.04 / 0.13，离散平台 0.17 / 0.32。上箱台 nocdist 到 7 级还有 0.94（8 级 0.58），cdist 7 级 0.38、8 级 0.14。
+  - 梯子为什么还是 0：0 级梯子地形上 100 % `goal_time_out`，最后距目标中位 2.18 m；`diag_ladder_s3.py`（60 s × 8 环境）里全程 `held=0`（一次都没抓住），骨盆峰值只上升 0.86 m，停在目标下方约 2.15 m。训练课程里梯子等级全程 0，`grasp/goal_held_frac` 末 500 次 0.068（cdist）/ 0.024（nocdist）且仍在下降。
+  - 训练曲线（末 500 次迭代）：平均地形等级 6.02 / 6.15（平衡木 0.40 / 0.39，梅花桩 1.95 / 2.52，双石 0.002 / 0.048，离散平台 0.92 / 1.44，上箱台 6.23 / 7.07）。
+  - 片段口径（`eval_tracker --mode robust`，720 段 × 4）：参考接触 S3 为 0.632 / 0.630（strict 0.266 / 0.267），规划器接触 0.626 / 0.628（strict 0.263 / 0.272）；比 Stage 1（0.709 / 0.687）低 6–8 个点，比 Stage 2（0.685 / 0.655）低 2–6 个点。分来源（规划器接触）：梯子 0.366 / 0.027，平衡木 0.70 / 0.80，箱子 0.81 / 0.90，台阶 0.75 / 0.63，lafan 0.79 / 0.83；climb_yzq 0.26 / 0.31、vault 0.17 仍低。
+  - 梯子 28 段 × 8（规划器接触）：cdist 0.348（survive 0.455），**nocdist 0.022**（survive 0.094）；按梯型 cdist lean20 / lean25 / lean25_s08 / lean30 = 0.29 / 0.31 / 0.44 / 0.36，nocdist 0 / 0 / 0.10 / 0。
+  - 回放（28 段 × 2）与非梯子 12 段 × 2 已录，渲染按梯子 4 段 + 非梯子 12 段的第 0 回合。
+  - 规律：**cdist 与 nocdist 在 S1 与 S3 上正好相反**——S1 梯子 cdist 好（0.871 对 0.701），S3 目标地形 nocdist 好（0.717 对 0.645），而 S3 梯子 cdist 远远好于 nocdist（0.348 对 0.022）。
+  - 梯子学不会的一个直接原因是 Stage 3 里手部只剩惩罚：`track_grasp` 在 Stage 3 权重为 0（`apply_policy_grasp(stage3=True)`），`grip_effort` −0.5 所有环境都在，另加 `arm_posture`（默认 −2.0，只豁免"已经在接触"的手臂）把没有接触的手臂往默认姿势拉；见「改动记录」2026-12-05 一节。
+  - 渲染：目标地形视频用 `render_goal`（17 类 × 3 级，48 段 / 路），回放视频用 `par3.sh` 16 段并行、并排对比用 `sbs_par.sh`（`bin/ffmpeg` 软链）。
+- 产物：服务器 `/data/miku/runs/diag_gripsoft_term/`（JSON、`replay_{s1,s2plan,s2ref,s3plan}_{cdist,nocdist}/`、`videos_{s1,s2plan,s3}/{cdist,nocdist,sbs}`）；本地 `logs/eval/gripsoft_term_v24_s1_m30000/`（S1 的 JSON，`videos_s1_m30000/{cdist,nocdist,sbs}/` 各 16 段）、`logs/eval/gripsoft_term_v24_s2_m10000/`（S2 的 JSON、tb.json、脚本，`videos_s2plan_m10000/{cdist,nocdist,sbs}/` 各 16 段）和 `logs/eval/gripsoft_term_v24_s3_m10000/`（S3 的 JSON、目标地形 `videos_goal/` 各 49 段、回放 `videos_s3plan_m10000/{cdist,nocdist,sbs}/` 各 16 段）。视频是梯子 4 段 + 非梯子 12 段的第 0 回合。
 
 #### gpolicy_s23：rp1_gpolicy_{cdist,nocdist}_s1 的 Stage 2 / 3 结果，Stage 3 是跟随规划器还是靠自己的扫描（12-04 分析）
 - 代码 / 数据：4078904（worktree `/data/miku/work/InstinctMJ-gpolicy-4078904`），v23；两路 Stage 2 各 10000 次迭代跑完；nocdist Stage 3 10000 次跑完；**cdist Stage 3 在 CUDA graph 捕获时崩了**（`contact_target_distance` 里 `torch.as_tensor(axis_weights)` 是从主机的拷贝，capture 时不合法），没有留下 checkpoint，`8d4a2c9` 已修，但没重跑。
