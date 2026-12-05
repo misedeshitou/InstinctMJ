@@ -23,7 +23,8 @@ import torch
 
 import instinct_mj.tasks  # noqa: F401  (registers the tasks)
 from instinct_mj.rl import InstinctRlVecEnvWrapper
-from instinct_mj.rl.acp.mdp import make_xi
+from instinct_mj.rl.acp.mdp import freeze_targets, make_xi, planned_contact_reward
+from instinct_mj.rl.acp.motion import PELVIS
 from instinct_mj.rl.acp.sim import ACPSimReader
 from instinct_mj.rl.acp.stage3_config import ACPStage3Cfg
 from instinct_mj.rl.supermimic.rotations import mm, so3_exp
@@ -237,6 +238,11 @@ def check_rewards(env, vec, mdp, args, failures: list) -> None:
     gap_soft_hard = []
     reached = 0
     lp_prev, contact_prev = None, torch.zeros(N, 9, device=device)
+    # track_planned_contact "surface" (the default form): the env holds a body in contact to its frozen landing target (``rewards.track_planned_contact``,
+    # state on the command term). ``reward_mixed`` without planner targets has no frozen targets (a body in contact is left out), so the term is
+    # evaluated here with frozen targets advanced as the env does; the comparison without them is printed for reference (not a failure).
+    surface_form = mdp.planned_form == "surface"
+    frz, frz_len, gap_nofrz = None, None, []
     obs, _ = vec.reset()
     unwrapped.cfg.auto_reset = False
     fall_mismatch, fall_count, fall_debug = 0, 0, []
@@ -278,6 +284,20 @@ def check_rewards(env, vec, mdp, args, failures: list) -> None:
         _, t_stale = mdp.reward_mixed(S1_stale, S[5], f1, phase1, origin1, a_env, a_prev, a_prev2, xi, contact, contact_prev, lp_hist, ep, 1, gt.is_goal,
                                       goal1[:, :3], goal1[:, 3], tile, hard=True, stumbling=stumble,
                                       progress_prev=getattr(gt, "_progress_prev_used", None))  # fmt: skip
+        if surface_form:
+            n = "track_planned_contact"
+            bp1, bR1 = mdp.kin.forward(*S1)[:2]
+            _, m1 = mdp.targets(bp1[:, PELVIS], bR1[:, PELVIS], f1, phase1, origin1)
+            tgt1 = mdp.motion.next_pos(f1, phase1) + origin1.unsqueeze(1)
+            length = unwrapped.episode_length_buf.clone()
+            if frz is not None:  # new episodes (the length did not grow) start without frozen targets
+                frz = (frz[0], frz[1] & (length > frz_len).unsqueeze(-1))
+            frz, frz_len = freeze_targets(frz, tgt1, m1, contact), length
+            scale_n = float(mdp.w[n]) * (~gt.is_goal).float()  # (weight; reference envs only, as ``reward_mixed`` without planner targets)
+            gap_nofrz.append((t_hard[n] - rm._termwise_reward_buf["rewards"][n]).abs()[since_tp >= 3])
+            for t_, S_x in ((t_hard, S1), (t_stale, S1_stale)):
+                bp_x, bR_x = mdp.kin.forward(*S_x)[:2]
+                t_[n] = scale_n * planned_contact_reward(bp_x, bR_x, bR_x[:, PELVIS], tgt1, m1, mdp.p[n]["sigma"], "surface", mdp.link_surface, frz, contact)
         valid = since_tp >= 3
         _, t_soft = mdp.reward_mixed(S1, S[5], f1, phase1, origin1, a_env, a_prev, a_prev2, xi, contact, contact_prev, lp_hist, ep, 1, gt.is_goal,
                                      goal1[:, :3], goal1[:, 3], tile, hard=False, stumbling=stumble,
@@ -313,6 +333,9 @@ def check_rewards(env, vec, mdp, args, failures: list) -> None:
         tol = 0.25 if n == "slippage" else 0.15 if n in ("ang_vel_xy", "track_base_vel", "joint_torque", "contact_acc") else 0.05  # slippage: rare indicator flips (11 - 19 % between runs)
         if n in (*GOAL_TERMS, *REF_ONLY_TERMS, "contact_acc", "joint_torque") and rel > tol and float(s.mean()) > 1e-6:
             failures.append(f"reward term {n}: analytic vs env relative gap {rel:.3f}")
+    if surface_form:
+        rel = float(cat(gap_nofrz).mean() / cat(scale["track_planned_contact"]).mean().clamp(min=1e-12))
+        print(f"track_planned_contact without the frozen landing targets (plain reward_mixed, not the env's term): gap/mean|env| {rel:.3e}")
     print(f"soft vs hard gates (tau = {mdp.tau}): mean |sum of goal terms diff| {float(cat(gap_soft_hard).mean()):.4f}")
     print(f"goal fall: {fall_mismatch} mismatches of {fall_count} env terminations (analytic hard vs env; the AcpRlEnv terminations see fresh kinematics)")
     for line in fall_debug:

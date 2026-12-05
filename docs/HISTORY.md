@@ -33,6 +33,18 @@
 
 ### 2026-12-05
 
+#### check_stage3：`track_planned_contact` 的对拍补上冻结落点（对拍脚本的问题，训练不受影响）
+- 原因：`051f469` 上 `check_stage3` 只有一项不过：`track_planned_contact` 解析式和 env 相对差 0.25（阈值 0.05）。这个差从 12-02 `ACP_PLANNED_CONTACT=surface` 成为默认形式起就有（下面 953fc25 一节记过"改动前就有"），和 `goal_progress` 无关。
+  - env 的 `rewards.track_planned_contact`（surface）：接触中的部位拉向**冻结落点**（最后一次离地时的目标），状态记在 command term 上。
+  - 对拍调用的 `reward_mixed(planned=None)` 没有冻结落点，接触中的部位直接不计分，所以两边差出一截。
+  - 训练不走这条路径：`runner.sync_env_reward` 丢掉 env 的这一项，用规划器目标和 runner 自己维护的冻结落点（`frz_w` / `frz_m`）重算；想象端用 `planned_targets` 带冻结落点。
+- 改动（只改 `scripts/acp/check_stage3.py` 的 `check_rewards`）：surface 形式下，对拍脚本按 env 的规则自己推进冻结落点（`freeze_targets`，新回合清空），用 `planned_contact_reward` 算这一项再和 env 比；不带冻结落点的旧比法保留成一行参考输出，不计入失败。legacy 形式走原来的比法。
+- 开关 / 默认：无（跟随 `ACP_PLANNED_CONTACT`，默认 surface）。
+- 验证：4090-48-4 GPU 6，RP1 Stage 3、v24、64 env × 200 步（`/data/miku/runs/launch/progress_check_s3d.log`）：
+  - `track_planned_contact` 相对差 0.251 → 4.6e-08，`check_stage3` 全部通过（`OK`）；`goal_progress` 相对差 0。
+  - 不带冻结落点的参考值这次是 0.171（上一次 0.251，随采样变）。
+- 实验效果：不改变训练和评测的任何数值。
+
 #### Stage 3 统一的 3D 势函数奖励 goal_progress（全 goal 地形）
 - 改动：
   - 新奖励项 `goal_progress`（`tasks/acp/mdp/goal.py`）：potential-based shaping `r = weight × (γ Φ(s') − Φ(s))`，`Φ = clamp(1 − d3 / d_ref, 0, 1)`，`d3` 是骨盆到目标点的 3D 距离，`d_ref` 是 tile 的出生→目标距离（`GoalArenaTables.progress_ref`，按 spawn / goal patch 的加权中心算）。作用于所有 goal 地形，参考 env 上掩码为 0。
@@ -41,7 +53,7 @@
   - 想象端同步：`ACPStage3MDP.goal_terms` 用 `progress_prev`（transition 起始骨盆，`_return_goal` 的 `fk_start`）算同一个势函数，`GOAL_TERMS` 和 `max_step_reward(goal=True)` 都包含它；`check_stage3` 的 env vs 想象对比传入 env 记录的上一状态骨盆（`_progress_prev_used`）。
 - 原因：S3 goal env 的奖励只有水平速度，梯子（和高台阶）的垂直进度没有任何信号：12-05 的 gripsoft_term v24 S3 里 `terrain_level/ladder` 两路都是 0、eval 梯子全 0 且全是 15 s 超时。统一的 3D 势函数比按梯子特判更符合“到达目标”的语义，potential 形式不奖励上下摩擦。
 - 开关 / 默认：`ACP_S3_PROGRESS`（权重，默认 3000；`0` 回到只有 move2goal 的旧行为）；gamma 0.99，参数 env / 想象共享。
-- 验证：`py_compile` 6 个文件通过；服务器上的 `check_stage3` 对拍和短训练见「训练 / 评测记录」。
+- 验证：`py_compile` 6 个文件通过；`check_stage3`（4090-48-4，RP1 Stage 3、v24）里 `goal_progress` 的 env vs 解析式相对差为 0，补上 `track_planned_contact` 的冻结落点后整份检查通过（见上一节）；训练见「训练 / 评测记录」的 progress_v24_s3。
 - 实验效果：待补。
 
 #### Stage 3 的 `arm_posture` 也豁免"规划器给了手部目标"的手臂（66076e9）
@@ -484,6 +496,26 @@
 ---
 
 ## 二、训练 / 评测记录
+
+#### progress_v24_s3：goal_progress 下的 Stage 3 全量重训，cdist / nocdist 两路（12-05 15:27 起，4090-48-4 GPU3 / GPU0）
+- 代码：`051f469`（`acp_reconstruct`，= ef086b1 的 goal_progress + NameError 修复）。服务器固定 worktree `/data/miku/work/InstinctMJ-progress-run`（分离 HEAD，训练期间不动；调试用另一个 worktree `InstinctMJ-progress`）。
+- 数据：混合 v24（`/data/miku/datasets/acp/..._amassstairs_v24`）。起点：gripsoft_term v24 两路 Stage 2 的 `model_10000.pt`（从 4090-48-1 拷到 `/data/miku/runs/ckpt/gripsoft_term_v24_s2/{cdist,nocdist}/`，各带 `acp_state_10000.pt`、`params/`、`git/`）。
+- 两个 run（只跑 Stage 3，`Instinct-ACP-Stage3-RP1-v1`，seed 1，2048 个环境，10000 次迭代，每 500 次存盘）：
+
+  | run（launch 日志名） | 卡 | 启动 | contact_target_dist | `--agent.experiment-name` |
+  |---|---|---|---|---|
+  | `progress_v24_s3_cdist` | GPU3 | 15:27:28 | 开（默认） | `rp1AcpStage3V1_progress_v24_cdist` |
+  | `progress_v24_s3_nocdist` | GPU0 | 15:27:34 | 关（`ACP_CONTACT_DIST=0`） | `rp1AcpStage3V1_progress_v24_nocdist` |
+
+- 开关：除上表外全是默认：`ACP_S3_PROGRESS=3000`（本次要验证的新项）、`ACP_GRASP=policy`、连续握力开、`ACP_GRIP_EFFORT=-0.5`、`ACP_ARM_POSTURE` 默认权重（-2，含 66076e9 的规划器手部目标豁免）、Stage 3 保留回放 20 %。
+- 启动方式：卡被别人的短任务反复占用，`fleet/launch.sh` 来不及，改用服务器上的守候脚本 `/data/miku/runs/chain/progress_watch.sh`（每秒查一次，一张卡连续两次"没有进程、显存 < 600 MiB、利用率 < 10 %"才用，不碰有别人进程的卡），启动后两张卡上都只有自己的进程。
+- 验证什么：加了 3D 势函数后梯子（和高台阶）的 `terrain_level` 能不能离开 0、goal 评测里梯子是否不再全是 15 s 超时；平地 / 其他地形的速度和成功率不能比旧 run 差。
+- 对照：`rp1AcpStage3V1_gripsoft_term_v24_{cdist,nocdist}`（a93ac8a，同一批 Stage 2 checkpoint、同样 10000 次，无 goal_progress）。除 goal_progress 外，新 run 还多了 66076e9（arm_posture 豁免规划器给了手部目标的手臂），不是严格单变量。
+- 注意：启动时 `check_stage3` 的 env / 想象对拍还没跑完（用户要求先占卡启动），对拍结果见改动记录里 goal_progress 一节；对拍不过就停掉重跑。
+- 对拍结果（16:39）：`goal_progress` 相对差 0；16:07 那次唯一的失败项 `track_planned_contact`（0.251）是对拍脚本没带冻结落点，和本次改动无关、不影响训练，补上后 `check_stage3` 全部通过（见改动记录第一节）。两个 run 不用停。
+- 日志：`/data/miku/runs/launch/progress_v24_s3_{cdist,nocdist}.log`；产物：`/data/miku/work/InstinctMJ-progress-run/logs/instinct_rl/<experiment-name>/`。
+- 结果：待补。
+- 结论 / 后续：待补（跑完后做 goal / clip / 梯子评测，和上面的对照比）。
 
 #### gripsoft_term：连续握力 + 握力消耗 + Stage 1 同事终止条件，Stage 1 全量训练（12-04 21:09 起，4090-48-1 GPU5 / GPU6 / GPU7）
 - 代码：`a93ac8a`（`acp_reconstruct`，含 2c7dbd3 / 8d4a2c9 的连续握力和握力消耗、26ef9ef 的 Stage 1 终止条件）。服务器 worktree `/data/miku/work/InstinctMJ-gripsoft-term`（分离 HEAD，除未跟踪的 `MUJOCO_LOG.TXT` 外干净）。`fleet/launch.sh --mode train` 启动，只跑 Stage 1（`Instinct-ACP-Track-RP1-v1`），seed 1，4096 个环境，每 500 次迭代存盘。
