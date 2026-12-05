@@ -580,7 +580,7 @@
   | progress cdist | 0.00 | 5.70 | 7.03 | 6.23 | 32.4 | 7.72 | −15.3 |
   | progress nocdist | 0.00 | 5.77 | 7.53 | 6.94 | 32.2 | 8.00 | −15.6 |
 
-- 结论 / 后续：γ = 0.99 的势函数形式到 it 3799 梯子等级一直是 0，进度项均值一直是负的（约 −15.5）；没有跑完，不能说它最终学不会梯子。改成 γ = 1 重跑（80d124e，上一节）。checkpoint 留在 `/data/miku/work/InstinctMJ-progress-run/logs/instinct_rl/rp1AcpStage3V1_progress_v24_{cdist,nocdist}/`（共 1.6 G）。
+- 结论 / 后续：γ = 0.99 的势函数形式到 it 3799 梯子等级一直是 0，进度项均值一直是负的（约 −15.5）；没有跑完，不能说它最终学不会梯子。改成 γ = 1 重跑（80d124e，上一节）。checkpoint（`model_*.pt`、`acp_state_*.pt`，共 1.6 G）12-05 18:10 按用户要求删除（4090-48-4 的 `/data` 只剩 13 G），不能再续训或评测；tensorboard 曲线、`params/`、`git/` 留在 `/data/miku/work/InstinctMJ-progress-run/logs/instinct_rl/rp1AcpStage3V1_progress_v24_{cdist,nocdist}/`（各 9 M）。
 
 #### gripsoft_term：连续握力 + 握力消耗 + Stage 1 同事终止条件，Stage 1 全量训练（12-04 21:09 起，4090-48-1 GPU5 / GPU6 / GPU7）
 - 代码：`a93ac8a`（`acp_reconstruct`，含 2c7dbd3 / 8d4a2c9 的连续握力和握力消耗、26ef9ef 的 Stage 1 终止条件）。服务器 worktree `/data/miku/work/InstinctMJ-gripsoft-term`（分离 HEAD，除未跟踪的 `MUJOCO_LOG.TXT` 外干净）。`fleet/launch.sh --mode train` 启动，只跑 Stage 1（`Instinct-ACP-Track-RP1-v1`），seed 1，4096 个环境，每 500 次迭代存盘。
