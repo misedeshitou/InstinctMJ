@@ -33,6 +33,25 @@
 
 ### 2026-12-05
 
+#### 梯子地形目标高度课程：level 0-1 的目标从梯顶降到一个仍需要爬的中间高度（未提交）
+- 原因：Stage 3（`Instinct-ACP-Stage3-RP1-v1`）梯子地形的目标一直设在梯顶（level 0 约 2.36 m，`target_pos_w` = 梯顶高度 + `BASE_STAND_HEIGHT`），level 0 成功率约 4 %，`success_ema` 到不了晋级阈值，`level` 永远卡在 0；失败主要是 `base_pos_too_far` 和 `goal_time_out`。把"一次爬到梯顶"拆成几个可达的子目标。
+- 改动：
+  - `tasks/acp/goal_terrains.py`：新增 `LADDER_PLATFORM_X`（把 `build_ladder` 里原来的魔数 `x_t = 2.0` 换成具名常量，供外面复用，几何不变）；新增 `LADDER_GOAL_MIN_RUNGS = 4`、`LADDER_GOAL_MIN_HEIGHT ≈ 1.11 m`（第 4 根横档再上一个横档间距，和梯顶"再上一个横档间距"的算法一致）；`ladder_subgoal(height_full, frac)`（从 `LADDER_GOAL_MIN_HEIGHT` 到该 tile 梯顶高度的线性插值）、`ladder_x_of_height(height_full, h)`（给定高度在梯子中线上的 x，沿梯子直线反算）。
+    - 为什么是 4 根横档而不是用户原话的 1-2 根（约 0.5-1.0 m）：量出来 1-2 根横档的高度只有 0.17-0.41 m，单腿抬一下就能上去（`box_ascent` 已经在练无手支撑踩上 0.70 m 高的箱子），子目标太低的话根本不需要抓栏杆、不是"爬梯子"；4 根横档 ≈ 1.11 m，明显超过单步能上的高度，从第一个子目标起就要用手抓栏杆，和梯顶时的爬法一致。
+  - `tasks/acp/mdp/goal.py`：
+    - `ladder_goal_enabled()`：读 `ACP_S3_LADDER_GOAL`（默认开；`off`/`0`/`false`/`no` 关闭，回到梯顶目标）。
+    - `LADDER_GOAL_EMA_SPAN = 0.5`（和 `GoalTerrainCurriculum` 默认的 `promote_ema` 相同取值，但不读它、各自独立的常量，避免隔空耦合）、`ladder_subgoal_height(height_full, success_ema)`：`frac = clamp(ema / 0.5, 0, 1)`，调 `goal_terrains.ladder_subgoal`。等到该地形的 `success_ema` 爬到 0.5（晋级线）时子目标已经等于梯顶，即"够资格晋级时已经在爬全程"，晋级后 `success_ema` 不会重置，但会按新一级的实际成功率继续更新，如果新一级一开始爬不上，子目标会在几个回合内自动回落（不是晋级即清零的硬重置）。
+    - `AcpStage3GoalCommand`：新增 `_ladder_type_idx`（arena 里 "ladder" 的类型下标，没有则 -1）、`_ladder_curriculum_active`（懒加载属性：`"goal_terrain" in env.curriculum_manager.active_terms`，即地形课程是否在跑）、`_ladder_subgoal()`（按 `tile` 的梯顶高度和该 env 的 `success_ema` 算子目标世界坐标，写回梯子中线上的点）。`sample_reset()`：梯子地形、训练中、非 retention 回合时用子目标替换梯顶目标；其余地形、reference env、retention 回合、`ACP_S3_LADDER_GOAL=off`、地形课程不在跑（`eval_goal` / `render_goal` / `check_goal_grasp` / `eval_planner_use` 都会 `cfg.curriculum.pop("goal_terrain", None)`）都不受影响，一律是原来的梯顶目标。
+  - `scripts/acp/check_stage3.py`：`check_layout` 对梯子地形改用同一套函数算期望目标（而不是假设目标落在某个箱子表面上，子目标本来就不落在箱子表面）；新增 `check_ladder_goal`：扫 `success_ema` ∈ {0, 0.1, 0.25, 0.5, 0.75, 1.0} 验证子目标高度单调上升、ema=0 时等于 `LADDER_GOAL_MIN_HEIGHT`、低于梯顶，以及（把 `_ladder_curriculum_active_cache` 临时置 False，模拟地形课程不存在）地形课程不在跑时即使 `success_ema=0` 也始终是梯顶目标。
+- 开关 / 默认：`ACP_S3_LADDER_GOAL`（布尔，默认开；`off`/`0`/`false`/`no` 关闭）。
+- 验证（4090-48-4，新建 worktree `/data/miku/work/InstinctMJ-ladder-goal`，没有改动正在跑的 `InstinctMJ-progress-g1` / `InstinctMJ-progress`）：
+  - 本地：`ast.parse` 三个改动文件通过（本地沙箱没有 torch / mjlab，没法在本地跑真实 import）。
+  - 服务器 GPU1（`check_stage3.py --num-envs 64 --steps 200`，RP1 Stage 3）：全部项通过（`OK`）。新增的 `== ladder goal-height curriculum ==`：level 0（6 根横档，梯顶 1.584 m）在 ema {0, 0.1, 0.25, 0.5, 0.75, 1.0} 时子目标高度 1.113 / 1.207 / 1.348 / 1.584 / 1.584 / 1.584 m——单调、ema=0 处等于 `LADDER_GOAL_MIN_HEIGHT` 1.113 m、低于梯顶；地形课程不在跑时 ema=0 仍给出梯顶高度。原有的 `check_layout`（spawn/goal 落在地形表面）、env vs 解析式 reward 对拍（`goal_progress` 等相对差 0）、`goal_fall` 对拍、晋级/降级/retention/curriculum-through-reset 等全部照旧通过，说明这一项之外没有破坏既有对拍。
+  - 评测隔离的端到端尝试：试过用现有的 `gripsoft_term_v24_s2`（Stage 2）checkpoint 跑 `eval_goal.py --types ladder`，但 Stage 3 runner 要求 checkpoint 来自 `contact_source='planner'` 的 Stage 3 训练，拒绝加载 Stage 2 checkpoint（和这次改动无关的既有限制，此前没有现成的 Stage 3 checkpoint）；没有另外去训一个 Stage 3 checkpoint 来跑这个评测。"eval 仍用梯顶目标"这一点由 `check_stage3.py` 的 `check_ladder_goal`（上面那条单测）证明：直接复现了 `eval_goal.py` 之类脚本弹出地形课程后 `_ladder_curriculum_active` 读到的那个条件，而不是训练一个 checkpoint 再跑一遍评测脚本。
+  - 没验证：真正用这个开关训练之后 level 0-1 的成功率是否真的提上去了（下面「训练 / 评测记录」待补）。
+- 实验效果：待补（还没有用这个改动开始训练；下面给出下一步训练验证的建议）。
+
+
 #### goal_progress 改成纯进度差（γ = 1），价值上界按整回合计入（80d124e）
 - 原因（progress_v24_s3 两个 run 跑到 it 2210 时看到的，见下面 ef086b1 一节的中途观察）：
   - γ = 0.99 时这一项是 `weight × (0.99 Φ' − Φ)`：原地不动每步扣 30 Φ，离目标越近扣得越多。想象里均值 −16.5（move2goal +31.5、standatgoal +8.4），实际成了"靠近目标的罚项"，不是进度奖励；梯子等级仍是 0。

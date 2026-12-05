@@ -29,7 +29,15 @@ from instinct_mj.rl.acp.sim import ACPSimReader
 from instinct_mj.rl.acp.stage3_config import ACPStage3Cfg
 from instinct_mj.rl.supermimic.rotations import mm, so3_exp
 from instinct_mj.rl.acp.stage3_mdp import GOAL_TERMS, REF_ONLY_TERMS, build_stage3_mdp
-from instinct_mj.tasks.acp.goal_terrains import ARENA_GEOM_PREFIX, BASE_STAND_HEIGHT, NUM_LEVELS, TERRAIN_TYPES, TILE_SIZE, surface_height
+from instinct_mj.tasks.acp.goal_terrains import (
+    ARENA_GEOM_PREFIX,
+    BASE_STAND_HEIGHT,
+    LADDER_GOAL_MIN_HEIGHT,
+    NUM_LEVELS,
+    TERRAIN_TYPES,
+    TILE_SIZE,
+    surface_height,
+)
 from instinct_mj.tasks.acp.terrain_layout import grid_bounds, tile_corner
 from instinct_mj.tasks.acp.mdp import goal as goal_mdp
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls
@@ -124,13 +132,79 @@ def check_layout(env, failures: list) -> None:
         if not lo <= z_over <= hi + 0.15 and TERRAIN_TYPES[t] not in ("uneven_climb",):
             failures.append(f"env {e} ({TERRAIN_TYPES[t]}[{level}]): pelvis {z_over:.3f} m over the surface at the reset")
         g = gt.target_pos_w[e]
-        g_surf = surface_height(tile.boxes, local(g)[None, :2])[0]
-        if abs(float(g[2]) - BASE_STAND_HEIGHT - g_surf) > 0.5 * tile.params.get("roughness", 0.0) + 0.02:
-            failures.append(f"env {e} ({TERRAIN_TYPES[t]}[{level}]): goal z {float(g[2]):.3f} vs surface {g_surf:.3f} + {BASE_STAND_HEIGHT}")
+        # ladder, training, not a retention episode: the goal is the per-env sub-goal of ``AcpStage3GoalCommand._ladder_subgoal``, not the
+        # platform (``goal_mdp.ladder_subgoal_height`` / ``ladder_x_of_height``, the same functions ``sample_reset`` calls: this checks the
+        # wiring (tile, origin, retain mask), not the formula again).
+        ladder_sub = TERRAIN_TYPES[t] == "ladder" and gt._ladder_goal_enabled and gt._ladder_curriculum_active and not bool(gt.retain[e])
+        if ladder_sub:
+            height_full = torch.tensor([float(tile.params["height"])], device=g.device)
+            ema = gt.success_ema[e : e + 1]
+            h = goal_mdp.ladder_subgoal_height(height_full, ema)
+            x = goal_mdp.ladder_x_of_height(height_full, h)
+            exp = c + np.array([float(x[0]), 0.0, float(h[0])])
+            if (abs(float(g[0]) - exp[0]) > 1e-3 or abs(float(g[1]) - exp[1]) > 1e-3 or abs(float(g[2]) - BASE_STAND_HEIGHT - exp[2]) > 1e-3):
+                failures.append(f"env {e} (ladder[{level}], ema {float(ema[0]):.2f}): sub-goal {g.tolist()} vs expected "
+                                 f"({exp[0]:.3f}, {exp[1]:.3f}, {exp[2] + BASE_STAND_HEIGHT:.3f})")  # fmt: skip
+        else:
+            g_surf = surface_height(tile.boxes, local(g)[None, :2])[0]
+            if abs(float(g[2]) - BASE_STAND_HEIGHT - g_surf) > 0.5 * tile.params.get("roughness", 0.0) + 0.02:
+                failures.append(f"env {e} ({TERRAIN_TYPES[t]}[{level}]): goal z {float(g[2]):.3f} vs surface {g_surf:.3f} + {BASE_STAND_HEIGHT}")
         d = (g[:2].cpu().numpy() - c[:2])
         if abs(d[0]) > TILE_SIZE[0] / 2 or abs(d[1]) > TILE_SIZE[1] / 2:
             failures.append(f"env {e}: goal outside its tile")
     print("spawn and goal on the surface of the tile:", "OK" if not failures else failures[-3:])
+
+
+def check_ladder_goal(env, failures: list) -> None:
+    """Ladder goal-height curriculum (``ACP_S3_LADDER_GOAL``, ``goal_mdp.AcpStage3GoalCommand._ladder_subgoal``): the per-env sub-goal height
+    rises monotonically with ``success_ema`` from ``LADDER_GOAL_MIN_HEIGHT`` (level 0-1 ladders: a genuine climb, ~1.1 - 1.7 m, see
+    ``LADDER_GOAL_MIN_RUNGS``) to the tile's full platform height, and the eval / check-script isolation (``_ladder_curriculum_active``: no
+    scaling, always the platform, when the terrain curriculum is absent, as ``eval_goal`` / ``render_goal`` / ``check_goal_grasp`` /
+    ``eval_planner_use`` build their envs) holds even if ``ACP_S3_LADDER_GOAL`` is on and ``success_ema`` is 0."""
+    print("\n== ladder goal-height curriculum ==")
+    gt = env.command_manager.get_term("acp_goal")
+    if gt._ladder_type_idx < 0:
+        print("no ladder tiles in this arena: skipped")
+        return
+    ladder = gt.is_goal & (gt.terrain_type == gt._ladder_type_idx)
+    ids = ladder.nonzero().flatten()
+    if len(ids) == 0:
+        print("no ladder goal envs: skipped")
+        return
+    ids = ids[:16]
+    gt.level[ids], gt.retain[ids] = 0, False  # level 0-1 claim of the task; a fixed level isolates the ema sweep
+    emas = [0.0, 0.1, 0.25, 0.5, 0.75, 1.0]
+    heights = []
+    for ema in emas:
+        gt.success_ema[ids] = ema
+        gt.sample_reset(ids)
+        origin_z = gt.tables.origin[gt.tile_id[ids], 2]
+        heights.append((gt.target_pos_w[ids, 2] - BASE_STAND_HEIGHT - origin_z).clone())
+    full = heights[-1]  # ema 1.0: LADDER_GOAL_EMA_SPAN = 0.5, already the platform height
+    mono = all(bool((heights[i + 1] >= heights[i] - 1e-5).all()) for i in range(len(heights) - 1))
+    floor_ok = bool((heights[0] <= LADDER_GOAL_MIN_HEIGHT + 1e-3).all() and (heights[0] >= LADDER_GOAL_MIN_HEIGHT - 1e-3).all())
+    below_full = bool((heights[0] < full - 1e-3).all())  # level 0-1 has headroom above the floor (6-7 rungs > LADDER_GOAL_MIN_RUNGS = 4)
+    print(f"level 0 sub-goal height by success_ema {emas}: " + ", ".join(f"{float(h.mean()):.3f}" for h in heights) + " m "
+          f"(LADDER_GOAL_MIN_HEIGHT {LADDER_GOAL_MIN_HEIGHT:.3f} m, full {float(full.mean()):.3f} m)")  # fmt: skip
+    print(f"monotonic in success_ema: {'OK' if mono else 'FAIL'}; floor at ema 0: {'OK' if floor_ok else 'FAIL'}; "
+          f"floor below the full height: {'OK' if below_full else 'FAIL'}")
+    if not (mono and floor_ok and below_full):
+        failures.append("ladder goal-height curriculum (monotonicity / floor)")
+
+    # eval / check-script isolation: simulate the terrain curriculum being absent (as cfg.curriculum.pop("goal_terrain", None)) without
+    # building a second env, since sample_reset only ever reads this one cached flag.
+    cached = gt._ladder_curriculum_active_cache
+    gt._ladder_curriculum_active_cache = False
+    gt.success_ema[ids] = 0.0  # a fresh env's curriculum would start here too: the failure mode this check guards against
+    gt.sample_reset(ids)
+    origin_z = gt.tables.origin[gt.tile_id[ids], 2]
+    eval_heights = gt.target_pos_w[ids, 2] - BASE_STAND_HEIGHT - origin_z
+    gt._ladder_curriculum_active_cache = cached
+    eval_ok = bool(torch.allclose(eval_heights, full, atol=1e-4))
+    print(f"with the terrain curriculum absent (eval_goal etc.): sub-goal height == full height at ema 0: {'OK' if eval_ok else 'FAIL'}")
+    if not eval_ok:
+        failures.append("ladder goal-height curriculum: not isolated from eval (curriculum-absent) envs")
+    gt.success_ema[ids], gt.level[ids] = 0.0, 0
 
 
 def check_scanner(env, scanner, failures: list, n: int = 4000) -> None:
@@ -569,6 +643,7 @@ def main() -> None:
     failures: list[str] = []
     check_arena_layout(env, failures)
     check_layout(env, failures)
+    check_ladder_goal(env, failures)
     mdp_cfg = ACPStage3Cfg().to_dict()
     motion, kin, scanner, mdp = build_stage3_mdp(env, 0.05, "~/.cache/instinct_mj/supermimic_heightmaps", device, mdp_cfg)
     check_scanner(env, scanner, failures)

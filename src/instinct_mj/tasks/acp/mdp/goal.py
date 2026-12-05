@@ -24,7 +24,7 @@ from mjlab.utils.lab_api.math import quat_apply_inverse, quat_from_euler_xyz, wr
 from instinct_mj.envs.mdp.events.motion_reference import reset_robot_state_by_reference
 from instinct_mj.envs.mdp.terminations.general import dataset_exhausted, illegal_reset_contact
 from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES, FEET, env_profile
-from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, NUM_LEVELS, GoalArena, GoalArenaTables
+from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, NUM_LEVELS, GoalArena, GoalArenaTables, ladder_subgoal, ladder_x_of_height
 
 from . import rewards as acp_rewards
 from . import terminations as acp_terminations
@@ -71,6 +71,35 @@ def arm_posture_weight(default: float = ARM_POSTURE_WEIGHT) -> float:
     if w > 0:
         raise ValueError(f"ACP_ARM_POSTURE is a penalty weight (<= 0), got {raw!r}")
     return w
+
+
+def ladder_goal_enabled() -> bool:
+    """Whether the ladder terrain's per-env goal-height curriculum is active (``ACP_S3_LADDER_GOAL``; default on). off / 0 restores the old
+    goal (always the platform at the top of the climb, every level); see :class:`AcpStage3GoalCommand`."""
+    raw = os.environ.get("ACP_S3_LADDER_GOAL", "").strip().lower()
+    if raw == "":
+        return True
+    if raw in ("off", "0", "false", "no"):
+        return False
+    if raw in ("on", "1", "true", "yes"):
+        return True
+    raise ValueError(f"ACP_S3_LADDER_GOAL must be a boolean flag (on/off, 1/0, true/false), got {raw!r}")
+
+
+LADDER_GOAL_EMA_SPAN = 0.5
+"""ACP-unspecified (2026-12-05): ``success_ema`` (of the ladder terrain's own curriculum level) at which a ladder's training sub-goal reaches
+the tile's full (platform) height; above it the sub-goal stays at the full height. Chosen equal to ``GoalTerrainCurriculum``'s default
+``promote_ema`` (not read from it: a separate constant, so a future change of one does not silently move the other) so that an env is
+promoted to a harder level only once it is already climbing to the platform, not easing on a sub-goal; a freshly promoted env can still
+fall back to an eased sub-goal within a few episodes (``success_ema`` reacts to the new level's actual success, ``LADDER_GOAL_EMA_SPAN``
+itself is not reset on promotion)."""
+
+
+def ladder_subgoal_height(height_full: torch.Tensor, success_ema: torch.Tensor) -> torch.Tensor:
+    """Height [m] of a ladder's training sub-goal from the env's own ``success_ema`` (``goal_terrains.ladder_subgoal``, ``frac`` = clamp(ema /
+    ``LADDER_GOAL_EMA_SPAN``, 0, 1))."""
+    frac = torch.clamp(success_ema / LADDER_GOAL_EMA_SPAN, 0.0, 1.0)
+    return ladder_subgoal(height_full, frac)
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------
@@ -141,6 +170,11 @@ class AcpStage3GoalCommand(AcpGoalCommand):
         self.min_xy_ok = torch.full((n,), float("inf"), device=self.device)
         """Smallest horizontal goal distance of the episode over the steps with |dz| <= 0.1 m (inf if none)."""
         self.metrics["goal_min_xy_ok"] = torch.zeros(n, device=self.device)
+        self._ladder_goal_enabled = ladder_goal_enabled()
+        self._ladder_type_idx = self.arena.types.index("ladder") if "ladder" in self.arena.types else -1
+        """Index into ``arena.types`` of the ladder terrain, -1 if the arena has none (e.g. ``eval_goal --types`` without it): the per-env
+        goal-height curriculum of :meth:`sample_reset` is then a no-op."""
+        self._ladder_curriculum_active_cache: bool | None = None
 
     # -- env type / tile --
     @property
@@ -164,6 +198,19 @@ class AcpStage3GoalCommand(AcpGoalCommand):
     def flag(self, name: str) -> torch.Tensor:
         """Per-env tile flag (``foot``, ``stumble``, ``slip``, ``getup``, ``lying``) of the goal envs, False for the reference envs."""
         return getattr(self.tables, name)[self.tile_id] & self.is_goal
+
+    @property
+    def _ladder_curriculum_active(self) -> bool:
+        """Whether the terrain curriculum (``GoalTerrainCurriculum``, cfg key "goal_terrain") runs on this env: off in the evaluation / check
+        paths that fix the level per episode (``eval_goal``, ``render_goal``, ``check_goal_grasp``, ``eval_planner_use``: they all
+        ``cfg.curriculum.pop("goal_terrain", None)``). The ladder goal-height curriculum needs ``success_ema`` to mean something (it is
+        updated only while the terrain curriculum runs), so it reuses this existing training-only / eval distinction instead of a separate
+        switch: with it absent, ``sample_reset`` always uses the tile's full (platform) height, the pre-2026-12-05 goal and the one
+        evaluation needs for a comparable success rate across checkpoints. Resolved once (the curriculum manager does not change terms after
+        the env is built) and cached; ``None`` means not yet resolved."""
+        if self._ladder_curriculum_active_cache is None:
+            self._ladder_curriculum_active_cache = "goal_terrain" in self._env.curriculum_manager.active_terms
+        return self._ladder_curriculum_active_cache
 
     # -- goal geometry in the world frame --
     def goal_geometry(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -190,12 +237,19 @@ class AcpStage3GoalCommand(AcpGoalCommand):
 
     # -- sampling --
     def sample_reset(self, env_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Spawn and goal of the goal envs ``env_ids`` on their current tile. Writes the goal; returns the spawn position (surface z,
-        n x 3), the spawn heading (travel direction + U(+-reset_yaw_range)), the lying mask and the face-up mask of the get-up envs."""
+        """Spawn and goal of the goal envs ``env_ids`` on their current tile. Writes the goal (on a ladder tile, in training, not a
+        retention episode: the ladder goal-height curriculum of :meth:`_ladder_subgoal` instead of the tile's platform goal); returns the
+        spawn position (surface z, n x 3), the spawn heading (travel direction + U(+-reset_yaw_range)), the lying mask and the face-up mask
+        of the get-up envs."""
         tile = self.tile_id[env_ids]
         t = self.tables
         spawn = t.sample_spawn(tile)
         goal, goal_yaw = t.sample_goal(tile)
+        if self._ladder_type_idx >= 0 and self._ladder_goal_enabled and self._ladder_curriculum_active:
+            ladder = (self.terrain_type[env_ids] == self._ladder_type_idx) & ~self.retain[env_ids]
+            if ladder.any():
+                goal = goal.clone()
+                goal[ladder] = self._ladder_subgoal(env_ids[ladder], tile[ladder], goal[ladder])
         self.target_pos_w[env_ids] = goal + torch.tensor([0.0, 0.0, BASE_STAND_HEIGHT], device=self.device)
         self.target_yaw[env_ids] = wrap_to_pi(goal_yaw)
         self.target_time[env_ids] = 0.0
@@ -203,6 +257,19 @@ class AcpStage3GoalCommand(AcpGoalCommand):
         lying = t.lying[tile]
         face_up = torch.rand(len(env_ids), device=self.device) < 0.5
         return spawn, face, lying, face_up
+
+    def _ladder_subgoal(self, env_ids: torch.Tensor, tile: torch.Tensor, goal_rows: torch.Tensor) -> torch.Tensor:
+        """Training sub-goal (world xyz) of the ladder goal envs ``env_ids`` on tiles ``tile``, replacing the platform goal ``goal_rows``
+        (what :meth:`sample_reset` just sampled): a point on the ladder's centerline (y = 0, tile frame) at height
+        ``ladder_subgoal_height(height_full, success_ema)``, ``height_full`` the tile's own (unscaled) platform height, read back from
+        ``goal_rows`` (= ``height_full`` in world z since every tile's origin z is 0, ``GoalArena.tile_center``) rather than stored again."""
+        origin = self.tables.origin[tile]
+        height_full = goal_rows[:, 2] - origin[:, 2]
+        h = ladder_subgoal_height(height_full, self.success_ema[env_ids])
+        x = ladder_x_of_height(height_full, h)
+        out = goal_rows.clone()
+        out[:, 0], out[:, 1], out[:, 2] = origin[:, 0] + x, origin[:, 1], origin[:, 2] + h
+        return out
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
         ref = env_ids[~self.is_goal[env_ids]]

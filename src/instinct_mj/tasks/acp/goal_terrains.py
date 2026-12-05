@@ -290,6 +290,9 @@ LADDER_PITCH = 0.26
 """Rung distance along the ladder [m] (ladder_v5 median 0.258, range 0.213 - 0.291); 0.236 m vertically at 65 deg."""
 LADDER_FIRST_RUNG = 0.17
 """Height of the lowest rung [m] (ladder_v5: 0.135 - 0.194, median 0.170)."""
+LADDER_PLATFORM_X = 2.0
+"""Tile-frame x of the rung line at the platform height (``build_ladder``'s ``x_t``): the ladder centerline runs straight from
+(``x_b``, 0) at the ground to (``LADDER_PLATFORM_X``, ``height``) at the platform, at ``LADDER_INCLINATION_DEG``."""
 
 
 def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
@@ -305,7 +308,7 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     n_rungs_want = LADDER_RUNGS_LEVEL0 + level
     theta, pitch, length, first = math.radians(LADDER_INCLINATION_DEG), LADDER_PITCH, LADDER_RUNG_LENGTH, LADDER_FIRST_RUNG
     height = first + n_rungs_want * pitch * math.sin(theta)  # the top rung one rung distance below the platform
-    x_t = 2.0  # the rung line at the platform height
+    x_t = LADDER_PLATFORM_X  # the rung line at the platform height
     x_b = x_t - height / math.tan(theta)
     top_len = height / math.sin(theta)  # along the ladder, floor -> platform height
     rail_len = top_len + LADDER_RAIL_ABOVE
@@ -322,6 +325,33 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
                     params=dict(height=height, inclination_deg=LADDER_INCLINATION_DEG, rung_distance=pitch, rung_length=length, rungs=n_rungs_want,
                                 first_rung=height - n_rungs_want * pitch * math.sin(theta), top_rung_gap=pitch * math.sin(theta),
                                 rail_above=LADDER_RAIL_ABOVE, edge=LADDER_EDGE))  # fmt: skip
+
+
+LADDER_GOAL_MIN_RUNGS = 4
+"""ACP-unspecified (2026-12-05): rung count of a ladder's lowest training sub-goal (``goal_mdp``'s per-env goal-height curriculum,
+``ACP_S3_LADDER_GOAL``). 1 - 2 rungs (height <= ``LADDER_FIRST_RUNG`` + ``LADDER_PITCH`` x sin(65 deg) ~= 0.41 m) is within reach of a single
+unaided step (``box_ascent`` already trains stepping onto up to a 0.70 m box with no hands), so a low sub-goal would let the policy clear it
+without ever using the rails; 4 rungs (``LADDER_GOAL_MIN_HEIGHT`` ~= 1.11 m, well past that) needs the hands on the rails from the first
+sub-goal on, the same climbing gait as the full height."""
+LADDER_GOAL_MIN_HEIGHT = LADDER_FIRST_RUNG + LADDER_GOAL_MIN_RUNGS * LADDER_PITCH * math.sin(math.radians(LADDER_INCLINATION_DEG))
+"""Height [m] of the lowest training sub-goal: one rung-distance above the ``LADDER_GOAL_MIN_RUNGS``-th rung (the platform's own convention,
+one rung-distance above the top rung): 0.17 + 4 x 0.26 x sin(65 deg) ~= 1.11 m. Below every level's full height (level 0, 6 rungs: 1.58 m)."""
+
+
+def ladder_subgoal(height_full: torch.Tensor, frac: torch.Tensor) -> torch.Tensor:
+    """Height [m] of a ladder's training sub-goal: linear interpolation from ``LADDER_GOAL_MIN_HEIGHT`` (``frac`` 0) to ``height_full``
+    (``frac`` 1, the tile's own platform height). Clamped so the low end never exceeds ``height_full`` (irrelevant in practice: every level
+    has at least ``LADDER_RUNGS_LEVEL0`` = 6 rungs, above ``LADDER_GOAL_MIN_RUNGS``)."""
+    low = torch.minimum(torch.full_like(height_full, LADDER_GOAL_MIN_HEIGHT), height_full)
+    return low + (height_full - low) * frac
+
+
+def ladder_x_of_height(height_full: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+    """Tile-frame x of the point on a ladder's centerline (y = 0) at height ``h`` (0 at the ground, ``height_full`` at the platform): the
+    ladder runs straight from (x_b, 0) to (``LADDER_PLATFORM_X``, ``height_full``) at ``LADDER_INCLINATION_DEG`` (``build_ladder``)."""
+    tan_theta = math.tan(math.radians(LADDER_INCLINATION_DEG))
+    x_b = LADDER_PLATFORM_X - height_full / tan_theta
+    return x_b + h / tan_theta
 
 
 def build_vault(d: float, rng: np.random.Generator) -> GoalTile:
