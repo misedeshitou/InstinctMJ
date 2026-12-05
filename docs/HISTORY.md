@@ -33,6 +33,21 @@
 
 ### 2026-12-05
 
+#### goal_progress 改成纯进度差（γ = 1），价值上界按整回合计入（80d124e）
+- 原因（progress_v24_s3 两个 run 跑到 it 2210 时看到的，见下面 ef086b1 一节的中途观察）：
+  - γ = 0.99 时这一项是 `weight × (0.99 Φ' − Φ)`：原地不动每步扣 30 Φ，离目标越近扣得越多。想象里均值 −16.5（move2goal +31.5、standatgoal +8.4），实际成了"靠近目标的罚项"，不是进度奖励；梯子等级仍是 0。
+  - `max_step_reward(goal=True)` 把 3000 整个权重当成每步都能拿到，目标 critic（Vfs）的价值上界从约 123 变成约 6123，等于不截断。
+- 改动：
+  - `tasks/acp/mdp/goal.py`：`goal_progress` 的 γ 默认 1（`PROGRESS_GAMMA`、`progress_gamma()`），即 `weight × (Φ' − Φ)`：不动为 0，前进时 = `weight × 朝目标的速度 × dt / d_ref`，后退扣回同样多。想象端读同一个参数，不用改。
+  - `rl/acp/stage3_mdp.py`：`max_step_reward(goal=True)` 不再包含 `goal_progress`；新增 `goal_progress_bound()` = `weight × dt`（这一项折扣和的上界，对任何 γ ≤ 1 成立，推导在 docstring）。`stage3_runner.py`：`v_max_goal = 每步项上界 / (1 − γ) + goal_progress_bound()`，第一次策略更新时打印两个上界。
+  - `ACP_S3_PROGRESS` 现在也接受 `off / false / no`（注释里一直这么写，代码原来只认数字）。
+- 开关 / 默认：`ACP_S3_PROGRESS_GAMMA`（默认 1；`0.99` 回到 ef086b1 / 051f469 的形式，必须在 (0, 1]）；`ACP_S3_PROGRESS`（权重，默认 3000，`0 / off` 关闭）。
+- 验证（4090-48-4 GPU 4，RP1 Stage 3、v24）：
+  - `check_stage3`（64 env × 200 步）全部通过；`goal_progress` env vs 解析式相对差 0；同样的小随机动作下它的 mean|env| 从 7.13（γ 0.99）降到 0.605（γ 1），即原地不再扣分。
+  - 12 次迭代的 Stage 3 训练（512 env，从 gripsoft_term Stage 2 m10000 起）打印 `value bounds: Vm 23.0, Vfs 183.0 (goal_progress: episode bound 60.0, gamma 1.0)`（123 + 60）。第一次冒烟打印的是 6183：筛选条件写错，这一项仍从"不在 REF_ONLY_TERMS"那条漏进去，改掉后才是 183。
+  - 没验证：`ACP_S3_PROGRESS_GAMMA=0.99` 的整条路径（代码路径和 051f469 相同，只是上界换了）。
+- 实验效果：待补（progress_g1_v24_s3 两个 run，见「训练 / 评测记录」）。
+
 #### RP1 模型文件每台机器共享一份，新 worktree 不用再拷（0d78142）
 - 原因：`robot_24dof.xml` 和 `meshes/` 不进仓库（rp1_description 没给许可证，仓库又是公开的），以前放在每个 worktree 的 `assets/resources/acp_rp1/` 里，被 git 忽略，所以每建一个 worktree 都要手动拷一遍（12-04 4090-15 的 gripsoft run 就死在缺这个文件上）。直接提交进仓库的方案因为许可证问题没采用。
 - 改动：
@@ -70,7 +85,7 @@
 - 实验效果：待补（progress_v24_s3 跑完后补）。训练中途看到的两点（it 2210，见该 run 记录）：
   - ef086b1 注册奖励时用了没导入的 `GOAL_COMMAND`，Stage 3 任务一建 env 就 NameError（`py_compile` 查不出），051f469 改成 `acp_cfg.GOAL_COMMAND`。
   - 这一项在想象里的均值是**负的**（约 −16.5，同时 move2goal +31.5、standatgoal +8.4）：γ = 0.99 的势函数形式里，原地不动每步是 `(γ − 1) × Φ × weight` = −30 Φ，离目标越近扣得越多；它不改变最优策略（回合内求和只剩首尾两项），但量级和 move2goal 同级，不是原来估的 12 %。
-  - `max_step_reward(goal=True)` 把 3000 整个权重算进每步上界，目标 critic 的价值上界 `v_max_goal` 从约 123 变成约 6123，等于不再截断（这一项整回合的总额其实不超过 `weight × dt` ≈ 60）。两点都还没改，等这两个 run 的结果再定。
+  - `max_step_reward(goal=True)` 把 3000 整个权重算进每步上界，目标 critic 的价值上界 `v_max_goal` 从约 123 变成约 6123，等于不再截断（这一项整回合的总额其实不超过 `weight × dt` ≈ 60）。两点在 80d124e 改了（见上一节）。
 
 #### Stage 3 的 `arm_posture` 也豁免"规划器给了手部目标"的手臂（66076e9）
 - 改动：
@@ -513,6 +528,24 @@
 
 ## 二、训练 / 评测记录
 
+#### progress_g1_v24_s3：goal_progress γ = 1 + 修正价值上界后的 Stage 3 全量重训，cdist / nocdist 两路（12-05 17:49 起，4090-48-4 GPU3 / GPU0）
+- 代码：`80d124e`（`acp_reconstruct`）。服务器固定 worktree `/data/miku/work/InstinctMJ-progress-g1`（分离 HEAD，训练期间不动；RP1 模型读 `~/rp1_resources/acp_rp1`，worktree 里没有副本）。
+- 数据：混合 v24。起点：gripsoft_term v24 两路 Stage 2 的 `model_10000.pt`（`/data/miku/runs/ckpt/gripsoft_term_v24_s2/{cdist,nocdist}/`），和 progress_v24_s3 相同。
+- 两个 run（只跑 Stage 3，seed 1，2048 个环境，10000 次迭代，每 500 次存盘）：
+
+  | run（launch 日志名） | 卡 | 启动 | contact_target_dist | `--agent.experiment-name` |
+  |---|---|---|---|---|
+  | `progress_g1_v24_s3_cdist` | GPU3 | 17:49:50 | 开（默认） | `rp1AcpStage3V1_progressg1_v24_cdist` |
+  | `progress_g1_v24_s3_nocdist` | GPU0 | 17:49:50 | 关（`ACP_CONTACT_DIST=0`） | `rp1AcpStage3V1_progressg1_v24_nocdist` |
+
+- 开关：除上表外全是默认：`ACP_S3_PROGRESS=3000`、`ACP_S3_PROGRESS_GAMMA=1`（本次要验证的）、`ACP_GRASP=policy`、连续握力开、`ACP_GRIP_EFFORT=-0.5`、`ACP_ARM_POSTURE` 默认权重、Stage 3 保留回放 20 %。
+- 启动方式：接替 progress_v24_s3 的两张卡，中间不让卡空出来（服务器脚本 `/data/miku/runs/chain/progress_handover.sh`）：新 run 先在同一张卡上启动，等它的进程出现在卡上（约 0.5 GB，旧 run 约 43 GB，卡 49 GB）再给旧 run 发 SIGTERM；旧 run 15 s 内存完 `model_3799.pt` 退出，两张卡全程只有自己的进程。
+- 验证什么：进度项变成纯进度差后，梯子（和高台阶）的 `terrain_level` 能不能离开 0、goal 评测里梯子是否不再全是 15 s 超时；其他地形不比对照差。
+- 对照：`rp1AcpStage3V1_gripsoft_term_v24_{cdist,nocdist}`（a93ac8a，无 goal_progress，跑满 10000 次）；`rp1AcpStage3V1_progress_v24_{cdist,nocdist}`（γ 0.99，只到 it 3799）。相对 gripsoft_term 还多了 66076e9（arm_posture 豁免规划器手部目标），不是严格单变量。
+- 日志：`/data/miku/runs/launch/progress_g1_v24_s3_{cdist,nocdist}.log`；产物：`/data/miku/work/InstinctMJ-progress-g1/logs/instinct_rl/<experiment-name>/`。
+- 结果：待补。
+- 结论 / 后续：待补（跑完后做 goal / clip / 梯子评测）。
+
 #### progress_v24_s3：goal_progress 下的 Stage 3 全量重训，cdist / nocdist 两路（12-05 15:27 起，4090-48-4 GPU3 / GPU0）
 - 代码：`051f469`（`acp_reconstruct`，= ef086b1 的 goal_progress + NameError 修复）。服务器固定 worktree `/data/miku/work/InstinctMJ-progress-run`（分离 HEAD，训练期间不动；调试用另一个 worktree `InstinctMJ-progress`）。
 - 数据：混合 v24（`/data/miku/datasets/acp/..._amassstairs_v24`）。起点：gripsoft_term v24 两路 Stage 2 的 `model_10000.pt`（从 4090-48-1 拷到 `/data/miku/runs/ckpt/gripsoft_term_v24_s2/{cdist,nocdist}/`，各带 `acp_state_10000.pt`、`params/`、`git/`）。
@@ -540,8 +573,14 @@
   | gripsoft_term nocdist（对照） | 0.00 | 5.16 | 6.71 | 5.53 | 31.1 | 8.34 | – |
 
   到这一步梯子等级还是 0，其他地形和对照差不多（上楼梯两项略低，还在单次波动范围内，不下结论）。
-- 结果：待补。
-- 结论 / 后续：待补（跑完后做 goal / clip / 梯子评测，和上面的对照比）。
+- 结果：没跑完。12-05 17:50 两路都停在 it 3799（SIGTERM 后正常存盘 `model_3799.pt`），被 progress_g1_v24_s3 取代。停止时（it 3790，tensorboard 最近 5 个点的均值）：
+
+  | run | 梯子等级 | 平均等级 | stairs_up | walled_stairs_up | 想象 move2goal | standatgoal | goal_progress |
+  |---|---|---|---|---|---|---|---|
+  | progress cdist | 0.00 | 5.70 | 7.03 | 6.23 | 32.4 | 7.72 | −15.3 |
+  | progress nocdist | 0.00 | 5.77 | 7.53 | 6.94 | 32.2 | 8.00 | −15.6 |
+
+- 结论 / 后续：γ = 0.99 的势函数形式到 it 3799 梯子等级一直是 0，进度项均值一直是负的（约 −15.5）；没有跑完，不能说它最终学不会梯子。改成 γ = 1 重跑（80d124e，上一节）。checkpoint 留在 `/data/miku/work/InstinctMJ-progress-run/logs/instinct_rl/rp1AcpStage3V1_progress_v24_{cdist,nocdist}/`（共 1.6 G）。
 
 #### gripsoft_term：连续握力 + 握力消耗 + Stage 1 同事终止条件，Stage 1 全量训练（12-04 21:09 起，4090-48-1 GPU5 / GPU6 / GPU7）
 - 代码：`a93ac8a`（`acp_reconstruct`，含 2c7dbd3 / 8d4a2c9 的连续握力和握力消耗、26ef9ef 的 Stage 1 终止条件）。服务器 worktree `/data/miku/work/InstinctMJ-gripsoft-term`（分离 HEAD，除未跟踪的 `MUJOCO_LOG.TXT` 外干净）。`fleet/launch.sh --mode train` 启动，只跑 Stage 1（`Instinct-ACP-Track-RP1-v1`），seed 1，4096 个环境，每 500 次迭代存盘。
