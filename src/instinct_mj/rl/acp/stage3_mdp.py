@@ -42,7 +42,7 @@ REF_ONLY_TERMS = (
 )  # fmt: skip
 """Reward terms of the reference-following envs (masked off on the goal-reaching envs; the planned-contact term is on all envs when
 evaluated with the planner targets)."""
-GOAL_TERMS = ("move2goal", "standatgoal", "flat_orientation", "stumbling", "slippage", "ang_vel_xy", "arm_posture")
+GOAL_TERMS = ("move2goal", "standatgoal", "flat_orientation", "stumbling", "slippage", "ang_vel_xy", "arm_posture", "goal_progress")
 """Reward terms of the goal-reaching envs (masked off on the reference envs)."""
 
 
@@ -126,7 +126,7 @@ class ACPStage3MDP(ACPMDP):
         self.goal_episode_s = goal.cfg.goal_episode_s
         self.tau = dict(dist=cfg["goal_soft_tau_dist"], speed=cfg["goal_soft_tau_speed"], height=cfg["goal_soft_tau_height"], angle=cfg["goal_soft_tau_angle"])
         gw = env.reward_manager.get_term_cfg
-        self.gp = {n: gw(n).params for n in ("move2goal", "standatgoal", "slippage")}
+        self.gp = {n: gw(n).params for n in ("move2goal", "standatgoal", "slippage", "goal_progress")}
         self.arm_q = [torch.tensor(ids, device=device) for ids in arm_joint_ids(list(env.scene["robot"].joint_names), self.act_ids.tolist())]
         self.arm_links = [torch.tensor(links, device=device) for links in ARMS]
         self.feet = torch.tensor(list(FEET), device=device)  # (a device tensor: indexing with a Python list copies the indices from the host, not allowed inside a CUDA graph capture)
@@ -151,7 +151,7 @@ class ACPStage3MDP(ACPMDP):
 
     # ---------------- rewards ----------------
     def goal_terms(self, S, contact, contact_prev, goal_pos, goal_yaw, tile, hard: bool, stumbling: torch.Tensor | None = None, fk=None,
-                   planned_mask: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
+                   planned_mask: torch.Tensor | None = None, progress_prev: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         """Weighted goal terms (per row, ``dt`` not applied) of the transitions ending in ``S`` for goal envs on ``tile`` (rows,).
         ``contact`` / ``contact_prev``: c_meas of the nine links now and one control step earlier (probabilities in imagination),
         ``stumbling``: the count of stumbling links (measured on real transitions, the head's expected count in imagination; None: 0).
@@ -204,11 +204,17 @@ class ACPStage3MDP(ACPMDP):
             busy = torch.maximum(busy, planned_mask.float())
         dq2 = (S[4] - self.default_q).square()
         t["arm_posture"] = sum((1.0 - busy[:, links].amax(-1)) * dq2[:, ids].sum(-1) for ids, links in zip(self.arm_q, self.arm_links))
+        if "goal_progress" in w:  # 2026-12-05: potential-based 3D progress (``goal_mdp.goal_progress``); ``progress_prev``: previous pelvis
+            ref = T.progress_ref[tile]
+            phi = torch.clamp(1.0 - (goal_pos - pel_p).norm(dim=-1) / ref, 0.0, 1.0)
+            pp = pel_p if progress_prev is None else progress_prev
+            phip = torch.clamp(1.0 - (goal_pos - pp).norm(dim=-1) / ref, 0.0, 1.0)
+            t["goal_progress"] = self.gp["goal_progress"]["gamma"] * phi - phip
         return {k: v * w[k] for k, v in t.items()}
 
     def reward_mixed(
         self, S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, contact_prev, lp_hist, ep0, H: int, is_goal: torch.Tensor,
-        goal_pos, goal_yaw, tile, planned=None, eta_rew=None, hard: bool = False, stumbling=None, fk=None, held=None,
+        goal_pos, goal_yaw, tile, planned=None, eta_rew=None, hard: bool = False, stumbling=None, fk=None, held=None, progress_prev=None,
     ):  # fmt: skip
         """Per-step reward (weights and ``dt`` applied) of the Stage 3 task for a batch of mixed rows: the tracking terms on the reference
         rows, the goal terms on the goal rows, the regularizers on all (``ACPMDP.reward`` + ``goal_terms``). Returns (reward, terms). ``fk``: ``kin.forward_all(*S)`` when the caller has it already."""
@@ -219,7 +225,8 @@ class ACPStage3MDP(ACPMDP):
         for k in REF_ONLY_TERMS:
             if k in t and (planned is None or k != "track_planned_contact"):
                 t[k] = t[k] * ref
-        for k, v in self.goal_terms(S, contact, contact_prev, goal_pos, goal_yaw, tile, hard, stumbling, fk, None if planned is None else planned[1]).items():
+        for k, v in self.goal_terms(S, contact, contact_prev, goal_pos, goal_yaw, tile, hard, stumbling, fk, None if planned is None else planned[1],
+                                    progress_prev).items():
             t[k] = v * gol
         return sum(t.values()) * self.dt, t
 

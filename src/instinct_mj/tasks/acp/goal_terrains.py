@@ -535,6 +535,11 @@ class GoalArenaTables:
 
         to = lambda x: x.to(device)  # noqa: E731
         self.spawn, self.goal = to(patches("spawn", kmax_s)), to(patches("goal", kmax_g))
+        # ``goal_progress`` (2026-12-05): 3D distance of a tile between the weighted patch centres of the spawn and the goal (the
+        # potential is ``1 - d3 / progress_ref``; the per-episode samples lie within the patches, the centre distance is the scale)
+        cs = (self.spawn[..., :3] * self.spawn[..., 6:7]).sum(-2) / self.spawn[..., 6].sum(-1, keepdim=True).clamp(min=1e-6)
+        cg = (self.goal[..., :3] * self.goal[..., 6:7]).sum(-2) / self.goal[..., 6].sum(-1, keepdim=True).clamp(min=1e-6)
+        self.progress_ref = (cg - cs).norm(dim=-1).clamp(min=0.3)
         self.origin = to(torch.tensor(np.stack([arena.tile_center(i, level) for i, level, _ in flat]), dtype=torch.float32))
         col = lambda f: to(torch.tensor([f(t) for _, _, t in flat]))  # noqa: E731
         self.face = col(lambda t: t.face).float()

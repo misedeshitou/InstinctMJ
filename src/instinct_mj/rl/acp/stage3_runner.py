@@ -444,7 +444,8 @@ class ACPStage3Runner(ACPRunner):
         r, terms = mdp.reward_mixed(S_all, qd_start, rep(im["f0"]), rep(im["phase"]), rep(im["origin"]), flat(im["As"]), flat(im["Aps"]), flat(im["Aps2"]),
                                     rep(im["xi"]), C.flatten(0, 1), C_prev.flatten(0, 1), im["lp_hist"], im["ep0"], HZ, torch.ones(HZ * B, dtype=torch.bool, device=dev),
                                     gpos, gyaw, tile, planned, torch.ones((), device=dev), hard=False, stumbling=p_stumble, fk=fk_all,
-                                    held=flat(im["Held"]) if im.get("Held") else None)  # fmt: skip
+                                    held=flat(im["Held"]) if im.get("Held") else None,
+                                    progress_prev=fk_start[0][:, PELVIS])  # fmt: skip
         d = mdp.goal_termination(S_all, tile, fk=fk_all)
         r, d = r.view(HZ, B), d.view(HZ, B)
         alive = self._survival(d, graph)

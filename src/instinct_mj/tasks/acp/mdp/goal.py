@@ -405,6 +405,38 @@ def move2goal(
     return torch.where(g_xy, g_z, g_v) * term.is_goal.float()
 
 
+PROGRESS_WEIGHT = 3000.0
+"""Default weight of ``goal_progress`` (``ACP_S3_PROGRESS`` overrides; 0 / off disables). The telescoped total of a full climb is
+``weight x dt`` (~60 at 50 Hz), ~12 % of ``move2goal``'s episode total on a goal-reaching run (2026-12-05)."""
+
+
+def progress_weight() -> float:
+    v = os.environ.get("ACP_S3_PROGRESS")
+    return PROGRESS_WEIGHT if v is None else float(v)
+
+
+def goal_progress(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND, gamma: float = 0.99) -> torch.Tensor:
+    """Goal envs, every terrain: potential-based shaping ``gamma phi(s') - phi(s)`` of the 3D distance to the goal,
+    ``phi = clamp(1 - d3 / d_ref, 0, 1)`` (``d_ref``: the spawn -> goal distance of the env's tile, ``GoalArenaTables.progress_ref``).
+    ``d3`` is the 3D pelvis-to-goal distance, so the vertical progress that ``move2goal`` cannot see (ladders, stairs) is paid and the
+    horizontal one is paid again; the potential form pays only net progress (no up-down farming). The weight is the term's
+    (``ACP_S3_PROGRESS``). The previous potential is the pelvis of the reward's last call of the same env (0 on the first step)."""
+    term = _goal_term(env, command_name)
+    ref = term.tables.progress_ref[term.tile_id]
+    d3 = (term.target_pos_w - term.base_pos_w).norm(dim=-1)
+    phi = torch.clamp(1.0 - d3 / ref, 0.0, 1.0)
+    prev = getattr(term, "_progress_prev", None)
+    if prev is None or prev.shape != term.base_pos_w.shape:
+        prev = term.base_pos_w.clone()
+    fresh = env.episode_length_buf <= 1
+    prev = torch.where(fresh.unsqueeze(-1), term.base_pos_w, prev)
+    d3p = (term.target_pos_w - prev).norm(dim=-1)
+    phip = torch.clamp(1.0 - d3p / ref, 0.0, 1.0)
+    term._progress_prev_used = prev  # (parity checks evaluate the analytic term on this previous state)
+    term._progress_prev = term.base_pos_w.clone()
+    return (gamma * phi - phip) * term.is_goal.float()
+
+
 def standatgoal(
     env: ManagerBasedRlEnv,
     command_name: str = GOAL_COMMAND,

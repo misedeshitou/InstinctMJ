@@ -269,16 +269,19 @@ def check_rewards(env, vec, mdp, args, failures: list) -> None:
         tile = gt.tile_id.clone()
         stumble = goal_mdp.stumbling(unwrapped)
         _, t_hard = mdp.reward_mixed(S1, S[5], f1, phase1, origin1, a_env, a_prev, a_prev2, xi, contact, contact_prev, lp_hist, ep, 1, gt.is_goal,
-                                     goal1[:, :3], goal1[:, 3], tile, hard=True, stumbling=stumble)  # fmt: skip
+                                     goal1[:, :3], goal1[:, 3], tile, hard=True, stumbling=stumble,
+                                     progress_prev=getattr(gt, "_progress_prev_used", None))  # fmt: skip
         # (the plain InstinctRlEnv would evaluate rewards on derived quantities one physics substep stale: the stale-corrected column is kept for that comparison)
         dt_p = unwrapped.physics_dt
         p1, R1, v1, w1, q1, qd1 = S1
         S1_stale = (p1 - dt_p * v1, mm(so3_exp(-dt_p * w1), R1), v1, w1, q1 - dt_p * qd1, qd1)
         _, t_stale = mdp.reward_mixed(S1_stale, S[5], f1, phase1, origin1, a_env, a_prev, a_prev2, xi, contact, contact_prev, lp_hist, ep, 1, gt.is_goal,
-                                      goal1[:, :3], goal1[:, 3], tile, hard=True, stumbling=stumble)  # fmt: skip
+                                      goal1[:, :3], goal1[:, 3], tile, hard=True, stumbling=stumble,
+                                      progress_prev=getattr(gt, "_progress_prev_used", None))  # fmt: skip
         valid = since_tp >= 3
         _, t_soft = mdp.reward_mixed(S1, S[5], f1, phase1, origin1, a_env, a_prev, a_prev2, xi, contact, contact_prev, lp_hist, ep, 1, gt.is_goal,
-                                     goal1[:, :3], goal1[:, 3], tile, hard=False, stumbling=stumble)  # fmt: skip
+                                     goal1[:, :3], goal1[:, 3], tile, hard=False, stumbling=stumble,
+                                     progress_prev=getattr(gt, "_progress_prev_used", None))  # fmt: skip
         for n in names:
             env_v = rm._termwise_reward_buf["rewards"][n]
             gap[n].append(((t_hard[n] - env_v).abs())[valid]), gap_stale[n].append(((t_stale[n] - env_v).abs())[valid]), scale[n].append(env_v.abs()[valid])

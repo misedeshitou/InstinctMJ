@@ -33,6 +33,17 @@
 
 ### 2026-12-05
 
+#### Stage 3 统一的 3D 势函数奖励 goal_progress（全 goal 地形）
+- 改动：
+  - 新奖励项 `goal_progress`（`tasks/acp/mdp/goal.py`）：potential-based shaping `r = weight × (γ Φ(s') − Φ(s))`，`Φ = clamp(1 − d3 / d_ref, 0, 1)`，`d3` 是骨盆到目标点的 3D 距离，`d_ref` 是 tile 的出生→目标距离（`GoalArenaTables.progress_ref`，按 spawn / goal patch 的加权中心算）。作用于所有 goal 地形，参考 env 上掩码为 0。
+  - `move2goal` 的水平项不动，新项叠加；上一状态的势取 goal 命令上存的骨盆位置（回合第一步为 0）。
+  - 注册在 `acp_stage3_env_cfg.make_stage3_rewards()`；权重 `ACP_S3_PROGRESS`（默认 3000，`0` 关闭；50 Hz 下一次完整爬升的势总额约 `weight × dt` ≈ 60，约 move2goal 整回合的 12 %）。
+  - 想象端同步：`ACPStage3MDP.goal_terms` 用 `progress_prev`（transition 起始骨盆，`_return_goal` 的 `fk_start`）算同一个势函数，`GOAL_TERMS` 和 `max_step_reward(goal=True)` 都包含它；`check_stage3` 的 env vs 想象对比传入 env 记录的上一状态骨盆（`_progress_prev_used`）。
+- 原因：S3 goal env 的奖励只有水平速度，梯子（和高台阶）的垂直进度没有任何信号：12-05 的 gripsoft_term v24 S3 里 `terrain_level/ladder` 两路都是 0、eval 梯子全 0 且全是 15 s 超时。统一的 3D 势函数比按梯子特判更符合“到达目标”的语义，potential 形式不奖励上下摩擦。
+- 开关 / 默认：`ACP_S3_PROGRESS`（权重，默认 3000；`0` 回到只有 move2goal 的旧行为）；gamma 0.99，参数 env / 想象共享。
+- 验证：`py_compile` 6 个文件通过；服务器上的 `check_stage3` 对拍和短训练见「训练 / 评测记录」。
+- 实验效果：待补。
+
 #### Stage 3 的 `arm_posture` 也豁免"规划器给了手部目标"的手臂（66076e9）
 - 改动：
   - `rl/acp/runner.py` 的 `plan_contacts`：把规划器输出里有效的目标掩码（只算本步拿到规划器指令的环境）写到 `env.planner_target_mask`（N, 9），每次做动作前更新，所以它就是这一步开始时策略拿到的规划结果。
