@@ -156,7 +156,8 @@ class ACPStage3MDP(ACPMDP):
         ``contact`` / ``contact_prev``: c_meas of the nine links now and one control step earlier (probabilities in imagination),
         ``stumbling``: the count of stumbling links (measured on real transitions, the head's expected count in imagination; None: 0).
         ``fk``: ``kin.forward_all(*S)`` when the caller has it already (the imagination does; the torso then comes out of it too).
-        ``planned_mask``: (rows, 9) valid mask of the planner's targets (``arm_posture`` frees an arm with a target; None: contact only, as the env)."""
+        ``planned_mask``: (rows, 9) valid mask of the planner's targets (``arm_posture`` frees an arm with a target; None: contact only, like the env
+        without ``env.planner_target_mask``)."""
         T, tau, w = self.tables, self.tau, self.w
         if fk is None:
             bp, bR, bv, bw = self.kin.forward(*S)

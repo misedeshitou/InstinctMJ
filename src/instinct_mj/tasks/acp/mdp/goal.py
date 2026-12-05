@@ -435,19 +435,26 @@ def arm_posture(
     contacts_command_name: str = "acp_reference_contacts",
     force_threshold: float = 1.0,
 ) -> torch.Tensor:
-    """sum_arm (1 - c_arm) sum_j (q_j - q_0,j)^2 over the controlled shoulder / elbow / wrist joints of each arm, c_arm = measured contact of the arm's elbow or
-    hand (``ARMS``); goal envs only (ACP-unspecified, added 2026-12-03). The imagination (``ACPStage3MDP.goal_terms``) also frees an arm whose elbow / hand has
-    a planner target; without the planner's targets (the parity check of ``check_stage3.py``) it equals this term."""
+    """sum_arm (1 - b_arm) sum_j (q_j - q_0,j)^2 over the controlled shoulder / elbow / wrist joints of each arm; goal envs only (ACP-unspecified, added
+    2026-12-03). The arm is free, b_arm = 0, when its elbow or hand (``ARMS``) is in measured contact with ``force_threshold`` — or, since 2026-12-05, when the
+    planner gave the elbow or hand a contact target (``env.planner_target_mask`` (N, 9), written by the ACP runner's ``plan_contacts`` from the planner output of
+    the observation the policy is acting on; the same rule as the imagination's ``ACPStage3MDP.goal_terms(planned_mask=...)``). Without the attribute (the
+    parity check of ``check_stage3.py``) measured contact only, as before."""
     term = _goal_term(env, command_name)
     robot = term.robot
     if not hasattr(term, "_arm_ids"):
         term._arm_ids = arm_joint_ids(robot.joint_names, env.action_manager.get_term("joint_pos").target_ids.tolist())
     contact = acp_rewards.measured_contact_flags(env, contacts_command_name, force_threshold)
+    planned = getattr(env, "planner_target_mask", None)  # (N, 9) bool: a valid planner target per contact body
+    if planned is not None:
+        planned = planned.to(device=env.device, dtype=torch.bool)
     dq2 = (robot.data.joint_pos - robot.data.default_joint_pos).square()
     out = torch.zeros(env.num_envs, device=env.device)
     for ids, links in zip(term._arm_ids, ARMS):
-        free = 1.0 - contact[:, list(links)].any(-1).float()
-        out = out + free * dq2[:, ids].sum(-1)
+        busy = contact[:, list(links)].any(-1).float()
+        if planned is not None:
+            busy = torch.maximum(busy, planned[:, list(links)].any(-1).float())
+        out = out + (1.0 - busy) * dq2[:, ids].sum(-1)
     return out * term.is_goal.float()
 
 

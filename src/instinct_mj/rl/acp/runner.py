@@ -598,12 +598,15 @@ class ACPRunner:
     def plan_contacts(self, obs: torch.Tensor, planner_obs: torch.Tensor, eta_obs: float) -> tuple[torch.Tensor, torch.Tensor]:
         """The policy observation with its contact-target part replaced, per env with probability ``eta_obs``, by the whole command of the
         planner (occupancy > 0.5, k = 1), computed from the planner inputs of the same observation (the first 375 entries, the goal, the
-        env's planner points). Returns the observation and the (N,) mask of the envs that got the planner command."""
+        env's planner points). Returns the observation and the (N,) mask of the envs that got the planner command. Also writes the valid
+        planner targets of the envs that got the command to ``env.planner_target_mask`` (N, 9) for the env reward (``goal.arm_posture``:
+        an arm with a planner target on its elbow or hand is free)."""
         points = planner_obs.view(-1, SCAN_DIM, 3)
         tgt, valid = AttentionContactPlanner.decode(self.planner(obs[:, :self.planner_proprio], obs[:, self.goal_slice], points), points)
         mixed, use = mix_contacts(obs[:, self.targets_slice], tgt.flatten(1), eta_obs)
         obs = obs.clone()
         obs[:, self.targets_slice] = mixed
+        self.unwrapped.planner_target_mask = (valid & use[:, None]).detach()
         return obs, use
 
     def longest_successful_episode(self) -> int:
