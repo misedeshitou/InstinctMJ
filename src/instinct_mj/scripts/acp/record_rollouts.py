@@ -9,7 +9,7 @@ reference sits in the terrain frame of its clip), ``metadata.yaml`` with the SAM
 symlinks. ``rollouts.yaml`` has the per-clip outcome (survived / fell, frame of the fall, success per the paper criterion) and ``curation.yaml`` marks it in the clip list of the viewer
 (keep = success, edited = reached the clip end but missed the goal, reject = fell).
 
-    ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.record_rollouts [checkpoint] [--task ch5] [--out-root ~/Datasets/acp/rollouts] [--num-envs 128] [--clip-regex .*]
+    ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.record_rollouts [checkpoint] [--task ch5] [--out-root ~/InstinctMJ/logs/rollouts] [--num-envs 128] [--clip-regex .*]
 
 ``checkpoint`` defaults to the newest ``logs/instinct_rl/g1_acp_track_final6/*/model_*.pt``.
 """
@@ -46,7 +46,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("checkpoint", nargs="?", default=None, help="model_<iteration>.pt (default: the newest of logs/instinct_rl/g1_acp_track_final6)")
     parser.add_argument("--task", default="Instinct-ACP-Track-G1-v1", help="task id (the terminations of the run the checkpoint comes from)")
-    parser.add_argument("--out-root", default="~/Datasets/acp/rollouts")
+    parser.add_argument("--out-root", default="~/InstinctMJ/logs/rollouts")
     parser.add_argument("--num-envs", type=int, default=128, help="clips recorded in parallel (one env per clip)")
     parser.add_argument("--max-steps", type=int, default=1100, help="control steps per batch of clips (longer than the longest clip)")
     parser.add_argument("--xy-end", type=float, default=0.5, help="success: horizontal pelvis error at the episode end below this [m]")

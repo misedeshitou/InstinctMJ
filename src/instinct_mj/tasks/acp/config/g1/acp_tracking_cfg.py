@@ -11,6 +11,7 @@ from mjlab.viewer.viewer_config import ViewerConfig
 import instinct_mj.tasks.acp.acp_env_cfg as acp_cfg
 import instinct_mj.tasks.acp.scene_cfg as scene_cfg
 from instinct_mj.tasks.acp.mdp.actuators import SharedDelayPdActuatorCfg
+from instinct_mj.tasks.acp.dataset_zone import check_dataset_zone
 from instinct_mj.tasks.acp.terrain_layout import CompactFiledTerrainGenerator
 from instinct_mj.assets.acp_g1 import get_acp_g1_spec, write_acp_g1_mjcf
 from instinct_mj.motion_reference import MotionSequence
@@ -28,8 +29,9 @@ MOTION_FOLDER = "~/Datasets/acp/acp_motions_v1_50hz"
 
 def motion_folder() -> str:
     """The motion dataset of the task: ``ACP_DATASET`` if set (for this process only, e.g. a split of ``scripts/acp/split_holdout.py``),
-    else ``MOTION_FOLDER``. Read when the config is built (the module-level ``motion_reference_cfg`` at import)."""
-    return os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER)
+    else ``MOTION_FOLDER``. Read when the config is built (the module-level ``motion_reference_cfg`` at import). Drafts and retired
+    versions (``_drafts/``, ``_archive/``) need ``ACP_ALLOW_DRAFT=1`` (``dataset_zone.check_dataset_zone``)."""
+    return check_dataset_zone(os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER))
 
 
 # Action delay U(0, 20) ms (Table S2): the lag is in physics steps (PD 200 Hz, 5 ms), 0..4 steps, one lag per env shared by all actuator groups

@@ -18,6 +18,7 @@ from instinct_mj.motion_reference.motion_reference_cfg import MotionReferenceMan
 from instinct_mj.rl.acp.robot_profile import RP1
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as _G1TerrainMotionCfg
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _pd, _set_motion_terrain
+from instinct_mj.tasks.acp.dataset_zone import check_dataset_zone
 from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
@@ -164,13 +165,17 @@ from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 # time share (6.6 %) goes to ladder (clip weights x1.49), every other clip keeps its v23 weight. Time shares (weight x duration, the sampler prior
 # with return_clip_weights_by_time): ladder 20.1, LAFAN 15, amass_stairs 12.9, stepstones 12.2, parkour_v3 11.9, vault 10, beam 7.9, climb_yzq 5.4,
 # box50 3.7, stairs_v1 0.8 %. 720 clips, no train / holdout split.
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_rp1_parkour_box50_stairs_stepstones_lafan_ladder_beam_amassstairs_v24"
+#
+# 2026-12-07 dataset layout (docs/datasets/README.md): the merged sets above are now sets/rp1_main/vN (published) or
+# _archive/sets/rp1_main/vN (retired); vN keeps its number. v24 = sets/rp1_main/v24, same files.
+MOTION_FOLDER = "~/Datasets/sets/rp1_main/v24"
 
 
 def motion_folder() -> str:
     """The motion dataset of the task: ``ACP_DATASET`` if set (for this process only, e.g. a split of ``scripts/acp/split_holdout.py``),
-    else ``MOTION_FOLDER``. Read when the config is built (the module-level ``motion_reference_cfg`` at import)."""
-    return os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER)
+    else ``MOTION_FOLDER``. Read when the config is built (the module-level ``motion_reference_cfg`` at import). Drafts and retired
+    versions (``_drafts/``, ``_archive/``) need ``ACP_ALLOW_DRAFT=1`` (``dataset_zone.check_dataset_zone``)."""
+    return check_dataset_zone(os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER))
 
 
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
