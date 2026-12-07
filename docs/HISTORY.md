@@ -36,7 +36,7 @@
 #### 删掉共享区全部临时 worktree；worktree 规则
 - 原因：盘点出共享区 11 台机器上有 50 个临时 worktree / 额外 checkout（InstinctMJ 约 43 个、I-supermimic 7 个）：每条长训练建一个，跑完没删，`deploy.sh` 换机器时又复制到好几台。用户要求全部删掉，并要求以后**不在临时 worktree 上提交代码**。
 - 删前查过：没有进程在用；3 个有没提交的改动（4090-48-1 `InstinctMJ-gpolicy` 抓握力早期 WIP 14 个文件，`InstinctMJ-parkour-rp1` 把 `nconmax/njmax/contact_sensor_maxmatch` 调大的临时改动，5090D-17 `InstinctMJ-labelfix` 的手部接触参数——这个主线已有）；固定的提交 4429f9f、ffc9aa9、59003b2 远端只有改写后的版本（afbfa12、8d4a2c9、147ac70），I-supermimic 的 155cc9f、5dd444c 远端没有（只剩 4090-9 本地仓库）；4090-48-1 `InstinctMJ-gripsoft-term/logs` 里有 run `rp1AcpTrackV1_gripsoft_term_ladderonly_long`（2.5 G）。用户知情后决定全部删，没有留副本。
-- 删除：`git worktree remove --force`（clone 直接删），再 `git worktree prune`。保留各机器主仓库 `~/InstinctMJ` / `~/I-supermimic` / `~/IBFM_ACP` 和 5090D-17 `work/InstinctMJ-g1`（G1 分支副本）。删后各机器再扫一遍，剩 0 个。
+- 删除：`git worktree remove --force`（clone 直接删），再 `git worktree prune`。保留各机器主仓库 `~/InstinctMJ` / `~/I-supermimic` / `~/IBFM_ACP`。5090D-17 `work/InstinctMJ-g1`（G1 分支副本，51570ea，远端有，没有改动、`logs/` 为空）用户随后也让删了，`/data/miku/work/` 现在为空；G1 分支以后在本机改、push，要训练时再建 run worktree。删后各机器再扫一遍，剩 0 个。
 - 规则（上级 `AGENTS.md`「worktree」、5090D-17 `/data/miku/AGENTS.md` 第 5 节、`/home/miku/AGENTS.md`）：只有跨多个阶段的长训练才建 `/data/miku/work/<项目>-<run 名>`，固定在已 push 的提交、提交号写进训练记录；永远不在临时 worktree 里改代码或提交；run 结束拉回结果就删。`mds check` 新增一项：列出没有进程在用的 worktree。
 - 还没处理：各机器主仓库 `~/InstinctMJ` 多数还在旧分支 `acp-scan-soft`（4090-1/2/3/4/12/15/48-1/48-4 等），放到清理其他机器那一步。
 
