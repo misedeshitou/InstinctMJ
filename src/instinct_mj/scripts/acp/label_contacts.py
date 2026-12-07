@@ -102,6 +102,11 @@ D_ON_HAND = 0.05  # ACP-unspecified: hands only. d_on_body's 1.5 cm entry missed
 # plus 5 new touches (dmin 0.6-3.6 cm) the G1 labels do not have - plausible real brief touches, not implausible near-misses.
 D_OFF_HAND = 0.06  # ACP-unspecified: trial value, see D_ON_HAND; kept above D_ON_HAND for the hysteresis to make sense
 V_MAX = 0.5  # m/s, the paper's slip speed (contact-slip penalty)
+V_MAX_HAND = 1.0  # m/s, hands only. A fast graze of the box (speed never drops below V_MAX for the whole touch) has no
+# static frame and is dropped as dragging even though it is within d_on_hand - V_MAX tracks the paper's foot slip speed,
+# not tuned for a hand's noisier finite-difference speed during a vault. Checked against the G1 labels: recovers 23 of the
+# remaining real misses at 1.0 m/s (vs. 25 at 1.5-3.0 m/s, where it plateaus) for only 2 new unreferenced touches (vs. 5-6
+# above 1.0), so 1.0 is kept as the conservative choice.
 MOVE_FRAMES = 3
 SKID_FRAMES = 5  # ACP-unspecified: a touching body may slide this many frames before / after it sticks
 MIN_DURATION = 0.2  # paper: ten 50 Hz steps
@@ -162,7 +167,7 @@ def contact_segments(
     sliding without ever slowing below ``v_max``: still a loaded contact, not dragging - kept opt-in per body since for feet
     a segment that never sticks genuinely is a defective clip dragging a foot through the floor) -, then frames with
     ``normal_z < min_normal_z`` (if given), then segments shorter than ``min_duration`` seconds are discarded. For (T, B)
-    input, ``d_on`` / ``d_off`` / ``min_duration`` / ``d_touch`` / ``allow_drag`` may be per-body sequences.
+    input, ``d_on`` / ``d_off`` / ``min_duration`` / ``d_touch`` / ``allow_drag`` / ``v_max`` may be per-body sequences.
     """
     min_dist = np.asarray(min_dist, dtype=np.float64)
     if min_dist.ndim == 2:
@@ -170,7 +175,7 @@ def contact_segments(
         return np.stack(
             [
                 contact_segments(
-                    min_dist[:, i], np.asarray(speed)[:, i], framerate, per(d_on, i), per(d_off, i), v_max, per(min_duration, i),
+                    min_dist[:, i], np.asarray(speed)[:, i], framerate, per(d_on, i), per(d_off, i), per(v_max, i), per(min_duration, i),
                     move_frames, None if normal_z is None else np.asarray(normal_z)[:, i], min_normal_z, per(d_touch, i),
                     skid_frames, per(allow_drag, i),
                 )
@@ -573,8 +578,9 @@ class ContactLabeler:
         # d_touch (true "glued" distance, gates the moving-frame and drag-bypass exceptions) stays d_on_body even for hands:
         # d_on_hand only widens the entry distance for the retargeting reach shortfall, it is not evidence of a tight glue
         d_touch = np.where(foot, params["d_touch"], params["d_on_body"])
+        v_max = np.where(hand, params["v_max_hand"], params["v_max"])
         flag = contact_segments(
-            min_dist, speed, framerate, d_on, d_off, params["v_max"], min_duration, params["move_frames"],
+            min_dist, speed, framerate, d_on, d_off, v_max, min_duration, params["move_frames"],
             normal[..., 2], params["min_normal_z"], d_touch, params["skid_frames"], hand,
         )  # fmt: skip
         added = np.zeros_like(flag)
@@ -584,7 +590,7 @@ class ContactLabeler:
             added, status = self._support_candidates(flag, min_dist, speed, normal[..., 2], com, static, footprint, params)
             if added.any():  # the added bodies enter like touching ones: hysteresis, moving frames and minimum duration as for any contact
                 flag = contact_segments(
-                    np.where(added, 0.0, min_dist), speed, framerate, d_on, d_off, params["v_max"], min_duration, params["move_frames"],
+                    np.where(added, 0.0, min_dist), speed, framerate, d_on, d_off, v_max, min_duration, params["move_frames"],
                     normal[..., 2], params["min_normal_z"], d_touch, params["skid_frames"], hand,
                 )  # fmt: skip
         contact_pos = np.where(flag[..., None], pos, 0.0)
@@ -613,7 +619,7 @@ def default_params(**overrides) -> dict:
     """Labeling parameters (stored in the sidecar as json)."""
     params = dict(
         d_on=D_ON, d_off=D_OFF, d_touch=D_TOUCH, d_on_body=D_ON_BODY, d_off_body=D_OFF_BODY, d_on_hand=D_ON_HAND,
-        d_off_hand=D_OFF_HAND, v_max=V_MAX, move_frames=MOVE_FRAMES,
+        d_off_hand=D_OFF_HAND, v_max=V_MAX, v_max_hand=V_MAX_HAND, move_frames=MOVE_FRAMES,
         skid_frames=SKID_FRAMES, min_duration=MIN_DURATION, min_duration_foot=MIN_DURATION_FOOT, min_duration_hand=MIN_DURATION_HAND,
         min_normal_z=MIN_NORMAL_Z, simplified_collision=False, robot="g1",
         speed_quantile=SPEED_QUANTILE, support=True, support_d=SUPPORT_D, support_margin=SUPPORT_MARGIN, quasi_static_v=QUASI_STATIC_V, quasi_static_a=QUASI_STATIC_A,
