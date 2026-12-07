@@ -24,6 +24,7 @@ RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git�
 | [vault](vault.md) | yzq 的 RP1 parkour 重定向：撑越 | vault_yzq_stk4_v1（未定稿） | vault_yzq_full_v1 + vault_yzq_stk4_v1 | 5090D-4 `acp/` |
 | [climb](climb.md) | 双手撑上高箱（yzq stk4）；攀岩墙 CIMI4D 等原始数据 | climb_yzq_v1（未定稿） | climb_yzq_v1 | 5090D-4 `acp/`；攀岩 5090D-3 |
 | [php](php.md) | Perceptive Humanoid PHP（yzq 的 RP1 版、官方 G1 版），原始数据 | php_rp1_yzq_20261128 | 不用（部分经 climb_yzq 进入） | 5090D-4 `raw/` |
+| [g1_parkour](g1_parkour.md) | ACP G1 23 DoF 跑酷动作包（863 → 861 条）及派生的 parkour_rp1_v1、acp_origin_reconstruct_g1_v1 | g1_parkour_20261207（未定稿） | acp_origin_reconstruct_g1 分支 | 4090-8、5090D-17 |
 | [training_mix](training_mix.md) | 合并训练集 `..._amassstairs_vN` 和 `exp_*` 子集 | v24（未定稿） | v24 | 5090D-4 `acp/` |
 
 ## 合并训练集 ↔ MOTION_FOLDER 提交
