@@ -4,8 +4,16 @@
 工作目录 `5090D-3:/data/miku/datasets/acp_rp1_work/lafan`，脚本 `~/acp_rp1_scratch/lafan/build_lafan_rp1.sh`。训练格式 `5090D-4:/data/miku/datasets/acp/acp_motions_rp1_lafan_<版本>`。
 **注意**：v8 / v9 / v15 对 LAFAN 的删减是在合并集里用 `merge_datasets --exclude` 做的，lafan 本身没有出新版本（见 training_mix.md 和各合并集的 `EXCLUDED.txt`）。
 本地预览：`datasets/lafan/<版本>/`。
+另有 Unitree 官方的 G1 重定向版 `miku_lafan_g1`（原始 CSV，不是训练格式），见下面第一节。
 
 ---
+
+## miku_lafan_g1（Unitree 官方 LAFAN1 → G1，12-07 搬进数据库 miku_lib）
+
+- 云端：`5090D-17:/data/miku/miku_lib/miku_lafan_g1/`：`meta.json`（29 个关节名、40 个 clip 名）、`raw/g1/<clip>.csv`（每行根位置 3 + 根四元数 xyzw 4 + 29 关节，30 fps）、`renders/`（40 个 mp4 + `index.csv` + `render.log`）。
+- 来源：Unitree 公开的 LAFAN1 G1 29 DoF 重定向 CSV，40 条（dance、fallAndGetUp、fight、jumps、run、sprint、walk），共约 147 分钟。渲染用 `5090D-17:/data/miku/tools/render_lafan_g1.py`（mjlab `unitree_g1/g1.xml` 运动学回放，相机跟骨盆），12-07 下午渲完 40/40。
+- 12-07 改动只换位置并改名，内容不变：数据原在 `5090D-17:/data/miku/datasets/lafan1_g1_unitree/`，渲染原在 `5090D-17:/data/miku/renders/lafan1_g1/`，都移进 `miku_lafan_g1`。两个旧路径留了软链（`datasets/lafan1_g1_unitree` 指向 `miku_lafan_g1`，`renders/lafan1_g1` 指向 `miku_lafan_g1/renders`）。搬前搬后数据 41 个文件、视频 40 个，数量一致。
+- 状态：原始数据，没有转成 ACP 训练格式，没进任何训练集。
 
 ## lafan_v5（LAFAN 补障碍物）
 

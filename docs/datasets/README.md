@@ -17,7 +17,7 @@ RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git�
 | [stairs](stairs.md) | BONES-SEED 规则楼梯（踏面比脚短） | stairs_v1 | stairs_v1（权重减半） | 5090D-4 `acp/` |
 | [amass_stairs](amass_stairs.md) | AMASS KIT 真实楼梯，悬空踏板 | amass_stairs_v3 | amass_stairs_v3 | 5090D-4 `acp/` |
 | [stepstones](stepstones.md) | AMASS KIT/EKUT 梅花桩 | stepstones_v13（浅坑，未定稿） | stepstones_v13 | 5090D-4 `acp/` |
-| [lafan](lafan.md) | LAFAN1 平地动作（GMR → RP1） | lafan_v5（弃用） | lafan_v4（合并集里只留 walk，175 段） | 5090D-4 `acp/` |
+| [lafan](lafan.md) | LAFAN1 平地动作（GMR → RP1）；Unitree 官方 G1 版 miku_lafan_g1（原始 CSV + 渲染） | lafan_v5（弃用） | lafan_v4（合并集里只留 walk，175 段） | 5090D-4 `acp/`；G1 版 5090D-17 `miku_lib/` |
 | [ladder](ladder.md) | 爬梯：soma 流水线、Mixamo、BONES-SEED、KIT ladder_big | ladder_mixamo_v1（未定稿） | ladder_v5（流水线 v10） | 5090D-4 `acp/`、`rp1_ladder_stair_*` |
 | [beam](beam.md) | 平衡木：KIT 梁上动捕（旧版是平地行走收窄） | beam_mocap_v1 | beam_mocap_v1 | 5090D-4 `acp/` |
 | [getup](getup.md) | BONES-SEED 躺地起身 | getup_v1 | 不用 | 5090D-4 `acp/` |
