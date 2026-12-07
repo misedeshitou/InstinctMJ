@@ -2,14 +2,16 @@
 
 ACP G1 23 DoF 动作包（来源 AME2、PartyMimic、RoboParty、BONES-SEED、Motion Decode，包内 README 说明格式），50 Hz，按类别分目录 `motions/<类别>/`，每条带 `.contacts.npz`（9 个部位的逐帧接触）。
 派生集：`parkour_rp1_v1`（RP1 重定向版，扁平 `motions/`）、`instinctmj_parkour_rp1`（`parkour_rp1_v1` 地形加深版，`motions/` 软链回 `parkour_rp1_v1`，DEEPEN.txt 记参数）及其训练子集 `instinctmj_parkour_rp1_train`（SUBSET.txt 记筛选条件，`motions/`/`terrains/` 软链回 `instinctmj_parkour_rp1`）、`acp_origin_reconstruct_g1_v1`（`acp_origin_reconstruct_g1` 分支用的 8 类按时间份额取样子集，`merge_datasets --categories`，f15c6d4）。
-本地预览：`Datasets/miku_lib/miku_02_acp_g1/renders/`（`render_g1_dataset.py` 全量渲染，`index.csv`）。
+本地预览：`Datasets/miku_lib/miku_02_acp_g1/renders/`（`render_g1_dataset.py` 全量渲染，`index.csv`）；RP1 版 `Datasets/miku_lib/miku_02_acp_rp1/renders/`（`render_rp1_dataset.py`，857 条）。
 
 ---
 
 ## 12-07 搬进数据库 miku_lib（只改位置，内容不变）
 
 - G1 包 → `5090D-17:/data/miku/miku_lib/miku_02_acp_g1/`（原 `5090D-17:/data/miku/Unitree_G1_Parkour_Dataset/g1 datasets` 整个目录 mv 过来）；渲染 `4090-8:/data/miku/renders/miku_01_g1/`（861 个 mp4 + `index.csv`）拷到 `miku_02_acp_g1/renders/`，日志改名 `renders/render.log`，两边 md5 一致。4090-8 上的渲染和数据包副本暂时没删。
-- `instinctmj_parkour_rp1` → `5090D-17:/data/miku/miku_lib/miku_02_acp_rp1/`（mv）。这个集还没有全量渲染视频（只有 4090-16 `runs/parkour_render` 33 条、`scratch/terrain_catalog` 等零散预览）。
+- `instinctmj_parkour_rp1` → `5090D-17:/data/miku/miku_lib/miku_02_acp_rp1/`（mv）。
+- `miku_02_acp_rp1` 全量渲染（同一天新做，之前只有 4090-16 `runs/parkour_render` 33 条、本机 12-06 抽样 181 条等零散预览，都没有全量）：`5090D-17:/data/miku/miku_lib/miku_02_acp_rp1/renders/`，857 个 mp4 + `index.csv` + `render.log`，按地形目录分 `<terrains 子目录>/<clip>.mp4`，和 G1 那份同样的相机、配色和 9 部位接触标注面板。脚本 `renders/render_rp1_dataset.py`（由 `render_g1_dataset.py` 改：机器人用 `assets/resources/acp_rp1/robot_24dof.xml`，-1.5 m 的加深地面画成棋盘格，中文字体 `5090D-17:/data/miku/tools/fonts/NotoSansSC-VF.ttf`，`motion_file` 不存在的条目跳过）。5090D-17 GPU 0、1，24 进程，230 s，857 ok / 0 失败；24 条全程没有接触帧（`precision_stepping` 的 gaps 6、narrow_boards 9、platforms 5、stepping_stones 4），没查原因。本机副本 `Datasets/miku_lib/miku_02_acp_rp1/renders/`。
+- 发现：`miku_02_acp_rp1/metadata.yaml` 还列着 `ladder_60__variety_tilt4_115010` 和 `stairs_slip_R_001__A300`（859 条），这两条的 `motions/` 文件已随 `parkour_rp1_v1` 删掉，所以只渲了 857 条；metadata 没改。
 - 旧路径都留了软链：`datasets/acp/instinctmj_parkour_rp1`、`Unitree_G1_Parkour_Dataset/g1 datasets`、`datasets/acp/acp_motions_g1_parkour_v1` 指向新位置；`instinctmj_parkour_rp1_train` 的 `motions/`/`terrains/` 直接改指 `miku_02_acp_rp1`。
 - 验证：通过软链列 `instinctmj_parkour_rp1_train/motions`（1722 项）和 `acp_motions_g1_parkour_v1/motions`（17 个类别），G1 包文件数 3419 不变。
 
