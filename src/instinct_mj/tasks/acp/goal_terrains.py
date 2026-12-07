@@ -36,7 +36,7 @@ PIT_DEPTH = 1.5
 FALL_MARGIN = 0.25
 """ACP-unspecified: the episode terminates when the pelvis is lower than ``z_low - FALL_MARGIN`` (below the lowest walkable surface)."""
 FORWARD_HEADING_RANGE = 0.5
-"""ACP-unspecified: goal heading = travel heading +- this on the terrains that are crossed in one direction (else uniform)."""
+"""ACP-unspecified: goal heading = travel heading +- this on every tile without ``heading_any`` (all tiles by default; else uniform)."""
 
 TERRAIN_TYPES = (
     "platform", "stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down", "walkup_platform", "gap", "beam", "pallets",
@@ -98,7 +98,10 @@ class GoalTile:
     slip: bool = True
     getup: bool = False
     lying: bool = False
-    heading_any: bool = True
+    heading_any: bool = False
+    """Goal heading uniform in +-pi (else the travel heading ``face`` +- ``FORWARD_HEADING_RANGE``). Default False on every tile: with a
+    uniform heading the policy turned to the goal heading early and walked backwards / sideways to the goal (``move2goal`` rewards the
+    velocity towards the goal whatever the body faces, ``standatgoal`` needs the goal heading), so all terrains are crossed facing forward."""
     v_max: float = 2.0
     params: dict = field(default_factory=dict)
 
