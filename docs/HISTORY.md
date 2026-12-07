@@ -33,6 +33,16 @@
 
 ### 2026-12-07
 
+#### 5090D-17：from_5090D-2/3 里本机没有的数据和 runs 并进按项目分的目录
+- 原因：两份 `from_*`（5090D-2、5090D-3 交出前拷回来的完整副本）里有本机没有的数据集、重定向产物和训练 run，并进新布局后各类数据只需要在一个地方找。
+- 做法（`/data/miku/scratch/relayout_17/` 的 `inventory.py` → `compare.py` → `merge.py`）：
+  - 先逐项列出在新布局下的位置，再逐文件比对内容（md5，软链按新布局解析）。结果：155 项本机已有且内容一致，跳过；2 项本机是 12-07 修过接触标注的新版本（`acp_motions_rp1_vault_yzq_full_v1` 的 5090D-2 版和今天的 `vault_contacts_backup_20261207` 一致；`parkour_rp1_v1`），跳过；88 项复制；8 项（diag_ladder、vault_yzq、stepstones_rp1、eval、acp_rp1_work/ladder 和两个 run 目录）只补本机缺的文件，已有的不覆盖。
+  - 落点：`acp/`、`acp_rp1_work/` → `datasets/instinctmj/`；`raw/` 和 5090D-3 的 `amass-smplh-kit`、`amass_beam`、`amass_ladder`、`amass_stepstones`、`cimi4d_xmu`（原始动捕）→ `miku_lib/raw_datasets/`；`amass-smplh-kit_rp1_{stairs,slope}_videos` → 对应数据集的 `renders/`；`runs/<X>` → `runs/instinctmj/<X>`；各机器的 `runs/launch` → `runs/instinctmj/launch_<机器>`（不放进 `runs/launch`，免得 fleet 扫描把旧 pid 当成本机任务）。
+  - 同名但内容不同的保留两份：5090D-3 的 `acp_motions_rp1_ladder_v3`（14 段 Mixamo，和本机的 ladder_mixamo_v1 不完全一致）→ `acp_motions_rp1_ladder_v3__5090D-3`；`pipelines/rp1_acp_v15_zterm_s1`、`rp1_acp_v16_unify_s1` 的 5090D-3 版 → 加 `__5090D-3` 后缀。
+  - 复制过来的 1037 个绝对路径软链改指新布局（对照在 `merge_relink.tsv`）。`from_*` 本身没动，`home/`、`work/`、`ext/` 只在 `from_*` 里。
+- 验证：复制后的 54,290 个文件和源端逐个 md5 一致；本机新增 7 条坏链（`acp_rp1_work/lafan/getup_src` 指 5090D-3 的 `~/IBFM_ACP`），在源端本来就是坏的；`/data` 用量 139 G → 162 G。上一节说的三个只在 `from_5090D-3` 里的脚本默认路径现在都在了。
+- 实验效果：不影响训练。
+
 #### 5090D-17 数据和 runs 按项目分目录；脚本默认路径跟着改
 - 原因：5090D-17 以后可能跑多个项目，用户要求 `datasets/`、`runs/` 按项目分；原始数据归到数据库 `miku_lib/raw_datasets`；`/data/miku/renders` 删掉，以后渲染直接放对应数据集目录的 `renders/`。
 - 服务器上的改动（5090D-17，只换位置，内容不变）：
