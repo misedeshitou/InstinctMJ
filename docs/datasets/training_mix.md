@@ -47,6 +47,8 @@
 
 压缩包：v10、v11、v13、v14、v15、v16 在 5090D-4 有 `.tar.zst`；v14、v15 也在 4090-B NAS `/mnt/nas/miku/datasets/`。v17–v23 没打包，只在 5090D-4（别的机器训练前要拷过去）。其他副本：5090D-3 有 v1–v4、v8、v11、v15、v16；4090-9 有 v11、v14、v15、v16。
 
+12-07 起 5090D-17 上只留 v8、v10、v11、v13–v16（定稿）、v23（v24 软链到它）、v24、v24_pits、v25；其余版本已删，非 npz 小文件打包在 `miku_lib/_archive/acp_deleted_versions_meta_20261207.tar.zst`（见 README）。
+
 ## 每版组成（来源版本：段数，占比）
 
 v2 起的比例约定（v2–v15）：amass_stairs : LAFAN : box50 : stepstones : stairs : beam : ladder : parkour = 0.7 : 1.5 : 0.4 : 1 : 0.3 : 0.7 : 1 : 1，即 10.6 / 22.7 / 6.1 / 15.2 / 4.5 / 10.6 / 15.2 / 15.2 %。换某个来源时保持它的占比（重算每段权重）。
