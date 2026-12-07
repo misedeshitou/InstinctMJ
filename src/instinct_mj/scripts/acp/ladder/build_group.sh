@@ -15,8 +15,8 @@ LEAN=$2
 SCALE=${3:-1.0}
 VER=${VER:-v7}
 WORK=${WORK:-/data/miku/datasets/instinctmj/acp_rp1_work/ladder}
-SRC=${SRC:-/data/miku/miku_lib/raw_datasets/boneseed_soma_rp1_50hz/rp1_soma_uniform_seed_nomirror_50hz/230323}
-WALK=${WALK:-/data/miku/miku_lib/raw_datasets/boneseed_soma_rp1_50hz/rp1_soma_uniform_seed_nomirror_50hz}
+SRC=${SRC:-/data/miku/miku_lib/miku_03_boneseed_soma_rp1/rp1_soma_uniform_seed_nomirror_50hz/230323}
+WALK=${WALK:-/data/miku/miku_lib/miku_03_boneseed_soma_rp1/rp1_soma_uniform_seed_nomirror_50hz}
 S=$(cd "$(dirname "$0")" && pwd)
 export CUDA_VISIBLE_DEVICES=""
 source ${ENV:-$HOME/envs/instinct_mj}/bin/activate

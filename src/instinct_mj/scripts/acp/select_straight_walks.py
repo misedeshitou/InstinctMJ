@@ -55,7 +55,7 @@ def find_walking_clips(root: str) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--root", default=os.path.expanduser("~/Datasets/amass-smplh-kit/KIT"))
+    parser.add_argument("--root", default="/data/miku/miku_lib/raw_datasets/amass_kit_smplh_20261020/KIT")
     parser.add_argument("--out", required=True, help="write selected relative *_poses.npz paths, one per line")
     parser.add_argument("--max-lateral", type=float, default=0.15, help="max perpendicular deviation from straight (m)")
     parser.add_argument("--min-duration", type=float, default=1.5)

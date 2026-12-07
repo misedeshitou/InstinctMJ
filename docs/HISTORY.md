@@ -33,6 +33,18 @@
 
 ### 2026-12-07
 
+#### 5090D-17 命名统一：组件按 `<地形>_<来源>`，原始数据 / runs / scratch 改名归位
+- 原因：用户觉得命名还乱（组件名有的带来源有的不带、来源词不一致；raw_datasets、runs、scratch 从没统一过）。用户定的规则：组件 `<地形>_<来源>`，来源写原始数据来源（同事给的也不写同事名字），只用于实验数据集；原始数据 `<来源>_<内容>[_<机器人>]_<下载日期>`；新数据库条目 `miku_<编号>_<内容>_<机器人>`；`rp1_parkour` 不拆（删减也是迭代）；混合来源的现有版本名字里把来源都写上，下次改这个地形时按来源拆。
+- 改动（新旧对照见 `docs/datasets/README.md`「其他位置的改名」）：
+  - `mds rename`（新命令，`fleet/server_tools/mds`）：整个系列在所有区一起改名，同时改 MANIFEST、`VERSION.md`、各训练集 `compose.yaml` 里的组件名；内容哈希不变。9 个组件改名（`stepstones_amass`、`ladder_boneseed`、`beam_amass`、`beam_amass_w30`、`beamwalk_amass`、`vault_hhtools`、`vault_parc_hhtools`、`climb_php_omniretarget_parc_hhtools`、`getup_boneseed`）。yzq 那几个的原始来源在 4090-16 `PartyMimic` 的 `source.json` / `groups.json` 里查到（只读）。
+  - 原始数据 15 个改名，每个写了 `SOURCE.md`（来源、旧名、是谁给的）；`boneseed_soma_rp1_50hz` 进数据库成 `miku_lib/miku_03_boneseed_soma_rp1`；`amass-smplh-kit_rp1_stairs` 和 `pm_vault*` 是我们的中间产物，移到 `runs/instinctmj/retarget/`；`rp1_ladder_mixamo_v1_fix` 删了（用户要求）。
+  - `runs/instinctmj/` 顶层只剩 `instinct_rl/`、`retarget/<地形>_<来源>/`、`eval/`、`debug/<日期>_<名字>/`、`launch/`；`instinct_rl/` 里 12 个 smoke / dbg 实验和 `runs/acp_rp1_scratch` 移到 `debug/`，正式训练不动。
+  - `scratch/` 全部加日期前缀；`scratch/20261207_g1_ladder` 里 9 个 `*backup*` 目录删了（用户要求；之前我说成 8 个，实际 9 个）；`zfix` 里的 worktree 用 `git worktree repair` 修好了路径（它有一处没提交的 `label_contacts.py` 改动，没动）。
+  - 代码默认路径：`ladder/build_group.sh`、`top_stair.py`、`top_synth.py`（soma 库 → `miku_03_boneseed_soma_rp1`）、`amass_stairs/render_stairs.sh`（→ `retarget/stairs_amass`）、`select_straight_walks.py`（→ `raw_datasets/amass_kit_smplh_20261020/KIT`）。说明文字里提到的旧数据集名没改。
+  - 规则同步写进上级 `AGENTS.md`「数据集版本」和服务器上的 `/data/miku/{README,AGENTS}.md`。
+- 验证：改名前 dry-run 列全部 70 项移动、10 项删除，没有冲突和缺失；改名前记下全部 3032 条软链，改名后按新位置重指 1171 条、组件改名影响的 68 条另外重指（日志 `scratch/20261207_ds_migrate/relayout2_applied.tsv`、`relink_parts_applied.tsv`），之后全机坏链 0；`mds check` 46 个版本 0 个问题；改过默认路径的脚本 `bash -n` / `py_compile` 通过，新路径在服务器上都存在；`mds rename` 先在临时目录测了改名链（beam_amass → beamwalk_amass 再 beam_kit → beam_amass）、不存在的系列和目标已存在两种拒绝情况。
+- 实验效果：不影响训练（训练集 `sets/` 名字和内容都没变，`MOTION_FOLDER` 不用改）。
+
 #### 5090D-17：删掉旧 datasets/instinctmj/acp；草稿 rp1_parkour/v3 删两条缺文件的动作；新旧名对照
 - 原因：代码和工具都改读新布局之后，用户同意删除旧的 `acp/`（102 项）；`mds check` 发现草稿 `_drafts/sets/rp1_parkour/v3`（原 `parkour_rp1_v1_train`）引用两条 G1 包里已删的动作，用户要求删掉这两条。
 - 删除前：

@@ -25,38 +25,39 @@ RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git�
 
 | 新路径（`~/Datasets/` 下） | 旧名（`acp/` 下） | 区 | 状态 |
 |---|---|---|---|
-| `_archive/parts/rp1/beam_amass/v2` | `acp_motions_rp1_beam_v2` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/beam_amass/v3` | `acp_motions_rp1_beam_v3` | 退役区 `_archive/` | 被取代 |
-| `parts/rp1/beam_kit/v1` | `acp_motions_rp1_beam_mocap_v1` | 发布区 | 在用 |
-| `parts/rp1/beam_kit_w30/v1` | `acp_motions_rp1_beam_mocap_wide_v1` | 发布区 | 定稿 |
+| `parts/rp1/beam_amass/v1` | `acp_motions_rp1_beam_mocap_v1` | 发布区 | 在用 |
+| `parts/rp1/beam_amass_w30/v1` | `acp_motions_rp1_beam_mocap_wide_v1` | 发布区 | 定稿 |
+| `_archive/parts/rp1/beamwalk_amass/v2` | `acp_motions_rp1_beam_v2` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/beamwalk_amass/v3` | `acp_motions_rp1_beam_v3` | 退役区 `_archive/` | 被取代 |
 | `_archive/parts/rp1/box_boneseed/v1` | `acp_motions_rp1_box50_v1` | 退役区 `_archive/` | 被取代 |
 | `parts/rp1/box_boneseed/v2` | `acp_motions_rp1_box50_v2` | 发布区 | 在用 |
 | `_archive/parts/rp1/box_hhtools/v1` | `acp_motions_rp1_parkour_v1` | 退役区 `_archive/` | 被取代 |
 | `_archive/parts/rp1/box_hhtools/v2` | `acp_motions_rp1_parkour_v2` | 退役区 `_archive/` | 被取代 |
 | `parts/rp1/box_hhtools/v3` | `acp_motions_rp1_parkour_v3` | 发布区 | 在用 |
-| `parts/rp1/climb/v1` | `acp_motions_rp1_climb_yzq_v1` | 发布区 | 在用 |
+| `parts/rp1/climb_php_omniretarget_parc_hhtools/v1` | `acp_motions_rp1_climb_yzq_v1` | 发布区 | 在用 |
 | `_archive/parts/rp1/flat_lafan1/v3` | `acp_motions_rp1_lafan_v3` | 退役区 `_archive/` | 被取代 |
 | `parts/rp1/flat_lafan1/v4` | `acp_motions_rp1_lafan_v4` | 发布区 | 在用 |
-| `_archive/parts/rp1/getup/v1` | `acp_motions_rp1_getup_v1` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/ladder/v1` | `acp_motions_rp1_ladder_v1` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/ladder/v2` | `acp_motions_rp1_ladder_v2` | 退役区 `_archive/` | 被取代 |
-| `parts/rp1/ladder/v5` | `acp_motions_rp1_ladder_v5` | 发布区 | 在用 |
+| `_archive/parts/rp1/getup_boneseed/v1` | `acp_motions_rp1_getup_v1` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/ladder_boneseed/v1` | `acp_motions_rp1_ladder_v1` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/ladder_boneseed/v2` | `acp_motions_rp1_ladder_v2` | 退役区 `_archive/` | 被取代 |
+| `parts/rp1/ladder_boneseed/v5` | `acp_motions_rp1_ladder_v5` | 发布区 | 在用 |
 | `_archive/parts/rp1/stairs_amass/v2` | `acp_motions_rp1_amass_stairs_v2` | 退役区 `_archive/` | 被取代 |
 | `parts/rp1/stairs_amass/v3` | `acp_motions_rp1_amass_stairs_v3` | 发布区 | 在用 |
 | `parts/rp1/stairs_boneseed/v1` | `acp_motions_rp1_stairs_v1` | 发布区 | 在用 |
-| `_archive/parts/rp1/stepstones/v1` | `acp_motions_rp1_stepstones_v1` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/stepstones/v10` | `acp_motions_rp1_stepstones_v10` | 退役区 `_archive/` | 被取代 |
-| `parts/rp1/stepstones/v13` | `acp_motions_rp1_stepstones_v13` | 发布区 | 在用 |
-| `_drafts/parts/rp1/stepstones/v14` | `acp_motions_rp1_stepstones_v13_pits` | 草稿 `_drafts/` | 草稿 |
-| `_archive/parts/rp1/stepstones/v2` | `acp_motions_rp1_stepstones_v2` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/stepstones/v3` | `acp_motions_rp1_stepstones_v3` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/stepstones/v4` | `acp_motions_rp1_stepstones_v4` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/stepstones/v6` | `acp_motions_rp1_stepstones_v6` | 退役区 `_archive/` | 被取代 |
-| `_archive/parts/rp1/stepstones/v7` | `acp_motions_rp1_stepstones_v7` | 退役区 `_archive/` | 被取代 |
-| `parts/rp1/vault_pko/v1` | `acp_motions_rp1_vault_yzq_full_v1` | 发布区 | 在用 |
-| `parts/rp1/vault_stk4/v1` | `acp_motions_rp1_vault_yzq_stk4_v1` | 发布区 | 在用 |
+| `_archive/parts/rp1/stepstones_amass/v1` | `acp_motions_rp1_stepstones_v1` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/stepstones_amass/v2` | `acp_motions_rp1_stepstones_v2` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/stepstones_amass/v3` | `acp_motions_rp1_stepstones_v3` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/stepstones_amass/v4` | `acp_motions_rp1_stepstones_v4` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/stepstones_amass/v6` | `acp_motions_rp1_stepstones_v6` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/stepstones_amass/v7` | `acp_motions_rp1_stepstones_v7` | 退役区 `_archive/` | 被取代 |
+| `_archive/parts/rp1/stepstones_amass/v10` | `acp_motions_rp1_stepstones_v10` | 退役区 `_archive/` | 被取代 |
+| `parts/rp1/stepstones_amass/v13` | `acp_motions_rp1_stepstones_v13` | 发布区 | 在用 |
+| `_drafts/parts/rp1/stepstones_amass/v14` | `acp_motions_rp1_stepstones_v13_pits` | 草稿 `_drafts/` | 草稿 |
+| `parts/rp1/vault_hhtools/v1` | `acp_motions_rp1_vault_yzq_full_v1` | 发布区 | 在用 |
+| `parts/rp1/vault_parc_hhtools/v1` | `acp_motions_rp1_vault_yzq_stk4_v1` | 发布区 | 在用 |
 | `_archive/sets/g1_main/v1` | `acp_origin_reconstruct_g1_v1` | 退役区 `_archive/` | 被取代 |
 | `sets/g1_main/v2` | `acp_origin_reconstruct_g1_v2` | 发布区 | 在用 |
+| `_archive/sets/rp1_main/v8` | `合并集 v8` | 退役区 `_archive/` | 被取代 |
 | `_archive/sets/rp1_main/v10` | `合并集 v10` | 退役区 `_archive/` | 被取代 |
 | `_archive/sets/rp1_main/v11` | `合并集 v11` | 退役区 `_archive/` | 被取代 |
 | `_archive/sets/rp1_main/v13` | `合并集 v13` | 退役区 `_archive/` | 被取代 |
@@ -67,10 +68,35 @@ RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git�
 | `sets/rp1_main/v24` | `合并集 v24` | 发布区 | 在用 |
 | `sets/rp1_main/v25` | `合并集 v25` | 发布区 | 定稿 |
 | `_drafts/sets/rp1_main/v26` | `合并集 v24_pits` | 草稿 `_drafts/` | 草稿 |
-| `_archive/sets/rp1_main/v8` | `合并集 v8` | 退役区 `_archive/` | 被取代 |
 | `_archive/sets/rp1_parkour/v1` | `parkour_rp1_v1` | 退役区 `_archive/` | 被取代 |
 | `sets/rp1_parkour/v2` | `instinctmj_parkour_rp1_train` | 发布区 | 定稿 |
 | `_drafts/sets/rp1_parkour/v3` | `parkour_rp1_v1_train` | 草稿 `_drafts/` | 草稿 |
+
+### 其他位置的改名（12-07 晚）
+
+组件名按 `<地形>_<来源>` 统一（来源写原始数据来源）：`stepstones` → `stepstones_amass`、`ladder` → `ladder_boneseed`、`beam_kit` → `beam_amass`、`beam_kit_w30` → `beam_amass_w30`、退役的 `beam_amass`（平地行走收窄）→ `beamwalk_amass`、`vault_pko` → `vault_hhtools`、`vault_stk4` → `vault_parc_hhtools`、`climb` → `climb_php_omniretarget_parc_hhtools`、`getup` → `getup_boneseed`（上表已是新名）。
+
+| 旧位置（5090D-17 `/data/miku/`） | 新位置 |
+|---|---|
+| `miku_lib/raw_datasets/amass-smplh-kit` | `miku_lib/raw_datasets/amass_kit_smplh_20261020` |
+| `…/amass_beam`、`amass_ladder`、`amass_stepstones` | `…/amass_kit_beam_20261130`、`amass_ladder_smplx_20261127`、`amass_stepstones_20261127` |
+| `…/cmu_ladder`、`mixamo_ladder`、`hhtools_parkour_mocap` | `…/cmu_ladder_amc_20261127`、`mixamo_ladder_fbx_20261127`、`hhtools_parkour_20261116` |
+| `…/cimi4d_xmu`、`holds_xmu_changsha_20261201` | `…/cimi4d_climb_20261201`、`xmu_climbing_holds_20261201` |
+| `…/perceptive_humanoid_release_data-20261121` | `…/php_release_g1_rp1_20261121` |
+| `…/php_rp1_yzq_20261128`、`yzq_partymimic_rp1_parkour` | `…/php_rp1_20261128`、`hhtools_parkour_rp1_20261126` |
+| `…/rp1_parkour_yzq_20261201`（其中 `pm_vault*` 是我们的中间格式） | `…/hhtools_parkour_full_rp1_20261201`；`pm_vault_50hz`、`pm_vault_full_50hz` → `runs/instinctmj/retarget/vault_hhtools/` |
+| `…/yzq_stk4_climb_vault_20261203` | `…/parc_php_omniretarget_hhtools_climb_vault_rp1_20261203` |
+| `…/Unitree_G1_Parkour_Dataset.zip` | `…/unitree_g1_parkour_20261205/Unitree_G1_Parkour_Dataset.zip` |
+| `…/boneseed_soma_rp1_50hz` | `miku_lib/miku_03_boneseed_soma_rp1`（重定向后的通用库，进数据库） |
+| `…/amass-smplh-kit_rp1_stairs` | `runs/instinctmj/retarget/stairs_amass/amass_kit_rp1_stairs` |
+| `…/rp1_ladder_mixamo_v1_fix` | 删了（用户要求） |
+| `runs/instinctmj/amass_stairs_rp1`、`beam_mocap_rp1`、`stepstones_rp1`、`ladderbig_rp1`、`cimi4d_rp1`、`lafan_rp1`、`vault_yzq` | `runs/instinctmj/retarget/{stairs_amass, beam_amass, stepstones_amass, ladder_amass, climb_cimi4d, flat_lafan1, vault_hhtools}` |
+| `runs/instinctmj/retarget/beam_amass`（合成走梁批次）、`retarget/ladder`（梯子分组成品） | `retarget/beamwalk_amass`、`retarget/ladder_boneseed` |
+| `runs/instinctmj/parkour_rp1`、`ladder_rp1`、`ladder_rp1_convert.py` | `runs/instinctmj/retarget/rp1_parkour/`（`ladder_rp1` → 其中的 `ladder/`） |
+| `runs/instinctmj/eval_v14surf_s1`、`eval_v16unify`、`eval_steps_v16`、`pen_videos_v14`、`replays`、`diag_ladder` | `runs/instinctmj/eval/{v14surf_s1, v16unify_s1, v16unify_steps, v14_penetration_videos, ctt_s1_replays, ladder_diag}` |
+| `runs/instinctmj/dbg_ctt`、`gpolicy`、`grasp`、`grasp_xfer`、`grasp_v4xfer`，`instinct_rl/` 下 12 个 smoke / dbg 实验，`runs/acp_rp1_scratch` | `runs/instinctmj/debug/<YYYYMMDD>_<原名>/` |
+| `runs/instinctmj/pipelines`、`launch_5090D-2`、`launch_5090D-3` | `runs/instinctmj/launch/{pipelines, 5090D-2, 5090D-3}` |
+| `scratch/<名字>` | `scratch/<YYYYMMDD>_<名字>`（`g1_ladder` 里 9 个备份目录删了） |
 
 ## 场景
 

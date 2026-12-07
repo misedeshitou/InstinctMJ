@@ -1,8 +1,8 @@
 #!/bin/bash
-# [DS=rp1_open O=<out>] render_stairs.sh <GPU> <clip filters...>: $DS clips (default rp1_stairs) -> /data/miku/runs/instinctmj/amass_stairs_rp1/videos_stairs (offline rendering, AGENTS.md)
+# [DS=rp1_open O=<out>] render_stairs.sh <GPU> <clip filters...>: $DS clips (default rp1_stairs) -> /data/miku/runs/instinctmj/retarget/stairs_amass/videos_stairs (offline rendering, AGENTS.md)
 set -eo pipefail
 G=$1; shift
-W=/data/miku/datasets/instinctmj/acp_rp1_work/amass_stairs_oldcsv; DS=${DS:-rp1_stairs}; O=${O:-/data/miku/runs/instinctmj/amass_stairs_rp1/videos_stairs}
+W=/data/miku/datasets/instinctmj/acp_rp1_work/amass_stairs_oldcsv; DS=${DS:-rp1_stairs}; O=${O:-/data/miku/runs/instinctmj/retarget/stairs_amass/videos_stairs}
 source ~/envs/instinct_mj/bin/activate
 export PYTHONPATH=$HOME/InstinctMJ-scan-soft/src CUDA_VISIBLE_DEVICES=$G MUJOCO_GL=egl
 E=$(python - <<PY

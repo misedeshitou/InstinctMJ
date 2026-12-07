@@ -48,7 +48,7 @@ FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 R_RUNG = 0.02
 HAND_OFF = 0.06
 FREE, FLOOR, PLAT, RAIL, UNK = -9, -1, -2, -3, -5
-REF_DEFAULT = "/data/miku/miku_lib/raw_datasets/boneseed_soma_rp1_50hz/rp1_soma_uniform_seed_nomirror_50hz/230323"
+REF_DEFAULT = "/data/miku/miku_lib/miku_03_boneseed_soma_rp1/rp1_soma_uniform_seed_nomirror_50hz/230323"
 
 
 def ref_for(stem):
