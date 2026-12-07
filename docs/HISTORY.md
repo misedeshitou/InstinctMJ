@@ -31,6 +31,17 @@
 
 ## 一、改动记录
 
+### 2026-12-06
+
+#### 新建 `acp_origin_reconstruct` 分支，彻底移除手指/策略抓握（grasp/grip）功能（9a83d05）
+- 原因：用户要求把 `acp_reconstruct` 分支里"有关抓握的配置和相关奖励"都删去，另建一个不含抓握机制的分支，`acp_reconstruct` 本身不动（两边都保留、都能 push 到 origin）。
+- 改动：从 `acp_reconstruct` 的 tip 切出 `acp_origin_reconstruct`，在新分支上删掉整套抓握机制——外力抓握 `GraspCfg`、策略控制的 `PolicyGrasp`（`ACP_GRASP=policy`，当前默认）、DH116S 手指抓握 `FingerGrasp`，以及它们的配置开关（`ACP_GRASP`/`ACP_GRASP_BAR`/`ACP_GRASP_FORCE`/`ACP_GRASP_ENGAGE`/`ACP_GRASP_SOFT`/`ACP_GRIP_TAU`/`ACP_GRIP_EFFORT`）、奖励项（`track_grasp`、`grip_effort`）和世界模型里的接入（`rl/acp/grip.py` 的 `GripModel`、`grip_state`/`grasp_state` 观测）。
+  - 整文件删除（专门为抓握写的代码，没有别的地方依赖）：`tasks/acp/grasp.py`、`rl/acp/grip.py`、`scripts/acp/build_rp1_dh116s.py`、`scripts/acp/{check_goal_grasp,check_policy_grasp,diag_wm_grasp,hand_reach_check}.py`、`scripts/acp/ladder/{finger_physics_test,grasp_trigger_rate,grasp_physics_test}.py`。
+  - 改动但保留其余功能：`tasks/acp/{env,acp_env_cfg}.py`（`cfg.grasp` 字段和 `AcpRlEnv` 里构建/应用它的 hook）、`tasks/acp/config/rp1/{acp_tracking_cfg,acp_stage3_cfg}.py`（`rp1_grasp_cfg()` 和上面那些环境变量）、`tasks/acp/mdp/{observations,rewards,goal}.py`（`grip_state`/`grasp_state` 观测，`track_grasp`/`grip_effort` 奖励）、`assets/acp_rp1.py`（DH116S 手部 spec 构建函数）、`rl/acp/{config,motion,runner,stage3_mdp}.py`（去掉 `GripModel` 的 import 和构造；其余散落的 `if self.grip is not None` 分支本来就是按"没有抓握时退化成改之前的行为"写的，`self.grip` 现在永远是 `None`，这些分支天然永不进入，没有逐条手动摘除）、`scripts/acp/{replay_episodes,render_replay}.py`（`--grasp` 录制/画图选项）、`scripts/acp/ladder/mount_feasibility.py`（它的 `graspcap` 模式——这是唯一一个真的 `import` 了 `tasks/acp/grasp.py` 的梯子数据流水线脚本；其余用 `hand_grip.py` 给 v8 数据集做 DH116S 握持中心 IK 的 `ladder/*.py` 工具属于数据生成工具，不在"配置和奖励"范围内，没有动）。
+- 开关 / 默认：无新开关；上面列的 `ACP_GRASP*` 环境变量全部不再存在（设了也没有代码读它们）。
+- 验证：本地沙箱没有 torch / mjlab，`find src -name "*.py" | xargs python3 -m py_compile` 全量通过；全仓库 grep `grasp|GRASP|grip|GRIP|finger|dh116s` 逐条看过剩下的命中，确认都是注释/历史数据集 changelog，或者是已经被 `if self.grip is not None` / `getattr(env, "grasp", None)` 挡住、永远进不去的分支。**没有做真实 import 或训练验证**——下次在服务器上用这个分支之前，先 `python -c "import instinct_mj.tasks"`（或任意一个现有 check 脚本）确认能正常跑起来，有空的话再跑一小段 RP1 Stage 1 训练确认奖励/观测维度对得上。
+- 实验效果：待补（还没有用这个分支跑过训练）。
+
 ### 2026-12-05
 
 #### 梯子地形目标高度课程：level 0-1 的目标从梯顶降到一个仍需要爬的中间高度（未提交）
