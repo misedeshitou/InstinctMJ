@@ -2,7 +2,7 @@
 # amass_stairs_oldcsv staircase -> open treads (make_open_treads.py, 4 cm slabs, no risers): <work>/{geoms_open,rp1_open}. CPU only.
 # Same clips / rotation as rp1_stairs (csv_stairs). r2r_to_acp + label_contacts + measure_gap; no leg_ik_fix.
 set -eo pipefail
-W=${1:-/data/miku/datasets/acp_rp1_work/amass_stairs_oldcsv}; IMJ=${IMJ:-$HOME/InstinctMJ-scan-soft}; S=${S:-$(dirname $(readlink -f $0))}
+W=${1:-/data/miku/datasets/instinctmj/acp_rp1_work/amass_stairs_oldcsv}; IMJ=${IMJ:-$HOME/InstinctMJ-scan-soft}; S=${S:-$(dirname $(readlink -f $0))}
 source ~/envs/instinct_mj/bin/activate
 export PYTHONPATH=$IMJ/src CUDA_VISIBLE_DEVICES=""
 rm -rf $W/geoms_open $W/rp1_open $W/reports/open_*

@@ -208,7 +208,7 @@ if __name__ == "__main__":
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("group")
     g.add_argument("dir"); g.add_argument("group"); g.add_argument("lean", type=float); g.add_argument("scale", type=float); g.add_argument("commit")
-    g.add_argument("--work", default="/data/miku/datasets/acp_rp1_work/ladder")
+    g.add_argument("--work", default="/data/miku/datasets/instinctmj/acp_rp1_work/ladder")
     t = sub.add_parser("train")
     t.add_argument("dir"); t.add_argument("commit"); t.add_argument("groups", nargs="+")
     a = ap.parse_args()

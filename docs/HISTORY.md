@@ -33,6 +33,18 @@
 
 ### 2026-12-07
 
+#### 5090D-17 数据和 runs 按项目分目录；脚本默认路径跟着改
+- 原因：5090D-17 以后可能跑多个项目，用户要求 `datasets/`、`runs/` 按项目分；原始数据归到数据库 `miku_lib/raw_datasets`；`/data/miku/renders` 删掉，以后渲染直接放对应数据集目录的 `renders/`。
+- 服务器上的改动（5090D-17，只换位置，内容不变）：
+  - `datasets/` 下原来 68 项（`acp`、`acp_rp1_work`、`rp1_ladder_*`、`rp1_soma_*`、`_excluded` 等）全部移进 `datasets/instinctmj/`；`datasets/raw/` 的 13 项移进 `miku_lib/raw_datasets/`（之前已有 Unitree_G1_Parkour_Dataset，没有重名）。
+  - `~/Datasets` 改指 `datasets/instinctmj`，所以 `MOTION_FOLDER`（`~/Datasets/acp/...`）不用改。53,753 个绝对路径软链（几乎都是合并训练集的 `motions/`/`terrains/`）由 `scratch/relayout_17/relink.py` 改指新位置，旧→新对照在 `scratch/relayout_17/relink_applied.tsv`，可以照着还原。`from_5090D-*` 不动（5090D-2 那份还在传）。
+  - `runs/diag_ladder`、`pen_videos_v14`、`stepstones_rp1`、`vault_yzq` 移进 `runs/instinctmj/`；`runs/launch`（launch.sh 日志，各机器 scan_remote.sh 都读）和 `runs/acp_rp1_scratch` 不动。
+  - 数据集 README / FIX_NOTES 里写的旧路径没改（是生成时的记录，改了要重新打包）。
+- 仓库改动：`scripts/acp/ladder/*`、`scripts/acp/amass_stairs/*` 共 20 个脚本里写死的 `/data/miku/datasets/...` 默认值改成 `/data/miku/datasets/instinctmj/...`，`render_stairs.sh` 的输出改成 `runs/instinctmj/amass_stairs_rp1`；CLAUDE.md、`docs/datasets/` 里的路径同步改。仓库外：AGENTS.md「数据放在哪里」「存储与磁盘」写了新布局，fleet `common.sh` 的 `DATA_DIR` 改成 `datasets/instinctmj`（deploy.sh 源端本来就按 `readlink -f ~/Datasets` 找，其他机器仍是平铺布局）。
+- 开关 / 默认：无开关。
+- 验证：搬前搬后全机（不含 `from_*`）坏链一样，是同样 5 条老坏链（v25__prev 两条相对链、glb3 三条指 /mnt/5090D-4）；剩下没改指的 `/data/miku/datasets/` 链为 0。v24 训练集通过 `~/Datasets` 能读到 1618 条 motion，`motions/`+`terrains/` 共 2888 个文件，没有坏链。改过的脚本 `bash -n` / `py_compile` 通过，默认路径在服务器上都在。只有 `acp_rp1_work/amass_stairs_oldcsv`、`ladder_boneseed`、`runs/amass_stairs_rp1` 例外：这三个本来就只在 `from_5090D-3/` 里，这次没有搬。
+- 实验效果：不影响训练（只换路径）。
+
 #### vaulting 手部接触第三条规则：滑动速度阈值对手放宽（0de0be4）；剩下 16 个通道所在的 14 条 clip 从训练子集删除
 - 原因：83d5575（D_ON_HAND/D_OFF_HAND）修完后，`parkour_rp1_v1` vaulting 类（140 条、280 个手部通道）里还有 78 个原本全零的手部通道没恢复；对着 G1 原始标注核对，62 个是真的 `never_close`，16 个是 G1 有标但我们没标。这 16 个里又分两类：大部分是 rp1 重定向后手离箱子 3.98-9.69cm（距离阈值救不到）；少数（如 00199）是手全程速度都 ≥ `V_MAX=0.5m/s`（论文给脚定的滑移速度，没为手调过），一帧静止帧都没有、又没有全程贴在 `d_touch` 内，被当成"掠过/拖拽"整段丢弃——这是和距离、时长都不同的第三类问题。
 - 改动：

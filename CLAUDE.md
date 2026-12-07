@@ -3,7 +3,7 @@
 ## 目录
 
 - `src/`：代码。仓库里只放代码、机器人模型和文档。
-- **数据集只放云端存储**（主副本在本组 5090D-17 的 `/data/miku/datasets/...`，定稿包在 4090-B NAS；2026-12-07 起 5090D-2～6 归其他组，不再放数据，规则见上级目录 `AGENTS.md`「数据集」），不进 git，也不放进代码目录。原始动捕（fbx / bvh / c3d）和 `.tar.zst` 已在 `.gitignore` 里。
+- **数据集只放云端存储**（主副本在本组 5090D-17 的 `/data/miku/datasets/instinctmj/...`（`~/Datasets` 指向它；原始动捕在 `/data/miku/miku_lib/raw_datasets/`，渲染放各数据集目录的 `renders/`），定稿包在 4090-B NAS；2026-12-07 起 5090D-2～6 归其他组，不再放数据，规则见上级目录 `AGENTS.md`「数据集」），不进 git，也不放进代码目录。原始动捕（fbx / bvh / c3d）和 `.tar.zst` 已在 `.gitignore` 里。
 - `datasets/`（git 忽略）：从服务器拷回本地的数据集预览视频，按 `datasets/<场景>/<版本>/` 存放，场景名和 `docs/datasets/<场景>.md` 一致。
 - `logs/`（git 忽略）：训练、评测产物。`logs/eval/<run>_<checkpoint>/` 放评测结果和渲染视频，`logs/instinct_rl/` 放 checkpoint，`logs/tb/` 放 tensorboard。
 - `docs/HISTORY.md`：代码改动和训练/评测记录。

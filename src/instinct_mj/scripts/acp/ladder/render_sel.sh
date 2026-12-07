@@ -3,7 +3,7 @@
 source ~/envs/instinct_mj/bin/activate
 cd ~/InstinctMJ
 export CUDA_VISIBLE_DEVICES=${GPU:-0} MUJOCO_GL=egl
-L=/data/miku/datasets/acp_rp1_work/ladder
+L=/data/miku/datasets/instinctmj/acp_rp1_work/ladder
 OUT=${OUT:-$L/render_v5}
 mkdir -p $OUT
 for gc in "$@"; do

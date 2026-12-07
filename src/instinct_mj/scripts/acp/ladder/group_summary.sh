@@ -3,7 +3,7 @@
 source ~/envs/instinct_mj/bin/activate
 export CUDA_VISIBLE_DEVICES=""
 cd ~/acp_rp1_scratch/ladder
-W=/data/miku/datasets/acp_rp1_work/ladder
+W=/data/miku/datasets/instinctmj/acp_rp1_work/ladder
 SUF=$1; shift
 for g in "$@"; do
   echo "=== $g"

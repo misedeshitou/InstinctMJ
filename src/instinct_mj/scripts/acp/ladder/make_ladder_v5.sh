@@ -1,11 +1,11 @@
 #!/bin/bash
-# Finalize the v10 ladder groups (stair-like mount + step-over) without the 35 / 40 deg groups: /data/miku/datasets/rp1_ladder_stair_<group>
-# (+ README, tar.zst, sha256) and the ACP training form /data/miku/datasets/acp/acp_motions_rp1_ladder_v5 (+ README, tile check, tar.zst, sha256).
+# Finalize the v10 ladder groups (stair-like mount + step-over) without the 35 / 40 deg groups: /data/miku/datasets/instinctmj/rp1_ladder_stair_<group>
+# (+ README, tar.zst, sha256) and the ACP training form /data/miku/datasets/instinctmj/acp/acp_motions_rp1_ladder_v5 (+ README, tile check, tar.zst, sha256).
 # lean35 / lean35_s08 / lean40 stay in $WORK/ladder_<group>_v10 (not deleted, not part of the release). Refuses to overwrite an existing output.
 # usage: bash make_ladder_v5.sh
 set -e
-WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
-D=/data/miku/datasets
+WORK=${WORK:-/data/miku/datasets/instinctmj/acp_rp1_work/ladder}
+D=/data/miku/datasets/instinctmj
 S=$(cd "$(dirname "$0")" && pwd)
 COMMIT=$(git -C "$S" rev-parse --short HEAD)
 export CUDA_VISIBLE_DEVICES=""

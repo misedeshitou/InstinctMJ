@@ -4,8 +4,8 @@
 # usage: [Q=<qa dir>] [QA_ONLY=1] [HANDS=dh116s|capsule (v1-v7 data)] bash eval_set.sh <tag> <version suffix>     e.g.  bash eval_set.sh v6 v6   /   bash eval_set.sh v5 v5
 set -e
 TAG=$1; VER=$2
-WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
-REF=${REF:-/data/miku/datasets/acp/acp_motions_rp1_ladder_v2}
+WORK=${WORK:-/data/miku/datasets/instinctmj/acp_rp1_work/ladder}
+REF=${REF:-/data/miku/datasets/instinctmj/acp/acp_motions_rp1_ladder_v2}
 S=$(cd "$(dirname "$0")" && pwd)
 export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 source ${ENV:-$HOME/envs/instinct_mj}/bin/activate

@@ -3,7 +3,7 @@
 RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git），这里记录每个场景每个版本：在哪、怎么来的、相对上一版改了什么、为什么改、状态、用在哪些合并训练集里。
 本地 `datasets/<场景>/<版本>/`（git 忽略）放从云端拷下来的预览视频，场景名和本目录的文件名一致。
 
-- 主副本：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_<名字>`（训练格式，TerrainMotion：`metadata.yaml` + `motions/*.npz`（+ `.contacts.npz`）+ `terrains/`）。
+- 主副本：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_<名字>`（12-07 起在 `5090D-17:/data/miku/datasets/instinctmj/acp/`，下面各节写的 5090D-3 / 5090D-4 `/data/miku/datasets/X` 都到 `5090D-17:/data/miku/datasets/instinctmj/X` 找，`raw/` 下的到 `5090D-17:/data/miku/miku_lib/raw_datasets/` 找）（训练格式，TerrainMotion：`metadata.yaml` + `motions/*.npz`（+ `.contacts.npz`）+ `terrains/`）。
 - 原始数据和源动捕：`5090D-4` / `5090D-3` 的 `/data/miku/datasets/raw/`、`/data/miku/datasets/amass*`，工作目录 `/data/miku/datasets/acp_rp1_work/`，原始重定向和渲染 `/data/miku/runs/`。
 - 定稿的数据集目录里有 `README.md`，多数旁边有 `.tar.zst` + `.sha256`；修复类中间版只有 `FIX_NOTES.md`。
 - 日期一律北京时间（2026 年）。查不到的写"不明"。

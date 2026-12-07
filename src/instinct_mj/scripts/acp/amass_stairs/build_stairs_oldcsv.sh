@@ -2,7 +2,7 @@
 # amass_stairs_oldcsv -> real staircases (build_staircase.py on the height-corrected boxes), clips rotated so the stairs are axis-aligned.
 # Writes <work>/{geoms_stairs,csv_stairs,rp1_stairs}; rp1_stairs = r2r_to_acp + label_contacts (no leg_ik_fix). CPU only.
 set -eo pipefail
-W=${1:-/data/miku/datasets/acp_rp1_work/amass_stairs_oldcsv}; IMJ=${IMJ:-$HOME/InstinctMJ-scan-soft}; S=${S:-$(dirname $(readlink -f $0))}
+W=${1:-/data/miku/datasets/instinctmj/acp_rp1_work/amass_stairs_oldcsv}; IMJ=${IMJ:-$HOME/InstinctMJ-scan-soft}; S=${S:-$(dirname $(readlink -f $0))}
 B=$W/backup_refit_heights_20261128
 source ~/envs/instinct_mj/bin/activate
 export PYTHONPATH=$IMJ/src CUDA_VISIBLE_DEVICES=""

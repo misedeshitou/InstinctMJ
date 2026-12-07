@@ -1,10 +1,10 @@
 #!/bin/bash
 # Assemble the ACP training form of the v6 ladder groups: acp_motions_rp1_ladder_v3 (same clip set as acp_motions_rp1_ladder_v2), not packed.
-# usage: [VER=v7] bash make_ladder_v3.sh [out dir]   (default /data/miku/datasets/acp/acp_motions_rp1_ladder_v3; refuses to overwrite)
+# usage: [VER=v7] bash make_ladder_v3.sh [out dir]   (default /data/miku/datasets/instinctmj/acp/acp_motions_rp1_ladder_v3; refuses to overwrite)
 set -e
-WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
-REF=${REF:-/data/miku/datasets/acp/acp_motions_rp1_ladder_v2}
-OUT=${1:-/data/miku/datasets/acp/acp_motions_rp1_ladder_v3}
+WORK=${WORK:-/data/miku/datasets/instinctmj/acp_rp1_work/ladder}
+REF=${REF:-/data/miku/datasets/instinctmj/acp/acp_motions_rp1_ladder_v2}
+OUT=${1:-/data/miku/datasets/instinctmj/acp/acp_motions_rp1_ladder_v3}
 S=$(cd "$(dirname "$0")" && pwd)
 export CUDA_VISIBLE_DEVICES=""
 source ${ENV:-$HOME/envs/instinct_mj}/bin/activate

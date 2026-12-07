@@ -2,7 +2,7 @@
 # amass_stairs_oldcsv: step tops -> the old CSV feet (fix_step_heights.py), then rebuild rp1_raw (r2r_to_acp + label_contacts) and re-measure.
 # CPU only. Backup of the previous geoms / rp1_raw: <work>/backup_tallsteps_20261128.
 set -eo pipefail
-W=${1:-/data/miku/datasets/acp_rp1_work/amass_stairs_oldcsv}; IMJ=${IMJ:-$HOME/InstinctMJ-scan-soft}; S=${S:-$(dirname $(readlink -f $0))}
+W=${1:-/data/miku/datasets/instinctmj/acp_rp1_work/amass_stairs_oldcsv}; IMJ=${IMJ:-$HOME/InstinctMJ-scan-soft}; S=${S:-$(dirname $(readlink -f $0))}
 source ~/envs/instinct_mj/bin/activate
 export PYTHONPATH=$IMJ/src CUDA_VISIBLE_DEVICES=""
 cd $S

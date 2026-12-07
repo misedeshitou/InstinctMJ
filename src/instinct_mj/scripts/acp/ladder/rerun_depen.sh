@@ -4,7 +4,7 @@
 set -e
 NAME=$1
 VER=${VER:-v6}
-WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
+WORK=${WORK:-/data/miku/datasets/instinctmj/acp_rp1_work/ladder}
 S=$(cd "$(dirname "$0")" && pwd)
 export CUDA_VISIBLE_DEVICES=""
 source ${ENV:-$HOME/envs/instinct_mj}/bin/activate

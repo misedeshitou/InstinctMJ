@@ -106,7 +106,7 @@ def main():
     ap.add_argument("lean", type=float)
     ap.add_argument("scale", type=float)
     ap.add_argument("commit")
-    ap.add_argument("--work", type=Path, default=Path("/data/miku/datasets/acp_rp1_work/ladder"))
+    ap.add_argument("--work", type=Path, default=Path("/data/miku/datasets/instinctmj/acp_rp1_work/ladder"))
     ap.add_argument("--others", default="")
     ap.add_argument("--skipped", default="", help="clip;reason|clip;reason (left out of this group)")
     args = ap.parse_args()

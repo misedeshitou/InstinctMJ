@@ -1,7 +1,7 @@
 #!/bin/bash
 # Before (v5 = ladder_v2) / after (v6) comparison videos of selected clips: full clip (side + back-oblique, 2x2) and a slowed close-up of
 # the mount (0.5x, from 1.5 s before to 3 s after the first foot on a rung). GPU and parallelism: GPU=0 PAR=3 bash render_v6.sh
-WORK=${WORK:-/data/miku/datasets/acp_rp1_work/ladder}
+WORK=${WORK:-/data/miku/datasets/instinctmj/acp_rp1_work/ladder}
 OUT=${OUT:-$WORK/render_fix_v6}
 S=$(cd "$(dirname "$0")" && pwd)
 source ${ENV:-$HOME/envs/instinct_mj}/bin/activate

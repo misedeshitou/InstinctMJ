@@ -12,7 +12,7 @@
 
 - 云端：`5090D-17:/data/miku/miku_lib/miku_lafan_g1/`：`meta.json`（29 个关节名、40 个 clip 名）、`raw/g1/<clip>.csv`（每行根位置 3 + 根四元数 xyzw 4 + 29 关节，30 fps）、`renders/`（40 个 mp4 + `index.csv` + `render.log`）。
 - 来源：Unitree 公开的 LAFAN1 G1 29 DoF 重定向 CSV，40 条（dance、fallAndGetUp、fight、jumps、run、sprint、walk），共约 147 分钟。渲染用 `5090D-17:/data/miku/tools/render_lafan_g1.py`（mjlab `unitree_g1/g1.xml` 运动学回放，相机跟骨盆），12-07 下午渲完 40/40。
-- 12-07 改动只换位置并改名，内容不变：数据原在 `5090D-17:/data/miku/datasets/lafan1_g1_unitree/`，渲染原在 `5090D-17:/data/miku/renders/lafan1_g1/`，都移进 `miku_lafan_g1`。两个旧路径留了软链（`datasets/lafan1_g1_unitree` 指向 `miku_lafan_g1`，`renders/lafan1_g1` 指向 `miku_lafan_g1/renders`）。搬前搬后数据 41 个文件、视频 40 个，数量一致。
+- 12-07 改动只换位置并改名，内容不变：数据原在 `5090D-17:/data/miku/datasets/lafan1_g1_unitree/`，渲染原在 `5090D-17:/data/miku/renders/lafan1_g1/`，都移进 `miku_lafan_g1`。数据的旧路径留了软链（同一天 datasets 按项目分目录后在 `datasets/instinctmj/lafan1_g1_unitree`），`/data/miku/renders` 整个删掉了（以后渲染直接放数据集目录的 `renders/`）。搬前搬后数据 41 个文件、视频 40 个，数量一致。
 - 状态：原始数据，没有转成 ACP 训练格式，没进任何训练集。
 
 ## lafan_v5（LAFAN 补障碍物）

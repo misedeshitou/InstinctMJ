@@ -4,7 +4,7 @@
 # and in robot.yaml: apply_feet_stabilizer false, foot_clamp_anti_float false, clip_floor_snap false (keep the source height on the ladder).
 set -u
 S=$(cd $(dirname $0) && pwd)
-W=/data/miku/datasets/acp_rp1_work/ladder_boneseed
+W=/data/miku/datasets/instinctmj/acp_rp1_work/ladder_boneseed
 source /data/miku/envs/hhtools/bin/activate
 export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=2 HHTOOLS_ROBOT_PATH=$HOME/rp1_resources/hhtools_robots_soma
 mkdir -p $W/rp1_csv $W/logs

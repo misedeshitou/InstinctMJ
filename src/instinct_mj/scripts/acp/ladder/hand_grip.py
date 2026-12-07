@@ -6,7 +6,7 @@ The 24 body joints of the RP1 + DH116S model are the ones of the 24-DoF model (s
     [0.10, 0, 0] with the rung axis 6 cm off it, on the wrist capsule),
   * the grip frame: the rung axis direction and the palm normal in the ``wrist_link`` frame,
   * the collision geometry: the wrist capsule is replaced by the hand geoms, open (free hand) or closed (holding).
-Numbers come from the grip spec yaml (``GRIP_SPEC`` env or /data/miku/datasets/acp_rp1_work/ladder/grip_spec_dh116s.yaml) and the hand
+Numbers come from the grip spec yaml (``GRIP_SPEC`` env or /data/miku/datasets/instinctmj/acp_rp1_work/ladder/grip_spec_dh116s.yaml) and the hand
 geoms from the RP1 + DH116S MJCF (``HAND_MJCF`` env or ~/rp1_resources/rp1_dh116s_description/mjcf/robot_24dof_dh116s.xml) when they
 exist (the model itself is not loaded: its 24 body joints equal the 24-DoF model, the spec gives the hand geoms in the wrist_link frame); else the prototype values of the design note (videos/grasp_constraint/DESIGN.md): grip centre [0.271, -0.006, -0.006], rung
 axis along wrist z, palm towards -y (left hand) / +y (right hand), hand geoms approximated by boxes / capsules.
@@ -20,7 +20,7 @@ import mujoco
 import numpy as np
 import yaml
 
-SPEC_PATH = Path(os.environ.get("GRIP_SPEC", "/data/miku/datasets/acp_rp1_work/ladder/grip_spec_dh116s.yaml"))
+SPEC_PATH = Path(os.environ.get("GRIP_SPEC", "/data/miku/datasets/instinctmj/acp_rp1_work/ladder/grip_spec_dh116s.yaml"))
 MJCF_PATH = Path(os.environ.get("HAND_MJCF", str(Path.home() / "rp1_resources/rp1_dh116s_description/mjcf/robot_24dof_dh116s.xml")))
 OLD_LP = np.array([0.10, 0.0, 0.0])  # the v1-v7 grip point (wrist capsule), kept to find which rung the source hand holds
 HANDS = ("left_wrist_link", "right_wrist_link")
