@@ -6,7 +6,7 @@
 
 - **改代码、跑调试、做验证都在云服务器上做**，不在本地 Windows 上改了再拷过去。本地只用来看代码、运行 `fleet` 脚本和跟用户沟通。
 - 用 `bash ~/.claude/skills/fleet/fssh.sh <机器> '<命令>'`（或 `/fleet ssh`）在服务器上执行；改完的代码在服务器上 `git commit` 并 `git push`，本地要用时再 `git pull`。不要用 rsync / scp 把本地代码覆盖到服务器。
-- **动手前先 `git fetch`，确认分支是 `acp_reconstruct` 且和 `origin/acp_reconstruct` 一致**（`git status -sb`）。服务器上有很多旧 worktree（`~/InstinctMJ` 可能还停在 `acp-scan-soft`，`/data/miku/work/*` 是分离的旧提交），不要在过期的副本里提交。
+- **动手前先 `git fetch`，确认分支是 `acp_origin_reconstruct` 且和 `origin/acp_origin_reconstruct` 一致**（`git status -sb`；2026-12-06 起的默认分支，`acp_reconstruct` 只在用户明确要求时改）。服务器上有很多旧 worktree（`~/InstinctMJ` 可能还停在 `acp-scan-soft`，`/data/miku/work/*` 是分离的旧提交），不要在过期的副本里提交。
 - 调试和评测用 `launch.sh --mode debug|eval`（或 `run.sh debug|eval`）启动，让脚本选卡；不要自己占卡。纯 CPU 的检查（import、构造 cfg、小张量测试）也要设 `CUDA_VISIBLE_DEVICES=""`。跑完确认进程已退出。
 - 数据集用 `ACP_DATASET=<目录>` 指定，不要往仓库里放数据。
 

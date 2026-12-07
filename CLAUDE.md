@@ -11,7 +11,7 @@
 
 ## 分支和提交
 
-- **默认分支 `acp_reconstruct`**：所有改动都在这个分支上做、提交、push 到 `origin/acp_reconstruct`。动手前 `git status -sb` 确认分支，不是就先切过去；服务器上的 worktree 同理。
+- **默认分支 `acp_origin_reconstruct`**（2026-12-06 起；不带抓握功能的分支）：所有改动都在这个分支上做、提交、push 到 `origin/acp_origin_reconstruct`。动手前 `git status -sb` 确认分支，不是就先切过去；服务器上的 worktree 同理。`acp_reconstruct`（保留抓握功能）不再默认改动，只有用户明确要求时才在上面提交。
 - **先验证，再提交，及时 push**：每次改动都要验证（至少能 import / 编译，再按改动跑相关脚本、短训练或评测），验证通过就马上 commit 并 push，不攒未提交的改动。没验证过的不提交；只能做部分验证时，在提交说明和 HISTORY 里写清楚验证到哪一步、还差什么。
 - **提交说明和记录都要写**：为什么改（原因）、具体改了什么、开关和默认值、怎么验证的、**改动后的实验效果**（有对照就给对照和数字）。实验结果当时还没出来就先写"待补"，出结果后补到 HISTORY 同一节并 push。
 

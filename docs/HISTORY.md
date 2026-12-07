@@ -33,6 +33,22 @@
 
 ### 2026-12-06
 
+#### 默认分支改成 `acp_origin_reconstruct`
+- 原因：用户 12-06 要求以后的改动默认都在 `acp_origin_reconstruct`（不带抓握的分支）上做。
+- 改动：`CLAUDE.md`「分支和提交」和 `AGENTS.md` 的分支检查从 `acp_reconstruct` 改成 `acp_origin_reconstruct`；`acp_reconstruct` 只在用户明确要求时才提交。仓库外的 fleet 配置同步：`fleet/repos.txt` 里新机器 clone 的分支 `acp-scan-soft` → `acp_origin_reconstruct`，`fleet/projects/InstinctMJ.conf` 的说明和 `Code/AGENTS.md` 的 InstinctMJ 分支说明一起改了（这几处原来还停在更早的 `acp-scan-soft`）。
+- 开关 / 默认：无代码改动。
+- 验证：grep 确认仓库和 fleet 里不再有把 `acp_reconstruct` / `acp-scan-soft` 当默认分支的说法（`memory` 和本文件里的历史记录保留原样）。
+
+#### Stage 3 目标回合的机械功只算被标注的那一段（到 0.2 m 之前）（f41b42d）
+- 原因：目标分区按质量淘汰（每个"地形类型 × 级别"分区存满 `planner_tile_capacity` 后，先删质量值 = 正机械功 / max(初始水平距离, 0.5 m) 最大的回合）。存进回放、做标注的只是第一次进入目标 0.2 m 之前的那一段（`Episode.segment`，`GOAL_TRUNCATE_DIST`），但 `EpisodeRecorder` 的 `work` 原来整回合累加：goal env 只因超时或摔倒结束，到了目标后会一直站到 15 s 超时，站立的正功也算进去。越早到的回合站得越久、质量值越大，反而越先被淘汰，和"保留又省力又成功的回合"相反；打分的范围和存进去的数据也对不上。
+- 改动：`rl/acp/stage2.py` 的 `EpisodeRecorder.step`：`work` 只在 `near_idx < 0`（这一步之前还没进入 0.2 m）时累加。`near_idx` 在同一步里先更新，所以到达 0.2 m 的那一步和之后的站立都不算，正好是 `segment()` 的 `[:near_idx]`。只到过 0.2–0.5 m（也算成功、`near_idx` 一直是 −1）的回合整段存、整段算功，不变。参考 env 不算功，不变。
+- 开关 / 默认：无开关，默认即新行为（统计口径的修正）。分区容量（2000）、淘汰和采样规则都没改。
+- 验证（4090-48-4，`/data/miku/work/InstinctMJ-origin-s2work`，从 `origin/acp_origin_reconstruct` 20a9ffa 新建的 worktree，CPU）：
+  - 单测（假数据，3 个 env × 12 步，每步功 1）：env 0 第 5 步进入 0.2 m 后站到第 11 步，新代码 `work` = 5 = 标注段长度；旧代码同一测试 `work` = 12，断言失败。env 1 只到 0.4 m：`work` = 12 = 整段。参考 env：0。下一回合 reset 后从 0 重新累加。`add_episodes` 正常入库（2 个 goal 回合，0 个被拒）。
+  - `import instinct_mj.tasks` 和 `instinct_mj.rl.acp.stage3_runner` 通过（这也是 9a83d05 去掉抓握后第一次在服务器上真实 import 成功）。
+  - 没做：Stage 3 训练冒烟（需要一个 24 维动作、不带抓握的 Stage 2 checkpoint），以及改动对目标分区内容 / 规划器的实际影响。
+- 实验效果：待补（下次在这个分支上跑 Stage 3 时看 `goal_rejected` 比例和各分区的质量分布）。
+
 #### 新建 `acp_origin_reconstruct` 分支，彻底移除手指/策略抓握（grasp/grip）功能（9a83d05）
 - 原因：用户要求把 `acp_reconstruct` 分支里"有关抓握的配置和相关奖励"都删去，另建一个不含抓握机制的分支，`acp_reconstruct` 本身不动（两边都保留、都能 push 到 origin）。
 - 改动：从 `acp_reconstruct` 的 tip 切出 `acp_origin_reconstruct`，在新分支上删掉整套抓握机制——外力抓握 `GraspCfg`、策略控制的 `PolicyGrasp`（`ACP_GRASP=policy`，当前默认）、DH116S 手指抓握 `FingerGrasp`，以及它们的配置开关（`ACP_GRASP`/`ACP_GRASP_BAR`/`ACP_GRASP_FORCE`/`ACP_GRASP_ENGAGE`/`ACP_GRASP_SOFT`/`ACP_GRIP_TAU`/`ACP_GRIP_EFFORT`）、奖励项（`track_grasp`、`grip_effort`）和世界模型里的接入（`rl/acp/grip.py` 的 `GripModel`、`grip_state`/`grasp_state` 观测）。
