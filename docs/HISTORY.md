@@ -58,7 +58,7 @@
 - 开关 / 默认：没有新开关。想换回 RP1 机器人就切回 `acp_origin_reconstruct`。
 - 验证（5090D-17，worktree `/data/miku/work/InstinctMJ-g1` @df2e3f8，env 从 4090-48-1 拷来）：
   - 构建配置（CPU）：Track / Stage2 / Stage3 / Play 四个 RP1 任务的 `robot_profile` 都是 g1，执行器（kp/kd/力矩上限）和默认姿态与 `G1_CFG` 完全一样，动作关节是 G1 的 `^(?!.*wrist).*$`；参考运动学是 G1 MJCF，跟踪 14 个 link；数据集 815 个地形 tile；回合时长分别是 26 / 26 / 120 / 120 s；Stage 1 的终止条件是 PartyMimic 那套，Stage 2/3 加了 `pelvis_fall`、`clip_end_xy_far`、`clip_end_z_far`；`foot_pos_too_far` 用 pelvis 系；`contact_violation` 和加质量用的都是 `torso_link`。三个阶段的 runner 都是 `return_clip_weights=True`。
-  - 三阶段冒烟训练（GPU0，256 envs，每阶段 3 次迭代，`train_pipeline.sh --robot RP1 --iters "3 3 3"`）：三个阶段都正常跑完（exit 0，每个阶段都存了 model_1–3 / acp_state_1–3，Stage 3 从 Stage 2 的 model_3 接着训），actor 是 468 → 23。新数据集第一次跑 Stage 3 时，要先在 CPU 上算三张高度图（`load_or_build_heightmap`，缓存在 `~/.cache/instinct_mj/supermimic_heightmaps`，共 0.95 GB）。这一步在 5090D-17 上用了约 45 分钟（14:23–15:13），期间 GPU 空着，有了缓存之后就不用再算。
+  - 三阶段冒烟训练（GPU0，256 envs，每阶段 3 次迭代，`train_pipeline.sh --robot RP1 --iters "3 3 3"`）：三个阶段都正常跑完（exit 0，每个阶段都存了 model_1–3 / acp_state_1–3，Stage 3 从 Stage 2 的 model_3 接着训），actor 是 468 → 23。新数据集第一次跑 Stage 3 时，要先在 CPU 上算两张高度图（数据集地形和 arena 各一张，`load_or_build_heightmap`，缓存在 `~/.cache/instinct_mj/supermimic_heightmaps`，共 0.7 GB）。这一步在 5090D-17 上用了约 45 分钟（14:23–15:09），期间 GPU 空着，有了缓存之后就不用再算。冒烟测试的 Stage 1/2 和 Stage 3 的 import 都是在 df2e3f8 上做的，早于 f15c6d4 / 0a5e150。
   - 没做：没有正式训练，也没有评测。
 - 实验效果：待补（还没有正式训练）。
 
