@@ -642,7 +642,7 @@
 - 启动：`train_pipeline.sh /data/miku/runs/InstinctMJ/pipelines/g1_acp_v2_s1 --robot RP1 --seed 1`，30000 / 10000 / 10000 次迭代，4096 / 2048 / 2048 个环境，每 500 次存盘。启动脚本 `/data/miku/work/start_g1_acp_v2_s1.sh`，日志 `/data/miku/runs/launch/g1_acp_v2_s1.log`，实验名 `rp1AcpTrackV1_` / `rp1AcpStage2V1_` / `rp1AcpStage3V1_g1_acp_v2_s1`。
 - 验证什么：G1 + v2 数据（含梯子）+ 按 G1 数据重新设计的 Stage 3 训练场，三个阶段能否正常训完；Stage 1 各类别（尤其梯子）的跟踪终止率；Stage 3 各地形能升到几级、梯子能否离开最低级。
 - 启动后：Stage 1 前 500 次只训世界模型（2.31 it/s，整卡 28.8 GB）；it 650 起训策略，1.93 it/s，整卡 25.5 GB / 32.6 GB。按这个速度 Stage 1 约 4.3 h。
-- 冒烟（同机 GPU1，同一 worktree 和数据，`--iters "1 40 40"`、环境数和正式 run 一样）：检查 Stage 2 / 3 全量环境数下的显存和能否接上，顺带算好 v2 的 Stage 3 高度图缓存。结果：待补。
+- 冒烟（同机 GPU1，同一 worktree 和数据，`--iters "1 40 40"`、环境数和正式 run 一样）：检查 Stage 2 / 3 全量环境数下的显存和能否接上。结果（00:24–00:33）：三个阶段都 exit 0，Stage 2 从 Stage 1 的 model_1、Stage 3 从 Stage 2 的 model_40 接上；Stage 2 1.43 it/s、torch 预留 14.3 GB，Stage 3 1.13 it/s、torch 预留 12.8 GB，Stage 3 时整卡约 21 GB（32.6 GB 卡），没有 OOM。v2 的 Stage 3 高度图已有缓存，没有重算。Stage 2 前 40 次 planner 的 occ / acc 是 nan（还没有 planner 样本），Stage 3 正常（acc 0.87）。冒烟的 run 目录和 pipeline 目录已删。按冒烟速度估计正式 run：Stage 1 约 4.3 h、Stage 2 约 1.9 h、Stage 3 约 2.5 h，共约 9 h。
 - 结果：待补。
 - 结论 / 后续：待补（跑完后做 clip / goal 评测，再删 worktree）。
 
