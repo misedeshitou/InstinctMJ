@@ -28,7 +28,7 @@ from instinct_mj.rl.acp.sim import ACPSimReader
 from instinct_mj.rl.acp.stage3_config import ACPStage3Cfg
 from instinct_mj.rl.supermimic.rotations import mm, so3_exp
 from instinct_mj.rl.acp.stage3_mdp import GOAL_TERMS, REF_ONLY_TERMS, build_stage3_mdp
-from instinct_mj.tasks.acp.goal_terrains import ARENA_GEOM_PREFIX, BASE_STAND_HEIGHT, NUM_LEVELS, TERRAIN_TYPES, TILE_SIZE, surface_height
+from instinct_mj.tasks.acp.goal_terrains import ARENA_GEOM_PREFIX, BASE_STAND_HEIGHT, ARENA_TYPES, NUM_LEVELS, TILE_SIZE, surface_height
 from instinct_mj.tasks.acp.terrain_layout import grid_bounds, tile_corner
 from instinct_mj.tasks.acp.mdp import goal as goal_mdp
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls
@@ -97,7 +97,7 @@ def check_arena_layout(env, failures: list, samples: int = 64) -> None:
                 if err > 1e-3:
                     bad += 1
                     if bad <= 3:
-                        failures.append(f"{TERRAIN_TYPES[i]}[{level}]: ray at ({p[0]:.2f}, {p[1]:.2f}) hits z {hit:.3f}, arena surface {truth:.3f}")
+                        failures.append(f"{arena.types[i]}[{level}]: ray at ({p[0]:.2f}, {p[1]:.2f}) hits z {hit:.3f}, arena surface {truth:.3f}")
     print(f"{tables.num_tiles} tiles x {samples} spawn + {samples} goal points: worst |ray - arena surface| {worst:.2e} m, {bad} points off by > 1 mm")
     if bad:
         failures.append(f"{bad} spawn / goal points see a different height than the arena surface")
@@ -120,12 +120,12 @@ def check_layout(env, failures: list) -> None:
         z_over = float(pos[e, 2]) - surf
         lo, hi = (0.2, 0.40) if lying else (BASE_STAND_HEIGHT - 0.01, BASE_STAND_HEIGHT + 0.06)
         # the reset height is relative to the patch surface: the surface under the pelvis may be higher (uneven tops)
-        if not lo <= z_over <= hi + 0.15 and TERRAIN_TYPES[t] not in ("uneven_climb",):
-            failures.append(f"env {e} ({TERRAIN_TYPES[t]}[{level}]): pelvis {z_over:.3f} m over the surface at the reset")
+        if not lo <= z_over <= hi + 0.15 and arena.types[t] not in ("uneven_climb",):
+            failures.append(f"env {e} ({arena.types[t]}[{level}]): pelvis {z_over:.3f} m over the surface at the reset")
         g = gt.target_pos_w[e]
         g_surf = surface_height(tile.boxes, local(g)[None, :2])[0]
         if abs(float(g[2]) - BASE_STAND_HEIGHT - g_surf) > 0.5 * tile.params.get("roughness", 0.0) + 0.02:
-            failures.append(f"env {e} ({TERRAIN_TYPES[t]}[{level}]): goal z {float(g[2]):.3f} vs surface {g_surf:.3f} + {BASE_STAND_HEIGHT}")
+            failures.append(f"env {e} ({arena.types[t]}[{level}]): goal z {float(g[2]):.3f} vs surface {g_surf:.3f} + {BASE_STAND_HEIGHT}")
         d = (g[:2].cpu().numpy() - c[:2])
         if abs(d[0]) > TILE_SIZE[0] / 2 or abs(d[1]) > TILE_SIZE[1] / 2:
             failures.append(f"env {e}: goal outside its tile")
@@ -168,7 +168,7 @@ def check_scanner(env, scanner, failures: list, n: int = 4000) -> None:
         print(f"{name:20s} median |err| {np.median(errs):.4f} m   95 % {np.percentile(errs, 95):.4f} m   > 5 cm: {100 * (errs > 0.05).mean():.2f} %")
         if pts is None:
             types = np.array(types)
-            worst = sorted(((float((errs[types == i] > 0.05).mean()), TERRAIN_TYPES[i]) for i in range(arena.num_types)), reverse=True)[:5]
+            worst = sorted(((float((errs[types == i] > 0.05).mean()), arena.types[i]) for i in range(arena.num_types)), reverse=True)[:5]
             print("  share of points > 5 cm off (edges of boxes, thin rungs) by type:", ", ".join(f"{n_}: {100 * s:.1f} %" for s, n_ in worst))
         if np.percentile(errs, 95) > 0.1:
             failures.append(f"heightmap of the {name}: 95 % error {np.percentile(errs, 95):.3f} m")
@@ -290,7 +290,7 @@ def check_rewards(env, vec, mdp, args, failures: list) -> None:
         bad = (fall_env != fall_mine) & gt.is_goal
         if bad.any() and len(fall_debug) < 6:
             for e in bad.nonzero().flatten().tolist()[:2]:
-                fall_debug.append(f"env {e} {TERRAIN_TYPES[int(gt.terrain_type[e])]}[{int(gt.level[e])}] z {float(S1[0][e, 2]):.3f} env {bool(fall_env[e])} mine {bool(fall_mine[e])} stale {bool(fall_stale[e])}")
+                fall_debug.append(f"env {e} {gt.arena.types[int(gt.terrain_type[e])]}[{int(gt.level[e])}] z {float(S1[0][e, 2]):.3f} env {bool(fall_env[e])} mine {bool(fall_mine[e])} stale {bool(fall_stale[e])}")
         fall_mismatch += int(bad.sum())
         fall_count += int(fall_env.sum())
         since_tp += 1
@@ -350,8 +350,8 @@ def check_formulas(mdp, device, failures: list) -> None:
     p[4, 0], p[4, 2] = 2.8, 0.5  # in the circle but 0.28 m too low: no stand reward
     p[5, 0], goal_yaw[5] = 2.8, 1.0  # heading error 1 rad: no stand reward
     contact = torch.ones(n, 9, device=device)
-    tile = torch.full((n,), TERRAIN_TYPES.index("platform") * NUM_LEVELS, dtype=torch.long, device=device)
-    tile[2] = TERRAIN_TYPES.index("stairs_up") * NUM_LEVELS  # speed cap 0.8 m/s
+    tile = torch.full((n,), ARENA_TYPES.index("gap") * NUM_LEVELS, dtype=torch.long, device=device)
+    tile[2] = ARENA_TYPES.index("stairs_up") * NUM_LEVELS  # speed cap 0.8 m/s
     S = (p, R, v, w, q, qd)
     t = {k: x / mdp.w[k] for k, x in mdp.goal_terms(S, contact, contact, goal_pos, goal_yaw, tile, hard=True).items()}
     exp_move = torch.tensor([1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0], device=device)  # (1 - g_xy) g_v + g_xy g_z, g_z = 1 off the get-up terrains
@@ -368,7 +368,7 @@ def check_formulas(mdp, device, failures: list) -> None:
     if not (ok_move and ok_stand and ok_nc):
         failures.append("goal reward formulas on constructed states")
     # get-up g_z: below the height tolerance without vertical speed -> 0 away from the goal ring, with rise speed -> 1
-    getup = torch.full((n,), TERRAIN_TYPES.index("getup") * NUM_LEVELS, dtype=torch.long, device=device)
+    getup = torch.full((n,), ARENA_TYPES.index("getup") * NUM_LEVELS, dtype=torch.long, device=device)
     p2, v2 = p.clone(), v.clone()
     p2[:, :2], p2[:, 2] = 0.0, 0.3
     goal_g = torch.tensor([0.1, 0.0, 0.78], device=device).expand(n, 3).clone()  # inside the ring, 0.48 m below the target height

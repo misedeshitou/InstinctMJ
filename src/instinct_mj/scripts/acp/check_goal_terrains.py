@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from instinct_mj.tasks.acp.goal_terrains import (
-    HX, HY, NUM_LEVELS, TERRAIN_TYPES, GoalArena, GoalArenaCfg, GoalTile, quat_to_mat, surface_height,
+    HX, HY, LADDER_FIRST_RUNG, NUM_LEVELS, TERRAIN_TYPES, GoalArena, GoalArenaCfg, GoalTile, ladder_height, quat_to_mat, surface_height,
 )  # fmt: skip
 
 STEP_UP, STEP_DOWN, STEP_REACH, GRID = 0.31, 1.0, 0.85, 0.1
@@ -26,7 +26,8 @@ MONOTONE = {
     "platform": ("height", 1), "stairs_up": ("step_height", 1), "stairs_down": ("step_height", 1), "walled_stairs_up": ("step_height", 1),
     "walled_stairs_down": ("step_height", 1), "walkup_platform": ("height", 1), "gap": ("gap", 1), "beam": ("width", -1), "pallets": ("gap", 1),
     "double_stones": ("pitch", 1), "discrete_platforms": ("gap", 1), "box_ascent": ("height", 1), "box_descent": ("height", 1),
-    "uneven_climb": ("height", 1), "ladder": ("height", 1), "vault": ("height", 1), "getup": ("distance", 1),
+    "uneven_climb": ("height", 1), "ladder": ("height", 1), "vault": ("height", 1), "stepping_stones": ("pitch", 1), "climb_over": ("height", 1),
+    "getup": ("distance", 1),
 }  # fmt: skip
 
 
@@ -67,7 +68,7 @@ def reachable(tile: GoalTile) -> bool:
 
 
 def main() -> None:
-    arena = GoalArena(GoalArenaCfg())
+    arena = GoalArena(GoalArenaCfg(origin=(0.0, 0.0), types=TERRAIN_TYPES))  # standalone check of every builder: no reference grid to place the arena against
     tables = arena.tables("cpu")
     failures = []
     print(f"{'type':<20}{'level':>6}{'boxes':>7}  parameters")
@@ -108,9 +109,11 @@ def main() -> None:
             if not values[-1] > values[0]:
                 failures.append(f"{name}: height does not grow with the level")
     # paper ranges
+    p0 = arena.tiles[TERRAIN_TYPES.index("ladder")][0].params
     for level in range(NUM_LEVELS):
         p = arena.tiles[TERRAIN_TYPES.index("ladder")][level].params
-        assert 50 <= p["inclination_deg"] <= 65 and 0.2 <= p["rung_distance"] <= 0.3 and 1.0 <= p["rung_length"] <= 2.0, p
+        assert p["rungs"] == 6 + level and abs(p["first_rung"] - LADDER_FIRST_RUNG) < 1e-9 and abs(p["height"] - ladder_height(p["rungs"])) < 1e-9, p  # one more rung per level, platform level with the top rung
+        assert all(p[k] == p0[k] for k in ("inclination_deg", "rung_distance", "rung_length", "edge")), (p, p0)  # the same ladder at every level
         v = arena.tiles[TERRAIN_TYPES.index("vault")][level].params
         assert 0.16 <= v["thickness"] <= 0.22 and 1.2 <= v["width"] <= 2.0, v
     v9 = arena.tiles[TERRAIN_TYPES.index("vault")][NUM_LEVELS - 1].params["height"]
@@ -136,7 +139,8 @@ def main() -> None:
     head = (yaw - tables.face[tiles] + math.pi) % (2 * math.pi) - math.pi
     fwd = ~tables.heading_any[tiles]
     assert head[fwd].abs().max() <= 0.5 + 1e-5
-    assert yaw[~fwd].abs().max() <= math.pi + 1e-5
+    if (~fwd).any():
+        assert yaw[~fwd].abs().max() <= math.pi + 1e-5
     print(f"\n{tables.num_tiles} tiles, {sum(len(t.boxes) for row in arena.tiles for t in row)} boxes")
     if failures:
         print("FAILURES:")
