@@ -33,6 +33,16 @@
 
 ### 2026-12-07
 
+#### 删掉没拉回的 run 和 kneeClimbStep1；v25 定稿
+- 原因：整理数据管理（会话「数据管理建议」）时盘点出 4090-48-1 / 4090-48-4 上一批没拉回 5090D-17 的 run，用户决定直接删；`20251116_50cm_kneeClimbStep1`（上游 supermimic-v0.1 的 G1 示例数据，perceptive shadowing 的默认 `MOTION_FOLDER`，我们从没用它训练过）用户决定删掉。v25 用户定为定稿。
+- 删掉的 run（没有副本）：
+  - 4090-48-1：`work/InstinctMJ-gripsoft-term/logs/instinct_rl/` 下 gripsoft_term_v24 cdist / nocdist 的 Track、Stage 2、Stage 3（6 个，约 18 G）；`work/InstinctMJ-armfree` 的 `rp1AcpStage3V1_smoke_armfree`；`work/InstinctMJ-parkour-rp1` 和 `runs/instinctmj/instinct_rl/` 里的 `parkour_rp1_s1_nograsp`（12-05 23:04、12-06 00:45 两次）。同一 worktree 里的 `rp1AcpTrackV1_gripsoft_term_ladderonly_long`（2.5 G）不在清单里，没动。
+  - 4090-48-4：`work/InstinctMJ-progress-run`（progress_v24 cdist / nocdist）、`work/InstinctMJ-progress-g1`（progressg1_v24 cdist / nocdist）、`runs/ckpt/gripsoft_term_v24_s2`。
+  - 5090D-17 上 `rp1AcpStage3V1_gripsoft_term_v24_*`、`parkour_rp1_s1_nograsp/2026-12-05_14-50-57_*` 这几份早先拉回的不受影响。
+- kneeClimbStep1：删了 5090D-17 `miku_lib/raw_datasets/20251116_50cm_kneeClimbStep1.zip`（连同 `SHA256SUMS` 里那一行）和 4090-1 / 4 / 9 / 12 / 15、4090-48-1 / 2 / 4 上的 `/data/miku/datasets/20251116_50cm_kneeClimbStep1`。`fleet/projects/InstinctMJ.conf` 的 `DATASETS` 去掉这一项（之前指向不存在的目录）。`perceptive_shadowing_cfg.py` 的默认 `MOTION_FOLDER` 是上游设置，没改，要跑 perceptive 任务得另外准备数据。
+- v25 定稿：见 `docs/datasets/training_mix.md`。
+- 验证：删前确认这些目录没有进程在用、没有任务在跑；删后各目录 `ls` 为空，8 台机器上 `20251116*` 都是 0 项。4090-48-4 的 `/data` 删后仍是 100%（剩 3.5 G，我们只占 16 G，主要是 env 9.2 G 和 datasets 4.9 G），要用这台机器前得先清。
+
 #### 5090D-17：清理 datasets/instinctmj/acp 的历代版本
 - 原因：用户要求 datasets 下只留训练数据和定稿版本。
 - 删掉的（87 项，4.3 G）：没定稿的合并集 v1–v7、v9、v12、v17–v22 及其 `_train`/`_holdout`/`_pits`，v23 的切分变体，`v25__prev`（坏链），加 amass_stairs 之前的 6 个旧合并集；弃用或被取代、且不被保留合并集引用的来源版本（`rp1_50hz`、`rp1_smoke`、`beam_smoke_v0`、`beam_v1/v4`、`amass_stairs_v1`、`ladder_v3/v4`、`ladder_mixamo_v1`、`lafan_v1/v2/v5`、`stepstones_v5/v8/v9/v11`、`vault_yzq_v1`、`exp_v16_*`）；`acp/acp` 自指软链。外层删 `amass-smplh-kit_rp1_slope` 和 v8、`lafan1_g1_unitree` 两条兼容软链，`amass-smplh-kit_rp1_stairs` 搬到 `miku_lib/raw_datasets/`。
