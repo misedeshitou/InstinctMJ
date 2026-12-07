@@ -48,6 +48,20 @@
   - 三阶段短训练：待补。
 - 实验效果：待补。
 
+#### 新分支 `acp_origin_reconstruct_g1`：RP1 任务改用 G1 机器人和 G1 数据集，RP1 的训练设置保留（df2e3f8）
+- 原因：用户 12-07 要求在 `acp_origin_reconstruct`（2f677ff，不含当时没提交的 `label_contacts.py` / `render_replay.py` 改动）的基础上新建分支，训练设置沿用 RP1 的，机器人和数据集换成 G1：PD 增益、默认姿态、关节、速度限制等机器人本身的配置都用 G1 的。
+- 改动（只动了 `tasks/acp/config/rp1/acp_tracking_cfg.py`、`acp_stage3_cfg.py`；任务 ID 还是 `Instinct-ACP-*-RP1-v1`，实验名还是 `rp1Acp*`）：
+  - 机器人换成 G1 任务的 `G1_CFG`：作者部署用的 PD 增益、G1 默认姿态、23 个受控关节（手腕焊死）、G1 的关节速度限制、G1 的 link 名（`robot_profile` = g1，躯干 `torso_link`，复位保护用 G1 的脚和手），参考运动学用 `ACP_G1_MJCF_PATH`。
+  - 碰撞模型和 G1 v1 默认一样，用简化碰撞（`simplified_collision=True`，上身是解析胶囊/球，接受和网格标注的 sidecar 不一致）。
+  - `MOTION_FOLDER` = `~/Datasets/acp/acp_motions_g1_parkour_v1`：ACP G1 23 自由度数据集（863 条、815 个地形、50 Hz，metadata 里没有 clip 权重，所以 runner 的按 clip 权重采样等于按时长均匀采样）。5090D-17 上这个路径是软链接，指向 `/data/miku/Unitree_G1_Parkour_Dataset/g1 datasets`。`ACP_DATASET` 照样可以覆盖它。
+  - 保留的 RP1 训练设置：Stage 1/2 回合 26 s；`ACP_EVAL_TERMS` / `ACP_STAGE1_TERMS` 两套终止条件（Stage 1 用 PartyMimic 的，Stage 2 用评测失败集），Stage 3 的参考 env 也用评测终止；`foot_pos_too_far` 在骨盆系里比较；runner 的 `return_clip_weights=True`；PPO 基线任务。
+- 开关 / 默认：没有新开关。想换回 RP1 机器人就切回 `acp_origin_reconstruct`。
+- 验证（5090D-17，worktree `/data/miku/work/InstinctMJ-g1` @df2e3f8，env 从 4090-48-1 拷来）：
+  - 构建配置（CPU）：Track / Stage2 / Stage3 / Play 四个 RP1 任务的 `robot_profile` 都是 g1，执行器（kp/kd/力矩上限）和默认姿态与 `G1_CFG` 完全一样，动作关节是 G1 的 `^(?!.*wrist).*$`；参考运动学是 G1 MJCF，跟踪 14 个 link；数据集 815 个地形 tile；回合时长分别是 26 / 26 / 120 / 120 s；Stage 1 的终止条件是 PartyMimic 那套，Stage 2/3 加了 `pelvis_fall`、`clip_end_xy_far`、`clip_end_z_far`；`foot_pos_too_far` 用 pelvis 系；`contact_violation` 和加质量用的都是 `torso_link`。三个阶段的 runner 都是 `return_clip_weights=True`。
+  - 三阶段冒烟训练（GPU0，256 envs，每阶段 3 次迭代，`train_pipeline.sh --robot RP1 --iters "3 3 3"`）：三个阶段都正常跑完（exit 0，每个阶段都存了 model_1–3 / acp_state_1–3，Stage 3 从 Stage 2 的 model_3 接着训），actor 是 468 → 23。新数据集第一次跑 Stage 3 时，要先在 CPU 上算三张高度图（`load_or_build_heightmap`，缓存在 `~/.cache/instinct_mj/supermimic_heightmaps`，共 0.95 GB）。这一步在 5090D-17 上用了约 45 分钟（14:23–15:13），期间 GPU 空着，有了缓存之后就不用再算。
+  - 没做：没有正式训练，也没有评测。
+- 实验效果：待补（还没有正式训练）。
+
 ### 2026-12-06
 
 #### vaulting 很多手部接触漏标：`min_duration_hand` 太长 + 全程滑动段被当成拖拽丢弃（a5bda4e）
