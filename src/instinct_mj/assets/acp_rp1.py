@@ -18,7 +18,7 @@ from pathlib import Path
 import mujoco
 
 ACP_RP1_DIR = Path(__file__).resolve().parent / "resources" / "acp_rp1"
-"""The files of the repository: the README and the generated DH116S hands (``dh116s_<side>.xml``)."""
+"""The files of the repository: the README."""
 ACP_RP1_SHARED_DIR = Path.home() / "rp1_resources" / "acp_rp1"
 """Machine-wide copy of the files that are not in the repository (``robot_24dof.xml``, ``meshes/``), shared by every worktree."""
 
@@ -96,23 +96,6 @@ def get_acp_rp1_spec(simplified_collision: bool = False) -> mujoco.MjSpec:
             if (g.contype or g.conaffinity) and g not in legs:
                 g.conaffinity = 1 | 4
         print(f"[ACP_NO_LEG_RUNG] the ladder rungs do not collide with {[g.name for g in legs]}", flush=True)
-    return spec
-
-
-def get_dh116s_hand_spec(side: str) -> mujoco.MjSpec:
-    """The DH116S hand of ``side`` alone (``dh116s_<side>.xml`` of ``scripts/acp/build_rp1_dh116s.py``, generated next to ``robot_24dof.xml``): free base
-    ``<L|R>_base_link``, 11 finger joints (distal / thumb rotation through joint equalities), palm box + phalanx capsules. The actuators are stripped
-    (mjlab adds the flexion actuators of the task); collision as the robot (contype 2 / conaffinity 1: no self-collision, the terrain collides)."""
-    path = ACP_RP1_DIR / f"dh116s_{side}.xml"
-    if not path.is_file():
-        raise FileNotFoundError(f"{path} is missing: run `python -m instinct_mj.scripts.acp.build_rp1_dh116s --urdf <rp1_dh116s.urdf>`.")
-    spec = mujoco.MjSpec.from_file(str(path))
-    spec.meshdir = str(ACP_RP1_MODEL_DIR)  # (the hand meshes are next to the robot's: ``meshes/dh116s_<side>/``)
-    for actuator in list(spec.actuators):
-        spec.delete(actuator)
-    for g in spec.geoms:
-        if g.contype or g.conaffinity:
-            g.contype, g.conaffinity = 2, 1
     return spec
 
 

@@ -19,13 +19,8 @@ tracker height scan of the observation, ``scan_hit`` (T, 187, 3) the hit points 
 
 ``--ref-pd``: no policy; every step the joint position targets are the reference joint positions of the current reference frame (the action that makes
 the action term's target equal to them; one control step behind with num_frames = 1), so the robot is driven by its PD actuators along the reference (no feedforward torque, the root is not
-actuated): a feasibility test of a clip in this simulation (with the hand grasp of the task), e.g. whether the ladder can be climbed at all.
+actuated): a feasibility test of a clip in this simulation, e.g. whether the ladder can be climbed at all.
 Use with ``--mode paper`` (no action delay / noise); the mode tag gets ``_refpd``.
-
-With the hand grasp of the ladder clips (``tasks/acp/grasp.py``; ``--grasp cfg`` keeps the task's setting, ``on`` / ``off`` force it) every episode also has
-``grasp_eligible`` (T, 2) (the reference label of the hand holds a bar), ``grasp_held`` (T, 2), ``grasp_force`` (T, 2, 3) world grip force [N] of the last
-substep, ``grasp_anchor`` (T, 2, 3) and ``grip_pos`` (T, 2, 3) (terrain frame), hands in the order left / right; the summary adds the hold share, the force and
-the slips (``render_replay`` draws them).
 
     ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.replay_episodes <checkpoint> --task Instinct-ACP-Track-RP1-v1 --mode robust --clips a,b,c --episodes 2 --out <dir>
 """
@@ -76,8 +71,6 @@ def main() -> None:
     parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
     parser.add_argument("--tag", default="", help="suffix of the mode tag of the output files (e.g. the start time)")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--grasp", default="cfg", choices=("cfg", "on", "force", "finger", "off"),
-                        help="hand grasp of the ladder clips: the task's setting (ACP_GRASP), on / force (external force), finger (DH116S hands) or off")
     args = parser.parse_args()
     paper = args.mode == "paper"
     device = "cuda:0"
@@ -103,17 +96,7 @@ def main() -> None:
                        ("base_pg_too_far", "projected_gravity_threshold"), ("contact_violation", "threshold")):
             if cfg.terminations.get(n) is not None:
                 cfg.terminations[n].params[key] = 1e9
-    if args.grasp == "off":
-        cfg.grasp = None
-    elif args.grasp in ("on", "force") and type(getattr(cfg, "grasp", None)).__name__ != "GraspCfg":
-        from instinct_mj.tasks.acp.grasp import GraspCfg
-
-        assert getattr(cfg, "grasp", None) is None, "--grasp force: run with ACP_GRASP=1 / unset (the finger hands are already in the cfg)"
-        cfg.grasp = GraspCfg()
-    elif args.grasp == "finger" and type(getattr(cfg, "grasp", None)).__name__ != "FingerGraspCfg":
-        raise SystemExit("--grasp finger: set ACP_GRASP=finger (the hand entities are added when the task cfg is built)")
     env = load_env_cls(args.task)(cfg=cfg, device=device)
-    grasp = getattr(env, "grasp", None)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
     saved = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "params", "agent.yaml")
@@ -153,9 +136,6 @@ def main() -> None:
             ref_q = cmd.motion_reference.reference_frame.joint_pos  # (N, frames, J), robot joint order
             q = ref_q[:, min(1, ref_q.shape[1] - 1)][:, act_idx]  # the next control step when the reference carries it
             a = (q - act_term.offset) / act_term.scale
-            if "grip" in env.action_manager.active_terms:  # policy grasp: close a hand while its reference hand holds a bar (+1 / -1)
-                close = grasp.label() if hasattr(grasp, "label") else torch.zeros(a.shape[0], 2, dtype=torch.bool, device=a.device)
-                a = torch.cat((a, (close.float() * 2.0 - 1.0) * 4.0), -1)  # (+-4: g = 0.9997 / 0.0003 with the grip strength, tau 0.5)
             return a
     free_q, joint_q = reader.free_q, reader.joint_q
     weights0 = mb._motion_weights.clone()
@@ -189,10 +169,6 @@ def main() -> None:
         critic_scanner = env.scene["critic_height_scanner"]
         joint_v = reader.joint_v
         last_action = [torch.zeros(N, env.action_manager.total_action_dim, device=device)]
-    if grasp is not None:
-        rec.update({key: [] for key in ("grasp_eligible", "grasp_held", "grasp_force", "grasp_anchor", "grip_pos")})
-        if hasattr(grasp, "finger_q"):  # finger grasp: the command u and the mean flexion of the fingers over 1.40 rad (0 open .. 1 closed), per hand
-            rec.update({key: [] for key in ("grasp_u", "finger_q")})
     gravity = torch.tensor([0.0, 0.0, -1.0], device=device).expand(N, 3)
 
     def record() -> None:
@@ -219,15 +195,6 @@ def main() -> None:
         pg = quat_apply_inverse(cmd.base_quat_w, gravity)
         ref_pg = quat_apply_inverse(cmd.ref_base_quat_w, gravity)
         rec["e_pg"].append((pg - ref_pg)[:, 2].abs())
-        if grasp is not None:
-            rec["grasp_eligible"].append((grasp.bar_id >= 0).float())
-            rec["grasp_held"].append(grasp.core.held.float())
-            rec["grasp_force"].append(grasp.core.force.clone())
-            rec["grasp_anchor"].append(grasp.core.anchor - origin[:, None])
-            rec["grip_pos"].append(grasp.grip_pos - origin[:, None])
-            if hasattr(grasp, "finger_q"):
-                rec["grasp_u"].append(grasp.u.clone())
-                rec["finger_q"].append(grasp.finger_q.clone())
         if args.extra:
             rec["contact_force"].append(force_sensor.data.force[:, cmd.contact_sensor_ids].clone())
             pdata = point_sensor.data
@@ -282,8 +249,7 @@ def main() -> None:
     summary_path = os.path.join(out, f"summary_{mode_tag}.yaml")
     summary = yaml.safe_load(open(summary_path)) if os.path.exists(summary_path) else {}
     summary["_meta"] = dict(checkpoint=args.checkpoint, task=args.task, dataset=dataset, mode=mode_tag, noise=noise, thresholds=thresholds, control_dt=float(env.step_dt),
-                            free=args.free, fall_z=args.fall_z, fall_tilt=args.fall_tilt, start_times=dict(zip(clips, start_times)),
-                            grasp=None if grasp is None else {k: v for k, v in vars(grasp.cfg).items() if isinstance(v, (int, float, str))})
+                            free=args.free, fall_z=args.fall_z, fall_tilt=args.fall_tilt, start_times=dict(zip(clips, start_times)))
     for i in range(N):
         k, e = int(env_clip[i]), i % E
         L = int(last[i]) + 1
@@ -305,12 +271,6 @@ def main() -> None:
                 first[n] = float(arrays["ref_time"][i, hit[0] + 1]) if len(hit) else None
         summary[tag]["first_exceeded_s"] = first  # reference time at which every tracking termination fires / would fire (training thresholds)
         summary[tag]["end_final_xy_ok"] = bool(arrays["e_xy"][i, L - 1] < 0.5)
-        if grasp is not None:  # hold share of the steps whose reference label holds a bar, force of the holding hand, holds started / lost (per hand)
-            el, he, fn = arrays["grasp_eligible"][i, :L], arrays["grasp_held"][i, :L], np.linalg.norm(arrays["grasp_force"][i, :L], axis=-1)
-            starts = ((he[1:] > 0.5) & (he[:-1] < 0.5)).sum(0)
-            summary[tag]["grasp"] = dict(eligible_steps=[int(x) for x in el.sum(0)], held_of_eligible=[float(x) for x in (he * el).sum(0) / np.maximum(el.sum(0), 1)],
-                                         held_steps=[int(x) for x in he.sum(0)], mean_force_N=[float(x) for x in (fn * he).sum(0) / np.maximum(he.sum(0), 1)],
-                                         max_force_N=[float(x) for x in fn.max(0)], holds=[int(x) for x in starts])
         print(f"{tag:70s} steps {L - 1:4d} end {'reached' if reached[i] else ','.join(ended) or 'unfinished'}  e_z {summary[tag]['end_e_z']:.2f} e_xy {summary[tag]['end_e_xy']:.2f} "
               f"e_foot {ef[-1][0]:.2f}/{ef[-1][1]:.2f}", flush=True)
     yaml.safe_dump(summary, open(summary_path, "w"), sort_keys=False)

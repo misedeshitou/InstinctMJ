@@ -159,7 +159,7 @@ def check_ladder_goal(env, failures: list) -> None:
     """Ladder goal-height curriculum (``ACP_S3_LADDER_GOAL``, ``goal_mdp.AcpStage3GoalCommand._ladder_subgoal``): the per-env sub-goal height
     rises monotonically with ``success_ema`` from ``LADDER_GOAL_MIN_HEIGHT`` (level 0-1 ladders: a genuine climb, ~1.1 - 1.7 m, see
     ``LADDER_GOAL_MIN_RUNGS``) to the tile's full platform height, and the eval / check-script isolation (``_ladder_curriculum_active``: no
-    scaling, always the platform, when the terrain curriculum is absent, as ``eval_goal`` / ``render_goal`` / ``check_goal_grasp`` /
+    scaling, always the platform, when the terrain curriculum is absent, as ``eval_goal`` / ``render_goal`` /
     ``eval_planner_use`` build their envs) holds even if ``ACP_S3_LADDER_GOAL`` is on and ``success_ema`` is 0."""
     print("\n== ladder goal-height curriculum ==")
     gt = env.command_manager.get_term("acp_goal")

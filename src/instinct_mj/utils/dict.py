@@ -32,7 +32,7 @@ def class_to_dict(obj: Any) -> Any:
         return [class_to_dict(value) for value in obj]
     if isinstance(obj, list):
         return [class_to_dict(value) for value in obj]
-    if isinstance(obj, partial):  # has no __qualname__ of its own (grasp.py's EntityCfg.spec_fn=partial(get_dh116s_hand_spec, side))
+    if isinstance(obj, partial):  # has no __qualname__ of its own
         args = ", ".join([repr(a) for a in obj.args] + [f"{k}={v!r}" for k, v in obj.keywords.items()])
         return f"{obj.func.__module__}:{obj.func.__qualname__}({args})"
     if callable(obj):

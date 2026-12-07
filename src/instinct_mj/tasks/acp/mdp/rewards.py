@@ -29,12 +29,7 @@ def measured_contact_flags(env: ManagerBasedRlEnv, command_name: str, force_thre
 
         return get_sdf_contact(env).flags(env_contact_distance(env, term.contact_body_ids))
     force_z = term.contact_sensor.data.force_history[:, term.contact_sensor_ids, :, 2]  # (N, 9, H)
-    flags = force_z.abs().amax(dim=-1) > force_threshold
-    grasp = getattr(env, "grasp", None)
-    if grasp is not None and hasattr(grasp, "contact_flags"):  # the DH116S hands (finger grasp): their terrain contact is the hand's contact
-        flags = flags.clone()
-        flags[:, list(grasp.cfg.hand_contact_index)] |= grasp.contact_flags(force_threshold)
-    return flags
+    return force_z.abs().amax(dim=-1) > force_threshold
 
 
 def track_base_pos(
@@ -252,41 +247,6 @@ def contact_target_dist(env: ManagerBasedRlEnv, command_name: str, axis_weights=
     target_w, mask = term.dist_targets()
     link_p = term.robot.data.body_link_pos_w[:, term.contact_body_ids]
     return contact_target_distance(link_p - target_w, mask, axis_weights, clip)
-
-
-def track_grasp(env: ManagerBasedRlEnv) -> torch.Tensor:
-    """Policy grasp (``ACP_GRASP=policy``): mean over the two hands of the match of the hand's hold m = attached x grip strength (``grasp.PolicyGrasp``:
-    ``core.held`` x ``g``; the 0 / 1 grasp: held) with the reference hand holding a bar at the current reference frame (:func:`grasp_match`). 1 without
-    a live policy grasp (no hand holds, no label). The imagination evaluates the same function of its hold state (``rl/acp/mdp.py``)."""
-    from instinct_mj.tasks.acp.grasp import PolicyGrasp
-
-    grasp = getattr(env, "grasp", None)
-    if not isinstance(grasp, PolicyGrasp):
-        return torch.ones(env.num_envs, device=env.device)
-    return grasp_match(grasp.core.held.float() * grasp.g, grasp.label())
-
-
-def grip_effort(env: ManagerBasedRlEnv) -> torch.Tensor:
-    """Policy grasp with the grip strength (``PolicyGraspCfg.soft``): mean over the two hands of m^2, m = attached x grip strength (the grip force spent;
-    a negative weight). 0 without a live policy grasp."""
-    from instinct_mj.tasks.acp.grasp import PolicyGrasp
-
-    grasp = getattr(env, "grasp", None)
-    if not isinstance(grasp, PolicyGrasp):
-        return torch.zeros(env.num_envs, device=env.device)
-    return grip_effort_of(grasp.core.held.float() * grasp.g)
-
-
-def grasp_match(held: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
-    """``track_grasp`` of the holds m (N, 2) in [0, 1] (0 / 1 flags: 1[held == label]) and the reference hold labels (N, 2): mean over the hands of
-    label m + (1 - label) (1 - m)."""
-    m, lab = held.float(), label.float()
-    return (lab * m + (1 - lab) * (1 - m)).mean(-1)
-
-
-def grip_effort_of(held: torch.Tensor) -> torch.Tensor:
-    """``grip_effort`` of the holds m (N, 2): mean over the hands of m^2."""
-    return (held.float() ** 2).mean(-1)
 
 
 def joint_pos_limits_clipped(

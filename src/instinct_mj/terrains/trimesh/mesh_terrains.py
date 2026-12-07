@@ -1562,7 +1562,7 @@ def _geom_aabb_half_extent(geom_type: str, size: np.ndarray, rot: np.ndarray) ->
     return half * axis + radius * np.sqrt(np.clip(1.0 - axis**2, 0.0, 1.0))
 
 
-RUNG_MAX_RADIUS = 0.04  # a cylinder / capsule terrain primitive of at most this radius is a ladder rung (``grasp.GraspCfg.bar_max_radius``)
+RUNG_MAX_RADIUS = 0.04  # a cylinder / capsule terrain primitive of at most this radius is a ladder rung
 
 
 def _add_primitive_terrain_geoms(

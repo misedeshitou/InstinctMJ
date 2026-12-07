@@ -10,9 +10,7 @@ from instinct_mj.rl.acp.robot_profile import RP1
 from instinct_mj.tasks.acp.acp_stage3_env_cfg import AcpStage3EnvCfg, AcpStage3SceneCfg, apply_stage3_eval_terminations
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _set_motion_terrain
 
-from instinct_mj.tasks.acp.grasp import FingerGraspCfg, GraspCfg, PolicyGraspCfg, apply_finger_grasp, apply_policy_grasp
-
-from .acp_tracking_cfg import apply_rp1_terms, make_scene_cfg, rp1_grasp_cfg
+from .acp_tracking_cfg import apply_rp1_terms, make_scene_cfg
 
 
 @dataclass(kw_only=True)
@@ -23,9 +21,6 @@ class RP1AcpStage3V1EnvCfg(AcpStage3EnvCfg):
 
     scene: AcpStage3SceneCfg = field(default_factory=lambda: make_scene_cfg(AcpStage3SceneCfg, num_envs=2048))
     robot_profile: str = RP1.name
-    grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
-    """The hand grasp (``ACP_GRASP``, default ``policy``: the policy closes / opens the hands; the reference envs can hold the bars of their clip's terrain,
-    the goal-reaching envs on a ladder tile the rungs / rails of the tile, ``GraspCfg.goal_bar_types``)."""
     eval_terminations: bool = field(default_factory=acp_cfg.eval_terminations_from_env)
     """``ACP_EVAL_TERMS`` (default on), as Stages 1 / 2: the reference envs fail on a fall, pelvis xy or height > 1.0 m or xy >= 0.5 m / height >= 0.25 m at the clip end
     (``apply_stage3_eval_terminations``); the goal envs keep their own terminations."""
@@ -36,10 +31,6 @@ class RP1AcpStage3V1EnvCfg(AcpStage3EnvCfg):
         if self.eval_terminations:
             apply_stage3_eval_terminations(self)
         _set_motion_terrain(self)
-        if isinstance(self.grasp, FingerGraspCfg):
-            apply_finger_grasp(self)
-        if isinstance(self.grasp, PolicyGraspCfg):
-            apply_policy_grasp(self, stage3=True)
 
 
 @dataclass(kw_only=True)

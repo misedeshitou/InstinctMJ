@@ -38,7 +38,7 @@ from .sim import CONTACTS_COMMAND, make_kinematics, HEIGHT_SCANNER_MAX_DISTANCE,
 REF_ONLY_TERMS = (
     "track_base_pos", "track_base_vel", "track_joint_pos", "track_joint_vel", "track_contact_label", "track_contact_pos_base",
     "track_contact_pos_global", "track_planned_contact", "track_body_pos_anchor", "track_body_ori", "track_body_lin_vel", "track_body_ang_vel",
-    "track_contact_target", "track_grasp",
+    "track_contact_target",
 )  # fmt: skip
 """Reward terms of the reference-following envs (masked off on the goal-reaching envs; the planned-contact term is on all envs when
 evaluated with the planner targets)."""

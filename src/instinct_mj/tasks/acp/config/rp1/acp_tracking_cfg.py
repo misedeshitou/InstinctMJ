@@ -18,7 +18,6 @@ from instinct_mj.motion_reference.motion_reference_cfg import MotionReferenceMan
 from instinct_mj.rl.acp.robot_profile import RP1
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as _G1TerrainMotionCfg
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import _pd, _set_motion_terrain
-from instinct_mj.tasks.acp.grasp import FingerGraspCfg, GraspCfg, PolicyGraspCfg, apply_finger_grasp, apply_policy_grasp
 from instinct_mj.tasks.acp.robot_limits import ACP_RP1_JOINT_VELOCITY_LIMITS
 
 # NOTE: Change this if your local RP1 ACP motion dataset lives elsewhere. Same layout as the G1 dataset (``metadata.yaml``, the motion npz files in
@@ -174,53 +173,6 @@ def motion_folder() -> str:
     return os.path.expanduser(os.environ.get("ACP_DATASET") or MOTION_FOLDER)
 
 
-def rp1_grasp_cfg() -> GraspCfg | None:
-    """The hand grasp of the ladder clips, ``ACP_GRASP`` (for this process only; read when the config is built; Stage 1, Stage 2 and Stage 3 all build
-    their grasp here). Default ``policy`` (since 2026-12-04): the policy closes / opens each hand itself (``grasp.PolicyGraspCfg``: two more actions, the
-    observation ``grip_state``, the reward ``track_grasp``; the hold follows the geometry, not the reference label; a checkpoint of the 24-action
-    policy does not load into it);
-    ``finger``: the DH116S hands welded to the wrists, closing on the bar on contact, opening with the reference (``grasp.FingerGraspCfg``; adds the hand
-    entities and 4 policy observations); ``1`` / ``force``: the external-force grasp timed by the reference label (``grasp.GraspCfg``: a capped spring on
-    xfrc_applied, 250 N per hand, no hand model; the default 2026-12-02 .. 12-03); ``0`` / ``off``: the hands push only (the capsule of the 24-DoF wrist).
-    ``ACP_GRASP_FORCE`` / ``ACP_GRASP_ENGAGE`` also apply to ``policy``. ``policy`` uses the grip strength by default (since 2026-12-04, the force scaled by
-    g = sigmoid(a / tau), reward ``grip_effort``; ``PolicyGraspCfg.soft``): ``ACP_GRASP_SOFT=0`` restores the 0 / 1 close / open, ``ACP_GRIP_TAU`` (tau,
-    default 0.5), ``ACP_GRIP_EFFORT`` (weight of ``grip_effort``, default -0.5).
-    Experiment switches of the force grasp (unset = the defaults of ``GraspCfg``): ``ACP_GRASP_BAR`` (``near`` default / ``label`` the hold of the labelled bar only, ``GraspCfg.bar_select``),
-    ``ACP_GRASP_FORCE`` (grip strength per hand [N], ``max_force``), ``ACP_GRASP_ENGAGE`` (``engage_dist`` [m])."""
-    mode = os.environ.get("ACP_GRASP", "policy").strip().lower()
-    if mode == "finger":
-        return FingerGraspCfg()
-    if mode in ("0", "off", "false", "no", "none"):
-        return None
-    if mode in ("policy", ""):
-        cfg = PolicyGraspCfg()
-        soft = os.environ.get("ACP_GRASP_SOFT", "").strip().lower()
-        if soft:
-            cfg.soft = soft not in ("0", "off", "false", "no")
-        if os.environ.get("ACP_GRIP_TAU"):
-            cfg.grip_tau = float(os.environ["ACP_GRIP_TAU"])
-        if os.environ.get("ACP_GRIP_EFFORT"):
-            cfg.effort_weight = float(os.environ["ACP_GRIP_EFFORT"])
-        if os.environ.get("ACP_GRASP_FORCE"):
-            cfg.max_force = float(os.environ["ACP_GRASP_FORCE"])
-        if os.environ.get("ACP_GRASP_ENGAGE"):
-            cfg.engage_dist = float(os.environ["ACP_GRASP_ENGAGE"])
-        return cfg
-    if mode in ("1", "on", "true", "yes", "force"):
-        cfg = GraspCfg()
-        bar = os.environ.get("ACP_GRASP_BAR", "").strip().lower()
-        if bar:
-            if bar not in ("label", "near"):
-                raise ValueError(f"ACP_GRASP_BAR={bar!r}: use label or near")
-            cfg.bar_select = bar
-        if os.environ.get("ACP_GRASP_FORCE"):
-            cfg.max_force = float(os.environ["ACP_GRASP_FORCE"])
-        if os.environ.get("ACP_GRASP_ENGAGE"):
-            cfg.engage_dist = float(os.environ["ACP_GRASP_ENGAGE"])
-        return cfg
-    raise ValueError(f"ACP_GRASP={mode!r}: use policy (default), 1 / force, finger or 0 / off")
-
-
 # All 24 joints are controlled (the G1 task excludes its welded wrists, ``acp_cfg.ACTION_JOINT_NAMES``); the RP1 wrist joint is actuated.
 ACTION_JOINT_NAMES = (".*",)
 
@@ -333,7 +285,7 @@ def apply_rp1_terms(cfg: acp_cfg.AcpTrackEnvCfg) -> None:
 @dataclass(kw_only=True)
 class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     """Stage 1 on RP1 (``Instinct-ACP-Track-RP1-v1``): ``G1AcpTrackV1EnvCfg`` with the RP1 robot. The RP1 collision geometry is capsules only, so
-    there is no simplified-collision switch. ``grasp``: the external-force hand grasp, on unless ``ACP_GRASP=0`` (``rp1_grasp_cfg``; Stage 2 and the play cfg inherit it)."""
+    there is no simplified-collision switch."""
 
     scene: scene_cfg.AcpSceneCfg = field(default_factory=lambda: make_scene_cfg(scene_cfg.AcpSceneCfg, num_envs=4096))
     robot_profile: str = RP1.name
@@ -342,7 +294,6 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
     every part of a clip but never tracked more than 10 s in one go; with 26 s an episode can run on to the clip end of the longest clips
     (ladder_v5, 19.8-24.5 s: from the walk-up over the rungs to the step-over onto the platform)."""
     commands: dict = field(default_factory=lambda: acp_cfg.make_commands(require_full_clip=False))
-    grasp: GraspCfg | None = field(default_factory=rp1_grasp_cfg)
     eval_terminations: bool = field(default_factory=acp_cfg.eval_terminations_from_env)
     """The terminations are the robust evaluation's success test: fall, pelvis xy or height > 1.0 m, xy >= 0.5 m or height >= 0.25 m at the clip end (``ACP_EVAL_TERMS``, on by default; 0 = the tracking terminations; the height
     since 2026-12-02, ``ACP_EVAL_Z=0`` drops it,
@@ -360,10 +311,6 @@ class RP1AcpTrackV1EnvCfg(acp_cfg.AcpTrackEnvCfg):
             else:
                 acp_cfg.apply_eval_terminations(self)
         _set_motion_terrain(self)
-        if isinstance(self.grasp, FingerGraspCfg):
-            apply_finger_grasp(self)
-        if isinstance(self.grasp, PolicyGraspCfg):
-            apply_policy_grasp(self)
 
 
 @dataclass(kw_only=True)

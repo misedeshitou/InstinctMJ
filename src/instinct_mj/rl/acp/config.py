@@ -144,8 +144,6 @@ class ACPRunnerCfg:
     """Multiplier of the actor learning rate only (``lr`` is shared by the world model, critic and termination head; default 1)."""
     policy_updates_per_iter: int = 1
     """Policy (BPTT) updates per iteration, each on fresh imagination starts (default 1)."""
-    grip_action_noise: float = 0.3
-    """Policy grasp (``ACP_GRASP=policy``): std of the Gaussian collection noise on the two grip actions (> 0 = close; the joints keep ``action_noise``)."""
     imagine_action_noise: float = 0.0
     """Std of the Gaussian noise added to the actions inside the imagination of the policy update (default 0: the Stage 1 run). > 0 trains the actor on
     the expectation over perturbed rollouts (randomized smoothing): the gradient through the contact-rich dynamics (grasps, foot placement on edges) is

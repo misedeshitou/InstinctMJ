@@ -46,7 +46,6 @@ from instinct_mj.rl.supermimic.networks import Critic, WorldModel
 from instinct_mj.rl.supermimic.runner import CONTACT_LOSS_WEIGHT
 
 from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
-from .grip import WM_CTX_DIM as GRIP_CTX_DIM, GripModel
 
 from .buffer import ACPReplayBuffer
 from .geo_contact import GeometricContact
@@ -333,14 +332,8 @@ class ACPRunner:
             armature = torch.as_tensor(self.unwrapped.sim.mj_model.dof_armature[dofs], dtype=torch.float32, device=device)
             alpha = torch.tensor([motor_action_scale(float(e), float(a)) for e, a in zip(self.mdp.effort_limit, armature)], device=device)[self.mdp.act_ids]
         self.action_noise_std = c["action_noise"] * alpha / self.mdp.act_scale_j[self.mdp.act_ids]  # in our action units (target = default + act_scale * a)
-        if self.dims.grip_dims:  # policy grasp: the grip actions after the joints
-            self.action_noise_std = torch.cat((self.action_noise_std, torch.full((self.dims.grip_dims,), float(c.get("grip_action_noise", 0.3)), device=device)))
-        # policy grasp (``ACP_GRASP=policy``): the hold state of the imagination, ``track_grasp`` and the observation (``grip.py``); None otherwise
-        self.grip = GripModel(self.unwrapped, self.motion, device) if self.dims.grip_dims else None
+        self.grip = None
         self.mdp.grip = self.grip
-        if self.grip is not None:
-            state = "active" if self.grip.active else "inactive (no grippable bar in the env)"
-            print(f"[grip] policy grasp in the imagination: {state}, world-model context +{GRIP_CTX_DIM}", flush=True)
         if c["geo_contact"]:
             self.mdp.geo = GeometricContact(self.scanner, self.unwrapped.scene["motion_reference"].cfg.robot_model_path, list(profile.contact_links), device,
                                             d0=c["geo_contact_d0"], tau=c["geo_contact_tau"])

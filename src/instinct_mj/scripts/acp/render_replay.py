@@ -5,10 +5,7 @@ terrain, two views (side, perpendicular to the clip heading; oblique from behind
 line, the pelvis / foot errors next to the thresholds of the failure terminations, a strip chart of the errors over the episode and, at the end, the terminations
 that fired (the last frame is held for 1.5 s). Played at half speed. ``--top`` swaps the oblique view for a top-down one with the pelvis paths (robot red,
 reference green, the reference ahead faint); ``--decomp`` charts the foot error split into global drift / local pose / height (``foot_error.decompose``) and
-marks the moment ``foot_pos_too_far`` fires or, in a ``--free`` replay, would fire (red frame, held for 1 s, banner). An episode recorded with the hand grasp
-(``replay_episodes``: ``grasp_*`` arrays) shows the holds: a line from the grip point to its anchor on the bar coloured by the grip force (yellow -> red at the
-max force), a blue grip sphere while the reference label holds a bar but the hand does not, the per-hand state and force in the text box, and a strip chart of
-both grip forces (the max force dashed).
+marks the moment ``foot_pos_too_far`` fires or, in a ``--free`` replay, would fire (red frame, held for 1 s, banner).
 
 Reference mode (``--clip <name>``, ``--marks repair.yaml`` marks the frames a repair changed, ``--title`` adds a line): the reference clip alone (kinematic, no policy) on its terrain with per-frame data checks: signed distance of each foot (and
 hand) collision capsule to the terrain (negative = inside), the contact flag of the sidecar, whether the foot stands on a raised block or on the ground, the
@@ -242,39 +239,6 @@ def chart(series, thresholds, cursor, length, labels, marks=(), height=CH) -> Im
     return img
 
 
-def grasp_chart(force, held, eligible, fmax, cursor, length, height=90) -> Image.Image:
-    """Strip chart of the two grip forces [N] (left blue, right orange) over the episode, the max force line; a thin bar under it marks the steps where
-    each hand holds (solid) / the reference holds a bar but the hand does not (dim)."""
-    W = 2 * PW
-    img = Image.new("RGB", (W, height), (24, 24, 28))
-    dr = ImageDraw.Draw(img)
-    x0, x1, y0, y1 = 50, W - 10, 6, height - 30
-    vmax = 1.15 * fmax
-    X = lambda i: x0 + (x1 - x0) * i / max(length - 1, 1)  # noqa: E731
-    Y = lambda v: y1 - (y1 - y0) * min(v, vmax) / vmax  # noqa: E731
-    for v in (0.0, 0.5 * fmax):
-        dr.line([(x0, Y(v)), (x1, Y(v))], fill=(60, 60, 66))
-        dr.text((6, Y(v) - 8), f"{v:.0f}", fill=(150, 150, 150), font=FONT)
-    for xx in range(int(x0), int(x1), 12):
-        dr.line([(xx, Y(fmax)), (xx + 6, Y(fmax))], fill=(255, 90, 80))
-    dr.text((6, Y(fmax) - 8), f"{fmax:.0f}", fill=(255, 120, 110), font=FONT)
-    cols = ((90, 160, 255), (255, 160, 60))
-    for h in range(2):
-        pts = [(X(i), Y(v)) for i, v in enumerate(force[:, h])]
-        if len(pts) > 1:
-            dr.line(pts, fill=cols[h], width=2)
-        yb = y1 + 4 + 5 * h
-        for i in range(length):
-            if held[i, h] > 0.5 or eligible[i, h] > 0.5:
-                c = cols[h] if held[i, h] > 0.5 else tuple(int(0.35 * x) for x in cols[h])
-                dr.line([(X(i), yb), (X(i) + max(1.0, (x1 - x0) / max(length - 1, 1)), yb)], fill=c, width=3)
-    dr.line([(X(cursor), y0), (X(cursor), y1 + 12)], fill=(255, 255, 255), width=1)
-    dr.text((x0, height - 16), "grip force [N]: left hand", fill=cols[0], font=FONT)
-    dr.text((x0 + 210, height - 16), "right hand", fill=cols[1], font=FONT)
-    dr.text((x0 + 320, height - 16), "(bars: holding / reference holds, hand not)   dashed: max grip force", fill=(170, 170, 170), font=FONT)
-    return img
-
-
 def write(frames, out) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     mediapy.write_video(out, frames, fps=25, codec="h264", crf=28)
@@ -328,10 +292,6 @@ def render_episode() -> None:
     frames = []
     steps = list(range(0, L, stride)) + ([L - 1] if (L - 1) % stride else [])
     has_force = "contact_force" in e
-    has_grasp = "grasp_held" in e
-    if has_grasp:
-        g_fmax = float((summ.get("_meta", {}).get("grasp") or {}).get("max_force", 250.0))
-        g_force = np.linalg.norm(e["grasp_force"], axis=-1)
     lead = None
     if args.window:
         w0, w1 = (float(x) for x in args.window.split(","))
@@ -352,14 +312,6 @@ def render_episode() -> None:
                 add_sphere(scene, a, 0.03, [0.95, 0.15, 0.1, 0.9 if e["contact"][s, k] > 0.5 else 0.45])
                 if k in FEET:
                     add_line(scene, a, b, 0.006, [1, 0.2 if err > 0.8 * t_foot else 0.8, 0.1, 0.9])
-            if has_grasp:  # grip point -> anchor, yellow (no load) .. red (max force); blue grip sphere: the reference holds a bar, the hand does not
-                for h in range(2):
-                    if e["grasp_held"][s, h] > 0.5:
-                        u = min(1.0, g_force[s, h] / g_fmax)
-                        add_line(scene, e["grip_pos"][s, h], e["grasp_anchor"][s, h], 0.008 + 0.012 * u, [1.0, 0.9 * (1 - u) + 0.1, 0.1, 1.0])
-                        add_sphere(scene, e["grasp_anchor"][s, h], 0.022, [1.0, 0.85 * (1 - u) + 0.15, 0.1, 1.0])
-                    elif e["grasp_eligible"][s, h] > 0.5:
-                        add_sphere(scene, e["grip_pos"][s, h], 0.025, [0.2, 0.5, 1.0, 0.8])
             add_sphere(scene, e["ref_base_pos"][s], 0.04, [0.1, 0.9, 0.2, 0.6])
             add_sphere(scene, e["base_pos"][s], 0.035, [0.95, 0.15, 0.1, 0.8])
 
@@ -392,10 +344,6 @@ def render_episode() -> None:
             lines.append((f"terrain force [N] knee L {fz[0]:.0f} R {fz[1]:.0f}  foot L {fz[3]:.0f} R {fz[4]:.0f}" + (f"  hand L {fz[7]:.0f} R {fz[8]:.0f}" if is_ladder else ""),
                           (255, 200, 80) if max(fz[0], fz[1]) > 20 else white))
         lines.append(("contacts robot/ref  " + "  ".join(f"{LIMB_NAMES[k]} {int(e['contact'][s, k] > 0.5)}/{int(e['ref_contact'][s, k] > 0.5)}" for k in limbs), white))
-        if has_grasp:
-            st = [f"{'L' if h == 0 else 'R'} " + (f"HOLD {g_force[s, h]:3.0f} N" if e["grasp_held"][s, h] > 0.5 else ("ref holds, hand free" if e["grasp_eligible"][s, h] > 0.5 else "free"))
-                  for h in range(2)]
-            lines.append((f"grasp (max {g_fmax:.0f} N): " + "   ".join(st), (255, 220, 90) if e["grasp_held"][s].max() > 0.5 else white))
         first = info.get("first_exceeded_s") or {}
         if summ.get("_meta", {}).get("free"):
             lines.append(("FREE replay: only a fall ends the episode", (255, 200, 80)))
@@ -450,8 +398,7 @@ def render_episode() -> None:
         else:
             ch = chart([(e_foot_max, (255, 160, 60)), (e["e_z"], (90, 160, 255)), (e["e_xy"], (200, 120, 255))], [(t_foot, (255, 160, 60)), (t_z, (90, 160, 255))], s, L,
                        [f"max foot err (thr {t_foot})", f"pelvis z err (thr {t_z})", f"pelvis xy err (thr {t_xy})"])
-        gch = [np.asarray(grasp_chart(g_force, e["grasp_held"], e["grasp_eligible"], g_fmax, s, L))] if has_grasp else []
-        frame = np.concatenate([np.asarray(img)] + ([np.asarray(strip)] if strip is not None else []) + [np.asarray(ch)] + gch, axis=0)
+        frame = np.concatenate([np.asarray(img)] + ([np.asarray(strip)] if strip is not None else []) + [np.asarray(ch)], axis=0)
         frames.append(frame)
         if trig is not None and s >= trig and not held:  # hold the moment for 1 s
             frames += [frame] * 25

@@ -202,7 +202,7 @@ class AcpStage3GoalCommand(AcpGoalCommand):
     @property
     def _ladder_curriculum_active(self) -> bool:
         """Whether the terrain curriculum (``GoalTerrainCurriculum``, cfg key "goal_terrain") runs on this env: off in the evaluation / check
-        paths that fix the level per episode (``eval_goal``, ``render_goal``, ``check_goal_grasp``, ``eval_planner_use``: they all
+        paths that fix the level per episode (``eval_goal``, ``render_goal``, ``eval_planner_use``: they all
         ``cfg.curriculum.pop("goal_terrain", None)``). The ladder goal-height curriculum needs ``success_ema`` to mean something (it is
         updated only while the terrain curriculum runs), so it reuses this existing training-only / eval distinction instead of a separate
         switch: with it absent, ``sample_reset`` always uses the tile's full (platform) height, the pre-2026-12-05 goal and the one
@@ -439,7 +439,6 @@ track_contact_pos_base_ref = _ref_only(acp_rewards.track_contact_pos_base)
 track_contact_pos_global_ref = _ref_only(acp_rewards.track_contact_pos_global)
 track_planned_contact_ref = _ref_only(acp_rewards.track_planned_contact)
 track_contact_target_ref = _ref_only(acp_rewards.track_contact_target)
-track_grasp_ref = _ref_only(acp_rewards.track_grasp)
 track_body_pos_anchor_ref = _ref_only(acp_rewards.track_body_pos_anchor)
 track_body_ori_ref = _ref_only(acp_rewards.track_body_ori)
 track_body_lin_vel_ref = _ref_only(acp_rewards.track_body_lin_vel)
