@@ -33,6 +33,11 @@
 
 ### 2026-12-07
 
+#### 5090D-17：删掉 from_5090D-2、from_5090D-3
+- 原因：两份副本里的 datasets 和 runs 已经并进新布局（见下面「from_5090D-2/3 … 并进」一节），用户决定剩下只在 `from_*` 里的东西也不要了，整个删掉。
+- 删掉的独有内容：`ext/` 的 motionbricks（7.6 G，含下载的模型）和 human-humanoid-tools 上游副本（6.1 G）；`work/InstinctMJ-gpolicy/logs` 里的 3 个 smoke_pipe 训练（350 M）；`home/`、`work/` 下的分析产物和临时脚本（ctt_*、s1_analysis、stage3_diag、terrain_coverage、v16build–v23build、drift_probe、evalvid 等）。代码没有丢：所有 worktree 和仓库的 HEAD 都是已经 push 的提交（本地仓库都能找到；hhtools rp1-fixes 在 origin），工作区的改动只有 MUJOCO_LOG.TXT 这类日志。
+- 验证：删前确认没有进程在用、`from_*` 以外没有软链指向它们；删后 `/data` 162 G → 107 G。全机还剩 2 条坏链（v25__prev 的两条老坏链）；`acp_rp1_work` 下的几条坏链跟着 694a925 的清理一起没了。
+
 #### 5090D-17 清理：soma 库移进 miku_lib，删掉工作目录和非定稿梯子数据
 - 原因：用户要求整理 `datasets/instinctmj/`，只留训练用的数据和定稿版本；原始重定向库归到 `miku_lib/raw_datasets`。
 - 服务器上的改动（5090D-17，16:50 左右）：
