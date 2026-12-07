@@ -21,7 +21,9 @@ from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as
 # gaps : balance_beams : ground_recovery : walking_running : ladder_climbing = 1 : 1.5 : 1 : 2 : 1.2 : 2 : 1.5 : 0.5 : 2.5 (``merge_datasets
 # --categories``, the runner's ``return_clip_weights``). Master copy on 5090D-17 /data/miku/datasets/acp/. v1 = the same without ladder_climbing;
 # the whole pack (863 clips) was ``~/Datasets/acp/acp_motions_g1_parkour_v1``. ``ACP_DATASET`` overrides it (``motion_folder``).
-MOTION_FOLDER = "~/Datasets/acp/acp_origin_reconstruct_g1_v2"
+# 2026-12-07 dataset layout (docs/datasets/README.md on acp_origin_reconstruct): acp_origin_reconstruct_g1_v2 = sets/g1_main/v2 (same files),
+# v1 = _archive/sets/g1_main/v1.
+MOTION_FOLDER = "~/Datasets/sets/g1_main/v2"
 
 
 def motion_folder() -> str:
