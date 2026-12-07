@@ -33,6 +33,18 @@
 
 ### 2026-12-06
 
+#### vaulting 手部接触补全：D_ON_HAND 放宽 + render_replay 画出全部 9 个接触体（83d5575、620ec34）
+- 原因：整理 v25 数据库的渲染预览（miku_01/acp_v25）时发现 vault 类很多视频没有手接触标注；查下来是两层问题：(1) `render_replay.py` 只在 `is_ladder` 时画手，vault 完全不画，之后数据集还会加膝盖蹬地等接触，这个按地形类型开关的做法不是长久之计；(2) a5bda4e 修完时长/拖拽规则后 vaulting 还有 131/177 个全零手接触通道没恢复，对着 G1 原始标注核对发现是重定向后手离箱子有几厘米差距（retargeting reach shortfall），不是标注阈值问题。
+- 改动：
+  - `label_contacts.py`：手部单独加 `D_ON_HAND=0.05`/`D_OFF_HAND=0.06`（比通用 `d_on_body=0.015` 宽），只影响手，`d_touch` 不变；对着 G1 标注在 5cm 核对过（52/67 真实漏标恢复，另 5 个新发现看起来合理）。
+  - `render_replay.py`：`FEET/HANDS` 之外补上 `KNEES/ELBOWS/PELVIS`，`limbs` 不再按 `is_ladder` 分支，固定画全部 9 个接触体（`limb_geoms` 补了 knee_link/elbow_link 的几何解析，pelvis 用 `pelvis_collision` 几何名直接取）；episode 模式的手部误差/力值文字去掉了 ladder 限制，常驻显示，力值文字补上肘部。
+- 开关 / 默认：无新开关；`is_ladder` 只保留两处纯显示用途（镜头角度、"rung"/"block" 命名）。
+- 验证：
+  - `label_contacts.py` 在 4090-9 用真实流程（`--robot rp1 --overwrite`）跑了 vault 源数据集 `acp_motions_rp1_vault_yzq_full_v1` 全部 41 条：非手部位（膝/骨盆/脚/肘）41 条逐帧完全一致，手接触帧数 1543→1739（+196），82 个手接触通道（41×2）里 12 个从全零变有接触。改之前的原始 sidecar 备份在 5090D-17 `/data/miku/vault_contacts_backup_20261207/`。
+  - `render_replay.py`：`python -m py_compile` 通过；在 4090-9 上实际渲染 `vault_pko002_rect_mid_01`（621 帧，22s）确认 knee/elbow/pelvis/hand 都能正常算出并画出来，右手 61 帧接触确认画出。
+  - 用修好的两份脚本重渲了 v25 库预览里 vault 类全部 41 条（`miku_01/acp_v25/renders/vault/`），已同步回本机和 5090D-17。
+- 实验效果：vault 预览视频现在能看到手（以及膝/肘/骨盆，若有接触）的标注；vault 数据集本身的手接触漏标从 131 个全零通道降到 119 个（恢复 12 个，不影响另外约 119 个真实 never_close）。注意：本次改动只在本地仓库 `acp_origin_reconstruct` 分支提交，还**未 push**（此环境没有 git 远程凭证，`git push` 报 "could not read Username"，需要用户本地/有凭证的机器上 push）；`render_replay.py` 的改动是否也要同步到 `acp_reconstruct` 分支（4090-9 实际运行的工作树当前是手改的临时文件，未提交到该分支）待用户决定。
+
 #### vaulting 很多手部接触漏标：`min_duration_hand` 太长 + 全程滑动段被当成拖拽丢弃（a5bda4e）
 - 原因：排查 `parkour_rp1_v1` 的 vaulting 类为什么很多 clip 的 `left_hand`/`right_hand` 全程没有一帧 `contact_flag`。用 G1 原始数据集自带的接触标注做交叉验证，排除了是重定向问题；拆出 124 条真的"手全程没够近"（`never_close`，不是 bug），剩下 53 条是 `label_contacts.py` 两条规则太严导致的误丢：
   - `MIN_DURATION_HAND` 原来 0.08 s（50 Hz 下 4 帧），但快速的 vault 推手撑地可以只贴 2 帧；G1 原始标注里这类短接触大多保留。
