@@ -635,6 +635,17 @@
 
 ## 二、训练 / 评测记录
 
+#### g1_acp_v2_s1：G1 训练集 v2 三阶段全量训练（12-08 00:12 起，5090D-17 GPU0）
+- 代码：`51570ea`（`acp_origin_reconstruct_g1`）。服务器固定 worktree `/data/miku/work/InstinctMJ-g1v2_s1`（分离 HEAD，带 `logs -> /data/miku/runs/InstinctMJ` 软链）。env 的 editable 安装指向 `~/InstinctMJ/src`（默认分支），所以启动脚本设了 `PYTHONPATH=<worktree>/src`，启动前确认过 import 的是 worktree 里的代码。
+- 数据：`ACP_DATASET=~/Datasets/sets/g1_main/v2`（= `acp_origin_reconstruct_g1_v2`，295 段，和 `MOTION_FOLDER` 相同，显式设置是为了固定版本）。
+- 开关：除 `ACP_DATASET` 外全是默认：`ACP_EVAL_TERMS=1`、`ACP_STAGE1_TERMS=1`、`ACP_EVAL_Z=1`、`ACP_CONTACT_TARGET=surface`、`ACP_CONTACT_DIST` 开（-2.0，1,1,2，0.5 m）、`ACP_PLANNED_CONTACT=surface`（σ 0.2 m）、`ACP_ARM_POSTURE=-2`、`ACP_S3_RETENTION=0.2`、`ACP_S3_LADDER_GOAL` 开、`ACP_S3_PROGRESS=3000`（γ 1）。没有抓握。
+- 启动：`train_pipeline.sh /data/miku/runs/InstinctMJ/pipelines/g1_acp_v2_s1 --robot RP1 --seed 1`，30000 / 10000 / 10000 次迭代，4096 / 2048 / 2048 个环境，每 500 次存盘。启动脚本 `/data/miku/work/start_g1_acp_v2_s1.sh`，日志 `/data/miku/runs/launch/g1_acp_v2_s1.log`，实验名 `rp1AcpTrackV1_` / `rp1AcpStage2V1_` / `rp1AcpStage3V1_g1_acp_v2_s1`。
+- 验证什么：G1 + v2 数据（含梯子）+ 按 G1 数据重新设计的 Stage 3 训练场，三个阶段能否正常训完；Stage 1 各类别（尤其梯子）的跟踪终止率；Stage 3 各地形能升到几级、梯子能否离开最低级。
+- 启动后：Stage 1 前 500 次只训世界模型（2.31 it/s，整卡 28.8 GB）；it 650 起训策略，1.93 it/s，整卡 25.5 GB / 32.6 GB。按这个速度 Stage 1 约 4.3 h。
+- 冒烟（同机 GPU1，同一 worktree 和数据，`--iters "1 40 40"`、环境数和正式 run 一样）：检查 Stage 2 / 3 全量环境数下的显存和能否接上，顺带算好 v2 的 Stage 3 高度图缓存。结果：待补。
+- 结果：待补。
+- 结论 / 后续：待补（跑完后做 clip / goal 评测，再删 worktree）。
+
 #### progress_g1_v24_s3：goal_progress γ = 1 + 修正价值上界后的 Stage 3 全量重训，cdist / nocdist 两路（12-05 17:49 起，4090-48-4 GPU3 / GPU0）
 - 代码：`80d124e`（`acp_reconstruct`）。服务器固定 worktree `/data/miku/work/InstinctMJ-progress-g1`（分离 HEAD，训练期间不动；RP1 模型读 `~/rp1_resources/acp_rp1`，worktree 里没有副本）。
 - 数据：混合 v24。起点：gripsoft_term v24 两路 Stage 2 的 `model_10000.pt`（`/data/miku/runs/ckpt/gripsoft_term_v24_s2/{cdist,nocdist}/`），和 progress_v24_s3 相同。
