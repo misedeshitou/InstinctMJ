@@ -33,6 +33,17 @@
 
 ### 2026-12-07
 
+#### 5090D-17：删掉旧 datasets/instinctmj/acp；草稿 rp1_parkour/v3 删两条缺文件的动作；新旧名对照
+- 原因：代码和工具都改读新布局之后，用户同意删除旧的 `acp/`（102 项）；`mds check` 发现草稿 `_drafts/sets/rp1_parkour/v3`（原 `parkour_rp1_v1_train`）引用两条 G1 包里已删的动作，用户要求删掉这两条。
+- 删除前：
+  - `runs/instinctmj/eval/data_fix_start` 里 1802 条软链、`scratch/zfix/vaulting_only_root` 里 2 条原来指向 `acp/`，改指新布局里同一个文件（对照 `5090D-17:/data/miku/scratch/20261207_ds_migrate/relink_applied.tsv`，可照着还原）。
+  - beam 两个源批次的 `_backup_raw_v1`（76 个文件）/ `_backup_raw_rp1_v1`（72 个）是 README 里写明要留的收窄前原始重定向输出，迁移时被当成备份跳过了；补硬链接到 `runs/instinctmj/retarget/beam_amass/<批次>/`。
+  - 逐文件查了只存在于 `acp/` 的内容（硬链接数为 1）：17 个旧压缩包（约 430 MB，里面是旧目录名）、4 个 `.bak`、`instinctmj_parkour_rp1_train` 删 ladder_60 之前的 `metadata.yaml`；其余都在新布局里（硬链接，或草稿的完整副本）。用户同意这些一起删。
+- 删除：`rm -rf /data/miku/datasets/instinctmj/acp`。之后全机没有坏链，`/data` 用量不变（99 G），`datasets/instinctmj/` 只剩 `parts/ sets/ _drafts/ _archive/ MANIFEST.tsv`。
+- 草稿 v3：`metadata.yaml` 删掉 `ladder_60__variety_tilt4_115010`、`stairs_slip_R_001__A300` 和它们独用的地形 29、795（文件早就不在），842 → 840 条、798 → 796 个地形；`num_clips` 原来写 863（过期）改成 840。改前用 `mds snap` 留了快照，验证后删掉。改后 yaml 能读、所有引用的文件都在；`mds check` 46 个版本 0 个问题。
+- 文档：`docs/datasets/README.md` 加「12-07 新布局」一节和 46 个版本的新旧名对照表。
+- 实验效果：不影响训练（v24 没变）。
+
 #### 数据集版本工具：mds、ds_guard、launch.sh / fleet_guard 规则；发布区和退役区设只读
 - 原因：用户批准的数据集版本规则（发布只读、草稿区、退役区保留数据、快照 ≤ 3 天、构建脚本防误用）要有工具执行，不能靠记得。规则写进了上级 `AGENTS.md`「数据集版本」。
 - 改动：
