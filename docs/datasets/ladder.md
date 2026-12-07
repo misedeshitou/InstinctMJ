@@ -12,6 +12,8 @@
 | **ladder_v5** | **v10** | `rp1_ladder_stair_<组>` | **定稿，训练集 v14 起用** |
 | ladder_mixamo_v1 | —（Mixamo _fix 集） | — | 未定稿，只进了 v17 |
 
+12-07 起 5090D-17 上只留 `rp1_ladder_stair_<组>`（v10）的每组成品；`rp1_ladder_lean*`、`rp1_ladder_top_*`（含 `_v2`/`_v3`）和工作目录 `acp_rp1_work/ladder/` 已删除，各版本的训练格式 `acp/acp_motions_rp1_ladder_v*` 还在。soma 库移到了 `miku_lib/raw_datasets/boneseed_soma_rp1_50hz/`。
+
 **重名坑**：`5090D-3:/data/miku/datasets/acp/acp_motions_rp1_ladder_v3`（12-01，14 段 mxl_*，Mixamo _fix 集）和 5090D-4 的 ladder_v3（v6，43 段）不是同一个数据；前者在 5090D-4 上改名为 ladder_mixamo_v1。
 
 梯子流水线的数据源：BONES-SEED soma_uniform（GMR 重定向到 RP1 的库 `5090D-4:/data/miku/datasets/rp1_soma_uniform_seed_nomirror_50hz`，`230323/ladder_climbing_up_start_*`，上平台参考是倒放的 `down_start_{over,through}_*`，行走 `220713/walk_forward_stop_003__A024`）。脚本 `src/instinct_mj/scripts/acp/ladder/`（README.md）；工作目录 `5090D-4:/data/miku/datasets/acp_rp1_work/ladder/`，QA 统计 `qa_v6 … qa_v10`，渲染 `render_v5 … render_v10`。组名 `lean20/25/30/35/40` = 梯子约 69/65/60/55/50°，`_s08` = 横杆间距 ×0.8。

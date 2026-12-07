@@ -86,7 +86,7 @@ def main():
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("clips", nargs="*")
-    ap.add_argument("--walk", type=Path, default=Path("/data/miku/datasets/instinctmj/rp1_soma_uniform_seed_nomirror_50hz"))
+    ap.add_argument("--walk", type=Path, default=Path("/data/miku/miku_lib/raw_datasets/boneseed_soma_rp1_50hz/rp1_soma_uniform_seed_nomirror_50hz"))
     ap.add_argument("--walk-clip", default="walk_forward_stop_003__A024")
     ap.add_argument("--edge", type=float, default=0.10, help="platform front face behind the rung line at the platform height [m]")
     ap.add_argument("--depth", type=float, default=1.6)

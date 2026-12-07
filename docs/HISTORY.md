@@ -33,6 +33,17 @@
 
 ### 2026-12-07
 
+#### 5090D-17 清理：soma 库移进 miku_lib，删掉工作目录和非定稿梯子数据
+- 原因：用户要求整理 `datasets/instinctmj/`，只留训练用的数据和定稿版本；原始重定向库归到 `miku_lib/raw_datasets`。
+- 服务器上的改动（5090D-17，16:50 左右）：
+  - `rp1_soma_uniform_seed_nomirror_50hz/` + `.tar.zst` + `.sha256` 移到 `miku_lib/raw_datasets/boneseed_soma_rp1_50hz/`，新写 `README.md`（来源、npz 格式、66,971 段、用在哪些数据集）。
+  - 删除：`_excluded/`（11-27 从 soma 库剔除的 4,448 段 injured / toxic_gas，清单留在库里的 `EXCLUDED.txt`）、`acp_rp1_work/`（各流水线中间产物，含上一节刚从 `from_5090D-2/3` 复制进来的 amass_stairs_oldcsv、ladder_boneseed、stepstones_* 等；`from_*` 里的原件没动）、`20251116_50cm_kneeClimbStep1/`（原版 G1 示例，`miku_lib/raw_datasets/` 还有 zip）、梯子非定稿成品 `rp1_ladder_lean*`、`rp1_ladder_top_*`（含 `_v2`、`_v3` 和压缩包，共 112 M）。梯子只留定稿的 `rp1_ladder_stair_{lean20,lean25,lean30,lean25_s08}`（ladder_v5）。家目录的 `~/acp_rp1_scratch`、`~/work_dirty_20261206` 也删了。
+  - 删前查过：`/data/miku` 和 `~` 下（不含 `from_*`）没有软链指向这些目录；删后坏链还是那 2 条老的（v25__prev 的相对链）。
+- 仓库改动：`ladder/build_group.sh`（SRC、WALK）、`top_stair.py`（`--walk`）、`top_synth.py`（REF_DEFAULT）的 soma 库默认路径改到新位置。`acp_rp1_work/...` 的默认工作目录没改，脚本运行时会重新建。
+- 开关 / 默认：无开关。
+- 验证：移动后 tar.zst `sha256sum -c` OK，目录和压缩包里都是 66,971 个 npz；新默认路径在服务器上存在（`230323/`、`220713/walk_forward_stop_003__A024.npz`）；`bash -n` / `py_compile` 通过。
+- 实验效果：不影响训练（训练集 `acp/` 没动）。
+
 #### 5090D-17：from_5090D-2/3 里本机没有的数据和 runs 并进按项目分的目录
 - 原因：两份 `from_*`（5090D-2、5090D-3 交出前拷回来的完整副本）里有本机没有的数据集、重定向产物和训练 run，并进新布局后各类数据只需要在一个地方找。
 - 做法（`/data/miku/scratch/relayout_17/` 的 `inventory.py` → `compare.py` → `merge.py`）：

@@ -4,6 +4,7 @@ RP1 ACP 训练用的参考动作数据集都在云端服务器上（不进 git�
 本地 `datasets/<场景>/<版本>/`（git 忽略）放从云端拷下来的预览视频，场景名和本目录的文件名一致。
 
 - 主副本：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_<名字>`（12-07 起在 `5090D-17:/data/miku/datasets/instinctmj/acp/`，下面各节写的 5090D-3 / 5090D-4 `/data/miku/datasets/X` 都到 `5090D-17:/data/miku/datasets/instinctmj/X` 找，`raw/` 下的和 5090D-3 的 `amass-smplh-kit`、`amass_beam`、`amass_ladder`、`amass_stepstones`、`cimi4d_xmu` 到 `5090D-17:/data/miku/miku_lib/raw_datasets/` 找，`amass-smplh-kit_rp1_{stairs,slope}_videos` 在对应数据集的 `renders/`；`/data/miku/runs/X` 在 `5090D-17:/data/miku/runs/instinctmj/X`）（训练格式，TerrainMotion：`metadata.yaml` + `motions/*.npz`（+ `.contacts.npz`）+ `terrains/`）。
+- 12-07 清理后：BONES-SEED RP1 库 `rp1_soma_uniform_seed_nomirror_50hz` 在 `5090D-17:/data/miku/miku_lib/raw_datasets/boneseed_soma_rp1_50hz/`；`acp_rp1_work/`、`_excluded/`、`20251116_50cm_kneeClimbStep1/`、梯子非定稿成品（`rp1_ladder_lean*`、`rp1_ladder_top_*`）已从 `datasets/instinctmj/` 删除，下面各节提到的这些目录只是历史记录（部分在 `from_5090D-2/3` 里还有原件）。
 - 原始数据和源动捕：`5090D-4` / `5090D-3` 的 `/data/miku/datasets/raw/`、`/data/miku/datasets/amass*`，工作目录 `/data/miku/datasets/acp_rp1_work/`，原始重定向和渲染 `/data/miku/runs/`。
 - 定稿的数据集目录里有 `README.md`，多数旁边有 `.tar.zst` + `.sha256`；修复类中间版只有 `FIX_NOTES.md`。
 - 日期一律北京时间（2026 年）。查不到的写"不明"。
