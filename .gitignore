@@ -3,6 +3,10 @@
 # logs/: checkpoints and render videos of the training / eval runs
 /datasets/
 logs/
+# on the servers logs is a symlink to /data/miku/runs/<project> (a "logs/" pattern only matches directories)
+/logs
+# MuJoCo writes its warnings (model attach / compile) to the working directory
+MUJOCO_LOG.TXT
 # raw mocap / dataset archives belong on the servers, never in the repository
 *.fbx
 *.bvh
