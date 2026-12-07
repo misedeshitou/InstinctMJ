@@ -33,6 +33,22 @@
 
 ### 2026-12-06
 
+#### vaulting 很多手部接触漏标：`min_duration_hand` 太长 + 全程滑动段被当成拖拽丢弃（a5bda4e）
+- 原因：排查 `parkour_rp1_v1` 的 vaulting 类为什么很多 clip 的 `left_hand`/`right_hand` 全程没有一帧 `contact_flag`。用 G1 原始数据集自带的接触标注做交叉验证，排除了是重定向问题；拆出 124 条真的"手全程没够近"（`never_close`，不是 bug），剩下 53 条是 `label_contacts.py` 两条规则太严导致的误丢：
+  - `MIN_DURATION_HAND` 原来 0.08 s（50 Hz 下 4 帧），但快速的 vault 推手撑地可以只贴 2 帧；G1 原始标注里这类短接触大多保留。
+  - `contact_segments()` 里"一段接触里一帧静止帧都没有就整段当拖拽丢弃"的规则：手撑地推离时可能全程贴着表面滑动（`min_dist < d_touch`）、从没有慢到 `v_max` 以下，这仍然是受力的滑动接触，不是被拖过地板。
+- 改动：`src/instinct_mj/scripts/acp/label_contacts.py`
+  - `MIN_DURATION_HAND`: 0.08 → 0.04 s。
+  - `contact_segments()` 新增 `allow_drag` 参数（按 body 可传数组），`finish()` 里用已有的 `hand` 掩码传入——**只对手生效**，脚/膝/骨盆/肘仍是原来的严格规则（没有静止帧的段一律丢）。第一版实现没有按 body 区分，在 vaulting 的一条 clip 上已经改动了一段脚接触，发现后改成了按 body 可选，提交前的脚/其余 body 校验已确认和线上数据集逐帧一致。
+- 开关 / 默认：无新开关，`allow_drag` 不是环境变量，由 `finish()` 固定按身体部位传（手 True，其余 False）。
+- 验证（5090D-17，`/data/miku/scratch/zfix/InstinctMJ-labelfix`，从 `origin/acp_origin_reconstruct` 新建的独立 worktree，装了 CPU 版 torch + `~/rp1_resources/acp_rp1` 共享模型文件；绕开了 `instinct_mj.rl` 包 `__init__` 里拉取的 mjlab/instinct_rl 依赖，用 `importlib` 直接加载 `robot_profile.py`/`planner.py` 两个纯数据模块）：
+  - 真实 `ContactLabeler.label()`（完整 kinematics 重放 + 地形 BVH 查询，`robot="rp1"`）跑了 vaulting 全部 140 条 clip，和线上数据集逐项对拍：
+    - `extract()` 的 `min_dist`（9 body × 每条 clip）和线上完全一致（最大差 0），确认这次改动没碰 `extract()`。
+    - 非手部的 4 个 body（脚/膝/骨盆/肘）在全部 140 条 clip 上 `contact_flag` 逐帧完全一致，确认改动没有扩散到 scope 之外。
+    - 手部：vaulting 里原本全零的 177 个 `left_hand`/`right_hand` 通道，46 个恢复出接触（新增 363 帧），131 个仍为零（`never_close`，不受影响）；另有 20 个原本已有部分接触的手部通道又新恢复出一些段。恢复的 46/177 和改动前纯 numpy 干跑（复用已存的 `min_dist`/`contact_speed`/`contact_normal_w` 重算 flag）的预测完全一致。
+  - 没做：把新的 `contact_flag` 写回真实的 `contacts.npz`（这次验证只调用了 `label()` 比对，没有落盘）；跑 vaulting 之外其他类别（目前改动理论上只影响有手部接触的地形，范围待和用户确认后再推）。
+- 实验效果：vaulting 类全零的手部通道从 177 降到 131（46 个恢复，占全零通道的 26%，不影响另外 124 个真实 `never_close` 通道），脚/膝/骨盆/肘零改变。是否推到全量数据集（其他有手部接触的地形类别）待用户决定。
+
 #### 默认分支改成 `acp_origin_reconstruct`
 - 原因：用户 12-06 要求以后的改动默认都在 `acp_origin_reconstruct`（不带抓握的分支）上做。
 - 改动：`CLAUDE.md`「分支和提交」和 `AGENTS.md` 的分支检查从 `acp_reconstruct` 改成 `acp_origin_reconstruct`；`acp_reconstruct` 只在用户明确要求时才提交。仓库外的 fleet 配置同步：`fleet/repos.txt` 里新机器 clone 的分支 `acp-scan-soft` → `acp_origin_reconstruct`，`fleet/projects/InstinctMJ.conf` 的说明和 `Code/AGENTS.md` 的 InstinctMJ 分支说明一起改了（这几处原来还停在更早的 `acp-scan-soft`）。
