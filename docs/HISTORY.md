@@ -46,8 +46,9 @@
     - 帧级（以 G1 为参照）：recall 51.4% → 79.5%；precision 64.2% → 58.2%（阈值放宽后每段接触头尾多标出几帧 G1 没标的边界帧）。
   - 渐进测试表明继续放宽（`D_ON_HAND`/`V_MAX_HAND` 再加大）边际收益很小、误标风险上升更快，故未继续往下调。
   - 数据集删除：脚本自带一致性检查（`motion_files`/`terrains` 条数、`terrain_id` 引用闭包），删除后重新加载确认 14 条不在列表里、vaulting 计数 140→126。
-  - 没做：把新的 `contact_flag` 写回真实的 `contacts.npz`（本次验证只调用 `label()` 比对，没有落盘；是否要把这三次修复部署到真实数据集待用户决定）；`SUBSET.txt`/`README.md` 的统计没有同步更新。
-- 实验效果：vaulting 手部接触通道级 recall 从 51.4% 提到 79.5%，剩余的 16 个真实缺口已通过删除对应 14 条 clip 处理；训练效果待补（下次用这个训练子集跑 vaulting 相关训练时看是否还有 instability）。
+  - 没做：`SUBSET.txt`/`README.md` 的统计没有同步更新。
+- **部署（用户同意后，同一天）**：用 `label_contacts.py` 自带的 `main()`（`--dataset <只含 vaulting 140 条的临时 metadata.yaml，motions/terrains 软链回 parkour_rp1_v1> --overwrite --robot rp1`）真的重跑写回了 `parkour_rp1_v1/motions/*.contacts.npz`（`instinctmj_parkour_rp1`、`instinctmj_parkour_rp1_train` 的 `motions/` 都软链到这里，一并生效，没有另外单独处理）。部署前 140 条的 `contacts.npz` 备份在 `5090D-17:/data/miku/scratch/zfix/vaulting_contacts_backup_predeploy/`。验证：部署后 `find motions -newer <部署脚本>` 确认整个数据集里只有这 140 个文件被改过（没有重复之前的 scope 误伤）；和备份逐项对拍，`min_dist`（`extract()` 输出）和全部非手部位逐帧完全一致，手部结果和部署前的只读验证完全一致（99/177 恢复，新增 672 帧）。
+- 实验效果：vaulting 手部接触通道级 recall 从 51.4% 提到 79.5%，已部署到真实数据集（`parkour_rp1_v1`/`instinctmj_parkour_rp1`/`instinctmj_parkour_rp1_train` 的 vaulting 类 contacts.npz 都是新标注）；剩余的 16 个真实缺口已通过删除对应 14 条 clip（只在 `_train` 子集）处理；训练效果待补（下次用这个训练子集跑 vaulting 相关训练时看是否还有 instability）。
 
 #### 服务器分组调整：改属感知跑酷组，数据主副本放 5090D-17（fleet，不在本仓库；本仓库只改 CLAUDE.md）
 - 改动：按 12-07 群公告（12-07 至 12-13）更新 `fleet/zones.txt`、`common.sh`、`pick.sh`、`launch.sh`、`fleet_guard` 和 `AGENTS.md`。本组改为感知跑酷组，只有 5090D-17（公告叫 5090-17）；5090D-2～5、Pro6000D-2～4、H20-3、H20-96-1、H200 归 WAM，5090D-6、Pro6000D-1 归李嘉，H20-4 归张永琦，H20-1/2、H20-96-2～4（公告写"其他组"）按锁定处理；共享区是 4090-1～16（含 10、13）、4090-48-1～6、5090D-1。数据集、要留的 checkpoint 和渲染的主副本从 5090D-4 改到 5090D-17（`DATA_ALIAS`），本文件 CLAUDE.md 的目录约定同步改了。
