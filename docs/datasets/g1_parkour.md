@@ -6,6 +6,16 @@ ACP G1 23 DoF 动作包（来源 AME2、PartyMimic、RoboParty、BONES-SEED、Mo
 
 ---
 
+## rp1_parkour/v2（原 instinctmj_parkour_rp1_train）：定稿，删掉缺文件的 ladder_60
+
+- 云端：`5090D-17:/data/miku/datasets/instinctmj/sets/rp1_parkour/v2`（12-07 新布局，见 `docs/datasets/README.md`；旧目录 `datasets/instinctmj/acp/instinctmj_parkour_rp1_train` 迁移完成后删除）。
+- 日期：12-07。
+- 状态：**定稿**（12-07 用户定）。同一条线的母集 `parkour_rp1_v1`（训练过 parkour_rp1_s1_nograsp）→ `_archive/sets/rp1_parkour/v1`，状态「被取代」；`parkour_rp1_v1_train`（842 段，没训练过）→ 草稿 `_drafts/sets/rp1_parkour/v3`。
+- 改动（用户同意的例外：发布版本原则上不原地改，这次因为定稿后还没用过）：`metadata.yaml` 删掉 `ladder_60__variety_tilt4_115010`（G1 包 12-07 已删，动作文件早就不存在，训练加载会找不到）和它独用的地形 29（`terrain_0064`，地形文件留着），827 → 826 条、789 → 788 个地形。`README.md` / `SUBSET.txt` 的统计没跟着改（README 写爬梯 11 条，实际 10）。
+- 验证：改后 `yaml.safe_load` 通过，826 条动作和 788 个地形的文件全部存在，所有 `terrain_id` 引用都在 terrains 里；和改前快照 diff 只差这一条动作、一个地形和 `num_clips`。改前快照验证完已删（旧目录里还有原文件，迁移完成后一起删）。
+- 注意：数据库 `miku_lib/miku_02_acp_rp1/metadata.yaml` 也还列着这条和 `stairs_slip_R_001__A300`（859 条，实际 857 个文件），没改。
+- 用在：还没有训练用过。
+
 ## 12-07 搬进数据库 miku_lib（只改位置，内容不变）
 
 - G1 包 → `5090D-17:/data/miku/miku_lib/miku_02_acp_g1/`（原 `5090D-17:/data/miku/Unitree_G1_Parkour_Dataset/g1 datasets` 整个目录 mv 过来）；渲染 `4090-8:/data/miku/renders/miku_01_g1/`（861 个 mp4 + `index.csv`）拷到 `miku_02_acp_g1/renders/`，日志改名 `renders/render.log`，两边 md5 一致。4090-8 上的渲染和数据包副本暂时没删。
