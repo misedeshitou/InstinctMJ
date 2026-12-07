@@ -1,7 +1,7 @@
 # g1_parkour：ACP G1 动作数据集（G1 23 DoF 跑酷包）及其派生集
 
 ACP G1 23 DoF 动作包（来源 AME2、PartyMimic、RoboParty、BONES-SEED、Motion Decode，包内 README 说明格式），50 Hz，按类别分目录 `motions/<类别>/`，每条带 `.contacts.npz`（9 个部位的逐帧接触）。
-派生集：`parkour_rp1_v1`（RP1 重定向版，扁平 `motions/`）、`acp_origin_reconstruct_g1_v1`（`acp_origin_reconstruct_g1` 分支用的 8 类按时间份额取样子集，`merge_datasets --categories`，f15c6d4）。
+派生集：`parkour_rp1_v1`（RP1 重定向版，扁平 `motions/`）、`instinctmj_parkour_rp1`（`parkour_rp1_v1` 地形加深版，`motions/` 软链回 `parkour_rp1_v1`，DEEPEN.txt 记参数）及其训练子集 `instinctmj_parkour_rp1_train`（SUBSET.txt 记筛选条件，`motions/`/`terrains/` 软链回 `instinctmj_parkour_rp1`）、`acp_origin_reconstruct_g1_v1`（`acp_origin_reconstruct_g1` 分支用的 8 类按时间份额取样子集，`merge_datasets --categories`，f15c6d4）。
 本地预览：`Datasets/miku_lib/miku_01_g1/renders/`（`render_g1_dataset.py` 全量渲染，`index.csv`）。
 
 ---
@@ -21,3 +21,16 @@ ACP G1 23 DoF 动作包（来源 AME2、PartyMimic、RoboParty、BONES-SEED、Mo
   - `acp_origin_reconstruct_g1_v1`（5090D-17）用同样的 `--categories` 份额重建：286 → 285 条，motions / terrains 和原来逐文件一致，只有权重按新时长重算（stairs ×1.0077，其余 ×0.9974）；`robot/` 保留，`BUILD.log` 末尾有说明。
   - 中间产物里这两条的 csv / png / npz / 视频也删了（5090D-17 `from_5090D-3/runs/{parkour_rp1,ladder_rp1}`、`scratch/terrain_catalog`，4090-16 `runs/parkour_render`）。
 - 用在：`acp_origin_reconstruct_g1` 分支（MOTION_FOLDER = 本包，df2e3f8）。12-07 14:22 启动的 5090D-17 pipe_smoke 冒烟在改动之前就读完了数据，用的是原包。
+
+## instinctmj_parkour_rp1_train：vaulting 14 条手部接触救不回来的 clip 删掉
+
+- 云端：`5090D-17:/data/miku/datasets/acp/instinctmj_parkour_rp1_train`（`motions/`/`terrains/` 软链回 `instinctmj_parkour_rp1`，改动只在本目录的 `metadata.yaml`，不影响 `instinctmj_parkour_rp1` 或 `parkour_rp1_v1` 本身）。
+- 日期：12-07。
+- 相对上一版（841 条、797 个地形）：删掉 vaulting 类 14 条 clip（`EEI_Two_Hand_Vault_` 后缀 00006/00018/00022/00032/00058/00066/00082/00113/00148/00150/00156/00193/00235/00236）和它们各自独用的 8 个地形（165/194/279/281/341/352/370/380；00113、00150 两条各占两个手部通道，其余地形仍有其他 clip 在用）。
+- 为什么：用 `label_contacts.py` 的 `a5bda4e`+`83d5575`（已有）+`0de0be4`（本次新增 `V_MAX_HAND`）三次修复后，`parkour_rp1_v1` vaulting 类 280 个手部通道（140 条 × 2 手）里仍有 16 个通道（这 14 条 clip）对着 G1 原始标注核对确认"该标没标"：rp1 重定向后手离箱子 3.98-9.69 cm（比另外已救回的 99 个通道差距更大），继续放宽 `D_ON_HAND`/`D_OFF_HAND`/`V_MAX_HAND` 边际收益很小（见 HISTORY 12-07 节），用户决定直接把这 16 个通道所在的 14 条 clip 从训练集删掉，而不是继续调阈值；只在训练子集删，不动 `instinctmj_parkour_rp1`/`parkour_rp1_v1` 本身（这两个数据集上这些 clip 的手部接触标注暂时保留原样，供以后需要比对或重新尝试时参考）。
+- 开关 / 默认：无代码开关；用 `drop_4.py` 同款的文本内 YAML 编辑脚本（备份 `metadata.yaml.bak_<时间戳>`）删除，不改实际的 `.npz`/`.geoms.yaml` 文件（仍在 `instinctmj_parkour_rp1` 的 `motions/`/`terrains/` 里，只是 `instinctmj_parkour_rp1_train` 的 `metadata.yaml` 不再引用）。
+- 规模：841 → 827 条，797 → 789 个地形（vaulting 140 → 126 条）。
+- 状态：未定稿；`SUBSET.txt`、`README.md` 的条数统计这次没有同步改（只改了 `metadata.yaml`），下次重新生成该子集前需要注意。
+- 验证：删除脚本自带一致性检查（`motion_files` 条数、`terrains` 条数、`terrain_id` 引用闭包）；删除后重新 `yaml.safe_load` 确认 14 条 clip 不在 `motion_files` 里、vaulting 计数 140→126、所有 `terrain_id` 仍在 `terrains` 列表里。没有重新训练验证。
+- 实验效果：待补（下次用这个训练子集跑 vaulting 相关训练时看是否还有 instability）。
+- 用在：`instinctmj_parkour_rp1_train` 自己（用途待查，没找到当前被哪个 `MOTION_FOLDER` 引用）。

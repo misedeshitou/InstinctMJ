@@ -33,6 +33,22 @@
 
 ### 2026-12-07
 
+#### vaulting 手部接触第三条规则：滑动速度阈值对手放宽（0de0be4）；剩下 16 个通道所在的 14 条 clip 从训练子集删除
+- 原因：83d5575（D_ON_HAND/D_OFF_HAND）修完后，`parkour_rp1_v1` vaulting 类（140 条、280 个手部通道）里还有 78 个原本全零的手部通道没恢复；对着 G1 原始标注核对，62 个是真的 `never_close`，16 个是 G1 有标但我们没标。这 16 个里又分两类：大部分是 rp1 重定向后手离箱子 3.98-9.69cm（距离阈值救不到）；少数（如 00199）是手全程速度都 ≥ `V_MAX=0.5m/s`（论文给脚定的滑移速度，没为手调过），一帧静止帧都没有、又没有全程贴在 `d_touch` 内，被当成"掠过/拖拽"整段丢弃——这是和距离、时长都不同的第三类问题。
+- 改动：
+  - `label_contacts.py`：新增 `V_MAX_HAND=1.0 m/s`（只对手生效，`contact_segments()` 的 `v_max` 参数改成支持按 body 传数组，和 `d_on`/`d_off`/`d_touch` 一样）。对着 G1 标注扫了 0.5-3.0：1.0 时恢复 23 个真实漏标（1.5 以上恢复数封顶在 25），只多 2 个 G1 没参照的新通道（1.0 以上变成 5-6 个），取 1.0 这个保守值。
+  - `instinctmj_parkour_rp1_train`（`5090D-17:/data/miku/datasets/acp/instinctmj_parkour_rp1_train`）：三次修复（a5bda4e+83d5575+0de0be4）之后仍然"该标没标"的 16 个手部通道，对应 14 条 vaulting clip，用户决定直接从训练子集删除，不再继续调阈值；只删这个训练子集，不动 `instinctmj_parkour_rp1`/`parkour_rp1_v1` 本身。详情见 `docs/datasets/g1_parkour.md`「instinctmj_parkour_rp1_train」节。
+- 开关 / 默认：`V_MAX_HAND` 无环境变量开关，`finish()` 固定按 `hand` 掩码传。数据集删除无代码开关，`drop_4.py` 同款脚本改 `metadata.yaml`。
+- 验证（5090D-17，同一个独立 worktree `/data/miku/scratch/zfix/InstinctMJ-labelfix`）：
+  - 真实 `ContactLabeler.label()` 跑了 vaulting 全部 140 条，`extract()` 和非手部位仍逐帧和线上数据集一致（scope 没扩散）；177 个原本全零的手部通道里 99 个恢复（新增 672 帧，比只有 D_ON_HAND 时的 74 个多 25 个）。
+  - 全量 280 个手部通道（140×2）对着 G1 原始标注做的通道级 + 帧级对拍（放宽前 → 放宽后）：
+    - 通道级"该标没标"：110 → 16（降 85%）；"标了但 G1 没有"：6 → 11（看过的都在 G1 对比 min_dist ≤ 0.18cm，像是 G1 自己标漏的，不是误标）。
+    - 帧级（以 G1 为参照）：recall 51.4% → 79.5%；precision 64.2% → 58.2%（阈值放宽后每段接触头尾多标出几帧 G1 没标的边界帧）。
+  - 渐进测试表明继续放宽（`D_ON_HAND`/`V_MAX_HAND` 再加大）边际收益很小、误标风险上升更快，故未继续往下调。
+  - 数据集删除：脚本自带一致性检查（`motion_files`/`terrains` 条数、`terrain_id` 引用闭包），删除后重新加载确认 14 条不在列表里、vaulting 计数 140→126。
+  - 没做：把新的 `contact_flag` 写回真实的 `contacts.npz`（本次验证只调用 `label()` 比对，没有落盘；是否要把这三次修复部署到真实数据集待用户决定）；`SUBSET.txt`/`README.md` 的统计没有同步更新。
+- 实验效果：vaulting 手部接触通道级 recall 从 51.4% 提到 79.5%，剩余的 16 个真实缺口已通过删除对应 14 条 clip 处理；训练效果待补（下次用这个训练子集跑 vaulting 相关训练时看是否还有 instability）。
+
 #### 服务器分组调整：改属感知跑酷组，数据主副本放 5090D-17（fleet，不在本仓库；本仓库只改 CLAUDE.md）
 - 改动：按 12-07 群公告（12-07 至 12-13）更新 `fleet/zones.txt`、`common.sh`、`pick.sh`、`launch.sh`、`fleet_guard` 和 `AGENTS.md`。本组改为感知跑酷组，只有 5090D-17（公告叫 5090-17）；5090D-2～5、Pro6000D-2～4、H20-3、H20-96-1、H200 归 WAM，5090D-6、Pro6000D-1 归李嘉，H20-4 归张永琦，H20-1/2、H20-96-2～4（公告写"其他组"）按锁定处理；共享区是 4090-1～16（含 10、13）、4090-48-1～6、5090D-1。数据集、要留的 checkpoint 和渲染的主副本从 5090D-4 改到 5090D-17（`DATA_ALIAS`），本文件 CLAUDE.md 的目录约定同步改了。
 - 原因：服务器重新分组，今晚起 5090D-2～6 不再归我们用，原来放在 5090D-3/4 的主副本必须换地方。5090D-3/4 的数据 12-04～12-06 已经迁到 5090D-17；5090D-2 剩下的约 9G（datasets/acp、runs/instinctmj 等）今天拷到 5090D-17 `/data/miku/from_5090D-2/`。
