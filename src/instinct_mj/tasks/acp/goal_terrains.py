@@ -44,13 +44,13 @@ TERRAIN_TYPES = (
     "getup",
 )  # fmt: skip
 NUM_TYPES = len(TERRAIN_TYPES)
-ARENA_TYPES = ("stairs_up", "stairs_down", "gap", "beam", "box_ascent", "box_descent", "stepping_stones", "climb_over", "getup")
+ARENA_TYPES = ("stairs_up", "stairs_down", "gap", "beam", "box_ascent", "box_descent", "ladder", "stepping_stones", "climb_over", "getup")
 """The terrain types of the training arena (``GoalArenaCfg.types``, in the order of ``TERRAIN_TYPES``), branch ``acp_origin_reconstruct_g1``
 (2026-12-07, user): only the terrains of the reference data acp_origin_reconstruct_g1_v1, with the parameter ranges of its clips (see the
 builders): stairs (``stairs``), gaps (``precision_stepping/gaps``), beam (``balance_beams``), box up / down (``steps``), one-row stepping stones
-(``precision_stepping/stepping_stones``), climbing over a high box (``climbing``), get-up (``ground_recovery``; back in the arena now that the
-data has get-up clips). Not in the arena (builders kept): platform, walled stairs, walk-up ramp, pallets, double stones, discrete platforms,
-uneven climb, vault (no such data) and ladder (its data is being repaired; add it back with the ladder clips)."""
+(``precision_stepping/stepping_stones``), climbing over a high box (``climbing``), ladder (``ladder_climbing``, added in v2), get-up
+(``ground_recovery``; back in the arena now that the data has get-up clips). Not in the arena (builders kept): platform, walled stairs, walk-up
+ramp, pallets, double stones, discrete platforms, uneven climb, vault (no such data)."""
 assert all(t in TERRAIN_TYPES for t in ARENA_TYPES) and list(ARENA_TYPES) == sorted(ARENA_TYPES, key=TERRAIN_TYPES.index)
 STAIR_TYPES = ("stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down")
 
@@ -336,77 +336,70 @@ def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:
                     stumble=False, slip=True, params=dict(height=hb, roughness=delta))  # fmt: skip
 
 
-LADDER_RAIL_ABOVE = 1.0
-"""The ladder rails run on this far (along the ladder) above the platform top: the hands hold them while stepping onto the platform."""
-LADDER_EDGE = 0.09
-"""The platform face is this far behind the rung line at the platform height (toe room behind the top rungs; ladder_v5: 0.088 - 0.094 m)."""
-LADDER_RUNG_LENGTH = 0.80
-"""Rung length [m] of the ladder_v5 data (every clip 0.80 m; the paper's 1 - 2 m has no reference motion)."""
-LADDER_RAIL_OUT = 0.03
-"""The rail centre lines are this far outside the rung ends (ladder_v5: rails at |y| ~0.43 m for 0.80 m rungs)."""
-LADDER_FIRST_RUNG_MIN = 0.10
-"""Lowest rung height [m] (the rungs are laid out downwards from the platform)."""
+LADDER_EDGE = 0.02
+"""The platform face is this far behind the rung line at the platform height: the platform top is level with the top rung and starts right
+behind it (G1 ladder_climbing data, every clip: face 0.00 - 0.02 m behind the top rung centre, the rung radius)."""
+LADDER_RUNG_LENGTH = 1.50
+"""Rung length [m] (G1 ladder_climbing: every clip 1.50 m; within the paper's 1 - 2 m). No side rails (none in the G1 data, the hands hold the rungs)."""
 LADDER_RUNGS_LEVEL0 = 6
 """Rungs of the level-0 ladder; every level adds one (level 9: 15). The difficulty is the climb only (2026-12-02, user): the same ladder at every
-level (inclination, rung distance, first rung, rails, the step onto the platform one rung distance above the top rung), more rungs and a higher platform."""
-LADDER_INCLINATION_DEG = 65.0
-"""Inclination of the Stage 3 ladders (ladder_v5 median 65.3 deg, range 58 - 73)."""
-LADDER_PITCH = 0.26
-"""Rung distance along the ladder [m] (ladder_v5 median 0.258, range 0.213 - 0.291); 0.236 m vertically at 65 deg."""
-LADDER_FIRST_RUNG = 0.17
-"""Height of the lowest rung [m] (ladder_v5: 0.135 - 0.194, median 0.170)."""
+level (inclination, rung distance, first rung), more rungs and a higher platform."""
+LADDER_INCLINATION_DEG = 54.0
+"""Inclination of the Stage 3 ladders (G1 ladder_climbing, 10 clips: 46 - 68 deg, median 53.5)."""
+LADDER_PITCH = 0.25
+"""Rung distance along the ladder [m] (G1: 0.22 - 0.27, median 0.25); 0.202 m vertically at 54 deg."""
+LADDER_FIRST_RUNG = 0.22
+"""Height of the lowest rung [m] (G1: every clip 0.22 m)."""
 LADDER_PLATFORM_X = 2.0
 """Tile-frame x of the rung line at the platform height (``build_ladder``'s ``x_t``): the ladder centerline runs straight from
 (``x_b``, 0) at the ground to (``LADDER_PLATFORM_X``, ``height``) at the platform, at ``LADDER_INCLINATION_DEG``."""
 
 
+def ladder_height(n_rungs: int) -> float:
+    """Platform height [m] of a ladder with ``n_rungs`` rungs: the top rung's height (the platform is level with it, G1 data)."""
+    return LADDER_FIRST_RUNG + (n_rungs - 1) * LADDER_PITCH * math.sin(math.radians(LADDER_INCLINATION_DEG))
+
+
 def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
-    """Ladder leaning against a platform. Level ``l`` (d = l / 9) has ``LADDER_RUNGS_LEVEL0 + l`` rungs (6 ... 15); everything else is the same at
-    every level (2026-12-02, user: the difficulty is climbing more, higher rungs, not another ladder or a harder step onto the platform):
-    ``LADDER_INCLINATION_DEG`` 65 deg, rung distance ``LADDER_PITCH`` 0.26 m, lowest rung ``LADDER_FIRST_RUNG`` 0.17 m, 0.80 m rungs, rails on both
-    sides ``LADDER_RAIL_OUT`` outside the rung ends running ``LADDER_RAIL_ABOVE`` m above the platform (hand holds for the step-over), the platform
-    one rung distance above the top rung (the platform takes the place of the next rung, as the ladder_v5 data, ``scripts/acp/ladder/top_stair.py``)
-    with its face ``LADDER_EDGE`` m behind the rung line. Platform height 0.17 + n x 0.236 m: 1.58 m (6 rungs) ... 3.70 m (15 rungs); the ladder_v5
-    reference clips have 9 - 11 rungs (2.15 - 2.90 m), levels 3 - 5 here. The values are the medians of ladder_v5 (``rng`` is not used)."""
+    """Ladder (rungs only, no rails) leaning against a platform; branch ``acp_origin_reconstruct_g1``, from the G1 ladder_climbing data (10 clips:
+    46 - 68 deg, rung distance 0.22 - 0.27 m, 1.50 m rungs, lowest rung 0.22 m, platform level with the top rung; the two top-out clips climb 6 - 7
+    rungs onto a 1.26 - 1.35 m platform, the eight long climbs reach the feet to 2.96 - 3.77 m without topping out). Level ``l`` (d = l / 9) has
+    ``LADDER_RUNGS_LEVEL0 + l`` rungs (6 ... 15), everything else is the same at every level (2026-12-02, user: the difficulty is the climb only):
+    ``LADDER_INCLINATION_DEG`` 54 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung.
+    Platform height 0.22 + (n - 1) x 0.202 m: 1.23 m (6 rungs) ... 3.05 m (15 rungs). The rungs are 4 cm square boxes (the data: 2 cm radius
+    cylinders; the arena has boxes only). ``rng`` is not used."""
     del rng
     level = int(round(d * (NUM_LEVELS - 1)))
-    n_rungs_want = LADDER_RUNGS_LEVEL0 + level
-    theta, pitch, length, first = math.radians(LADDER_INCLINATION_DEG), LADDER_PITCH, LADDER_RUNG_LENGTH, LADDER_FIRST_RUNG
-    height = first + n_rungs_want * pitch * math.sin(theta)  # the top rung one rung distance below the platform
-    x_t = LADDER_PLATFORM_X  # the rung line at the platform height
+    n = LADDER_RUNGS_LEVEL0 + level
+    theta, pitch, length = math.radians(LADDER_INCLINATION_DEG), LADDER_PITCH, LADDER_RUNG_LENGTH
+    height = ladder_height(n)
+    x_t = LADDER_PLATFORM_X  # the rung line at the platform height (= the top rung)
     x_b = x_t - height / math.tan(theta)
-    top_len = height / math.sin(theta)  # along the ladder, floor -> platform height
-    rail_len = top_len + LADDER_RAIL_ABOVE
+    top_len = height / math.sin(theta)  # along the ladder, floor -> top rung
     u = np.array([math.cos(theta), math.sin(theta)])
     boxes = [slab(-HX, HX), block(x_t + LADDER_EDGE, x_t + LADDER_EDGE + 3.5, -1.2, 1.2, 0.0, height)]
-    for s in (-1, 1):  # side rails 4 cm square
-        c = np.array([x_b, 0.0]) + u * rail_len / 2
-        boxes.append(Box(np.array([c[0], s * (length / 2 + LADDER_RAIL_OUT), c[1]]), np.array([rail_len / 2, 0.02, 0.02]), pitch_quat(-theta)))
-    for k in range(1, n_rungs_want + 1):  # rungs 4 cm square, downwards from the platform height: the k-th at k rung distances below it
+    for k in range(n):  # rungs 4 cm square, downwards from the top rung at the platform height
         c = np.array([x_b, 0.0]) + u * (top_len - k * pitch)
         boxes.append(Box(np.array([c[0], 0.0, c[1]]), np.array([0.02, length / 2, 0.02])))
     return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, 0.8))], [Patch((x_t + 1.8, 0.0, height), (0.9, 0.8))], foot=False,
                     stumble=False, slip=False, heading_any=False,
-                    params=dict(height=height, inclination_deg=LADDER_INCLINATION_DEG, rung_distance=pitch, rung_length=length, rungs=n_rungs_want,
-                                first_rung=height - n_rungs_want * pitch * math.sin(theta), top_rung_gap=pitch * math.sin(theta),
-                                rail_above=LADDER_RAIL_ABOVE, edge=LADDER_EDGE))  # fmt: skip
+                    params=dict(height=height, inclination_deg=LADDER_INCLINATION_DEG, rung_distance=pitch, rung_length=length, rungs=n,
+                                first_rung=height - (n - 1) * pitch * math.sin(theta), edge=LADDER_EDGE))  # fmt: skip
 
 
-LADDER_GOAL_MIN_RUNGS = 4
-"""ACP-unspecified (2026-12-05): rung count of a ladder's lowest training sub-goal (``goal_mdp``'s per-env goal-height curriculum,
-``ACP_S3_LADDER_GOAL``). 1 - 2 rungs (height <= ``LADDER_FIRST_RUNG`` + ``LADDER_PITCH`` x sin(65 deg) ~= 0.41 m) is within reach of a single
-unaided step (``box_ascent`` already trains stepping onto up to a 0.70 m box with no hands), so a low sub-goal would let the policy clear it
-without ever using the rails; 4 rungs (``LADDER_GOAL_MIN_HEIGHT`` ~= 1.11 m, well past that) needs the hands on the rails from the first
-sub-goal on, the same climbing gait as the full height."""
-LADDER_GOAL_MIN_HEIGHT = LADDER_FIRST_RUNG + LADDER_GOAL_MIN_RUNGS * LADDER_PITCH * math.sin(math.radians(LADDER_INCLINATION_DEG))
-"""Height [m] of the lowest training sub-goal: one rung-distance above the ``LADDER_GOAL_MIN_RUNGS``-th rung (the platform's own convention,
-one rung-distance above the top rung): 0.17 + 4 x 0.26 x sin(65 deg) ~= 1.11 m. Below every level's full height (level 0, 6 rungs: 1.58 m)."""
+LADDER_GOAL_MIN_RUNGS = 5
+"""ACP-unspecified: rung count of a ladder's lowest training sub-goal (``goal_mdp``'s per-env goal-height curriculum, ``ACP_S3_LADDER_GOAL``).
+A low sub-goal must not be reachable by stepping or climbing without the ladder: ``box_ascent`` trains up to 0.85 m and ``climb_over`` up to
+0.95 m, so the lowest sub-goal is the 5th rung (``LADDER_GOAL_MIN_HEIGHT`` = 1.03 m), below every level's platform (level 0, 6 rungs: 1.23 m)."""
+LADDER_GOAL_MIN_HEIGHT = ladder_height(LADDER_GOAL_MIN_RUNGS)
+"""Height [m] of the lowest training sub-goal: the height of the ``LADDER_GOAL_MIN_RUNGS``-th rung (the platform convention: level with the top
+rung): 0.22 + 4 x 0.25 x sin(54 deg) ~= 1.03 m."""
 
 
 def ladder_subgoal(height_full: torch.Tensor, frac: torch.Tensor) -> torch.Tensor:
     """Height [m] of a ladder's training sub-goal: linear interpolation from ``LADDER_GOAL_MIN_HEIGHT`` (``frac`` 0) to ``height_full``
     (``frac`` 1, the tile's own platform height). Clamped so the low end never exceeds ``height_full`` (irrelevant in practice: every level
-    has at least ``LADDER_RUNGS_LEVEL0`` = 6 rungs, above ``LADDER_GOAL_MIN_RUNGS``)."""
+    has at least ``LADDER_RUNGS_LEVEL0`` = 6 rungs, above ``LADDER_GOAL_MIN_RUNGS`` = 5)."""
     low = torch.minimum(torch.full_like(height_full, LADDER_GOAL_MIN_HEIGHT), height_full)
     return low + (height_full - low) * frac
 

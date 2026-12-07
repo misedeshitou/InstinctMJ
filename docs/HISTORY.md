@@ -33,7 +33,21 @@
 
 ### 2026-12-07
 
-#### G1 训练集 acp_origin_reconstruct_g1_v1 + Stage 3 训练场按数据的地形重新设计（f15c6d4、本提交）
+#### G1 训练集 v2 加梯子 + Stage 3 加回按 G1 数据设计的梯子地形（本提交）
+- 原因：用户 12-07：梯子数据已经修好（接触标注 14:26 重标、`ladder_60__variety_tilt4_115010` 删除），补进训练集和 Stage 3；不做短训练。
+- 改动：
+  - 数据集 `acp_origin_reconstruct_g1_v2`（5090D-17）：v1 的 8 类 + `ladder_climbing`（10 段），比例 1 : 1.5 : 1 : 2 : 1.2 : 2 : 1.5 : 0.5 : 2.5，295 段、285 地形，梯子时长占比 18.9 %（详见 `docs/datasets/g1_mix.md`）。`MOTION_FOLDER` 改成 v2。
+  - `ARENA_TYPES` 加回 `ladder`（共 10 种）。梯子按 G1 数据重新设计：倾角 65° → 54°（数据 46–68°，中位 53.5°），横档间距 0.26 → 0.25 m，最低一档 0.17 → 0.22 m，横档长 0.80 → 1.50 m，去掉扶手（数据没有，手抓横档），平台和最高一档齐平、紧贴其后 0.02 m（原来平台比最高一档高一个间距、扶手伸出平台 1 m）。每级还是只差横档数（6 → 15 根），平台高 1.23 → 3.05 m。
+  - 梯子子目标课程的最低高度 `LADDER_GOAL_MIN_RUNGS` 4 → 5 根（1.03 m），高于 box_ascent 0.85 m 和 climb_over 0.95 m，不爬梯子够不着。
+  - `check_goal_terrains.py` 的梯子断言改成新的平台约定。
+- 开关 / 默认：没有新开关；`ACP_S3_LADDER_GOAL` 照旧控制梯子子目标课程。
+- 验证（5090D-17，worktree `/data/miku/work/InstinctMJ-g1-s3`）：
+  - `check_goal_terrains`：190 个 tile 全部通过，梯子 10 级平台 1.231 → 3.052 m。
+  - `check_stage3`（GPU1，64 envs，v2 数据集）：训练场 100 个 tile 和 285 个参考 tile 不重叠，射线高度误差 3.6e-15 m，出生 / 目标点在表面上；梯子子目标随 success_ema 单调、最低 1.03 m、低于满高；高度图 95 % 误差 0（梯子 2.3 % 的点 > 5 cm，在横档边缘）；奖励公式、getup g_z、20 次跌倒终止 0 处不符；课程升降级、保留回放 0 处不符，全部 OK。
+  - 按用户要求不做短训练。
+- 实验效果：待补。
+
+#### G1 训练集 acp_origin_reconstruct_g1_v1 + Stage 3 训练场按数据的地形重新设计（f15c6d4、0a5e150）
 - 原因：用户 12-07 要求从 G1 动作库（miku_01_g1 = ACP G1 包）挑 8 类（stairs、climbing、steps、stepping_stones、gaps、balance_beams、ground_recovery、walking_running；梯子还在修，先不加）做训练集，按 stairs : climbing : steps : stepping_stones : gaps : balance_beams : recovery : walking_running = 1 : 1.5 : 1 : 2 : 1.2 : 2 : 1.5 : 0.5 的时长占比采样；Stage 3 地形按这些数据的地形重新设计，getup 加回。
 - 改动：
   - `merge_datasets.py --categories 目录=占比,...`（f15c6d4）：只取这些类别目录，每类一个权重使时长占比等于给定占比，记录 `dataset` / `category`。

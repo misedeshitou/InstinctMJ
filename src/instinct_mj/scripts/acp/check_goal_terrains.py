@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from instinct_mj.tasks.acp.goal_terrains import (
-    HX, HY, NUM_LEVELS, TERRAIN_TYPES, GoalArena, GoalArenaCfg, GoalTile, quat_to_mat, surface_height,
+    HX, HY, LADDER_FIRST_RUNG, NUM_LEVELS, TERRAIN_TYPES, GoalArena, GoalArenaCfg, GoalTile, ladder_height, quat_to_mat, surface_height,
 )  # fmt: skip
 
 STEP_UP, STEP_DOWN, STEP_REACH, GRID = 0.31, 1.0, 0.85, 0.1
@@ -112,8 +112,8 @@ def main() -> None:
     p0 = arena.tiles[TERRAIN_TYPES.index("ladder")][0].params
     for level in range(NUM_LEVELS):
         p = arena.tiles[TERRAIN_TYPES.index("ladder")][level].params
-        assert p["rungs"] == 6 + level and abs(p["first_rung"] - 0.17) < 1e-9 and abs(p["top_rung_gap"] - p0["top_rung_gap"]) < 1e-12, p  # one more rung per level
-        assert all(p[k] == p0[k] for k in ("inclination_deg", "rung_distance", "rung_length", "rail_above", "edge")), (p, p0)  # the same ladder at every level
+        assert p["rungs"] == 6 + level and abs(p["first_rung"] - LADDER_FIRST_RUNG) < 1e-9 and abs(p["height"] - ladder_height(p["rungs"])) < 1e-9, p  # one more rung per level, platform level with the top rung
+        assert all(p[k] == p0[k] for k in ("inclination_deg", "rung_distance", "rung_length", "edge")), (p, p0)  # the same ladder at every level
         v = arena.tiles[TERRAIN_TYPES.index("vault")][level].params
         assert 0.16 <= v["thickness"] <= 0.22 and 1.2 <= v["width"] <= 2.0, v
     v9 = arena.tiles[TERRAIN_TYPES.index("vault")][NUM_LEVELS - 1].params["height"]
