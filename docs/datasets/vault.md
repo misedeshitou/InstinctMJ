@@ -13,7 +13,7 @@
 
 - 云端：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_vault_yzq_stk4_v1`（`report.json`、`penetration.json`，无 README）。原始数据 `5090D-4:/data/miku/datasets/raw/yzq_stk4_climb_vault_20261203/`（`clips/` 214 个 npz 解开了软链接、`groups.json`、`terrain.json`、`SOURCE.json` 记录每条原来链接到 rp1_import_v1 / rp1_accept / rp1_paper_v1_ladder_fix 哪个目录；`src_vault/`）。
 - 日期：12-03 17:47。
-- 生成：`partymimic_to_acp --terrain-json ... --centre path`（1dce43f 新加 `--terrain-json`，非 0°/90° 的箱子带 quat 输出）+ `label_contacts --robot rp1`；合并脚本 `/data/miku/work/v20build/build_v20.sh`，worktree `/data/miku/work/InstinctMJ-climb`。
+- 生成：`partymimic_to_acp --terrain-json ... --centre path`（1dce43f 新加 `--terrain-json`，非 0°/90° 的箱子带 quat 输出）+ `label_contacts --robot rp1`；合并脚本 v20 训练集目录里的 `build_v20.sh`，worktree `InstinctMJ-climb`（代码 = 7578ffa，12-07 已删）。
 - 内容：yzq stk4 库的 "vault" 组：PARC reverse / dash / speed vault 27 段，PKO001/002/007/008/014 共 13 段。几乎不撑手。
 - 为什么：用户 12-03 要求"把 climb 和 vault 加入数据集"。
 - 规模：40 段。穿模（球近似）≤ 7.8 cm；速度尖峰没修。

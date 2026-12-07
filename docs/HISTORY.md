@@ -33,6 +33,16 @@
 
 ### 2026-12-07
 
+#### 5090D-17：清理 work/ 和 vault_contacts_backup_20261207
+- 原因：用户要求清理 `/data/miku` 顶层，只留在用的东西。
+- 删掉的：
+  - `vault_contacts_backup_20261207/`：83d5575 修手部接触之前 vault_yzq_full_v1 的 41 个 `.contacts.npz`，删掉后没法再回到修之前的标注。
+  - `work/` 里 21 个旧 worktree：从 5090D-4 拷来的，git 链接已经断了。删前逐个把 `src/` 和已 push 的提交对过：18 个完全一致；climb、vault 只多一个 meshes 资源软链；parkour-rp1 有一处没提交的改动（`acp_env_cfg.py` 的 nconmax/njmax/contact_sensor_maxmatch 128/700/128 → 256/1024/256，只在 12-05 启动就 OOM 的 `parkour_rp1_s1_nograsp` 里用过），一起丢掉。
+  - 诊断脚本和中间产物：stage3_diag（149 M mjb）、s1_analysis、sspit、rp1_stairs_getup_v1、terrain_coverage、tb_monitor、lafanobst，以及 start_*/restart_*.sh。
+  - `InstinctMJ-g1`、`InstinctMJ-g1-s3` 里的 pipe_smoke 日志（1.3 G）。
+- 保留：`InstinctMJ-g1`、`InstinctMJ-g1-s3`（G1 分支在用，39f3452 已 push）。`v16build`–`v23build` 的构建脚本训练集目录里本来就有一样的副本；只在 `work/` 里的 v17 `summary.py`、`glitch_ladder_mixamo.yaml`、`src_renamed/` 和 v18 `build_v18.log` 先放进对应训练集目录再删。`docs/datasets/` 里的路径引用跟着改。
+- 验证：删前确认没有进程在用；删后 `work/` 4.0 G → 143 M，`/data` 107 G → 103 G，`git worktree list` 正常，坏链还是那 2 条老的。
+
 #### 5090D-17：删掉 from_5090D-2、from_5090D-3
 - 原因：两份副本里的 datasets 和 runs 已经并进新布局（见下面「from_5090D-2/3 … 并进」一节），用户决定剩下只在 `from_*` 里的东西也不要了，整个删掉。
 - 删掉的独有内容：`ext/` 的 motionbricks（7.6 G，含下载的模型）和 human-humanoid-tools 上游副本（6.1 G）；`work/InstinctMJ-gpolicy/logs` 里的 3 个 smoke_pipe 训练（350 M）；`home/`、`work/` 下的分析产物和临时脚本（ctt_*、s1_analysis、stage3_diag、terrain_coverage、v16build–v23build、drift_probe、evalvid 等）。代码没有丢：所有 worktree 和仓库的 HEAD 都是已经 push 的提交（本地仓库都能找到；hhtools rp1-fixes 在 origin），工作区的改动只有 MUJOCO_LOG.TXT 这类日志。

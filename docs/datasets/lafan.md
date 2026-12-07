@@ -17,7 +17,7 @@
 
 ## lafan_v5（LAFAN 补障碍物）
 
-- 云端：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_lafan_v5`（FIX_NOTES、`obstacles.yaml`、`obstacles_takes/`）；复现脚本 `5090D-4:/data/miku/work/lafanobst/final/run_final.sh`。
+- 云端：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_lafan_v5`（FIX_NOTES、`obstacles.yaml`、`obstacles_takes/`）；复现脚本 `5090D-4:/data/miku/work/lafanobst/final/run_final.sh`（5090D-17 上的 `work/lafanobst` 12-07 已删）。
 - 日期：11-29 16:59。
 - 生成：`lafan_obstacles infer / build / check`（4343d27、462f397、c964a4d，渲染 5d7ae7b）：从 RP1 动作反推 obstacle take 里的箱子（112 段换成带箱子的地形，共 209 个长方体）。
 - 为什么：终止分析发现 109 段 LAFAN 参考人悬在空中（原本有障碍物，数据里没有），成功率只有 3%。

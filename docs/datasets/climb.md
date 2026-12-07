@@ -12,7 +12,7 @@
 
 - 云端：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_climb_yzq_v1`（`report.json`、`penetration.json`，无 README）。原始数据 `5090D-4:/data/miku/datasets/raw/yzq_stk4_climb_vault_20261203/`（`clips/`、`groups.json`、`terrain.json` 行格式 `[cx,cy,cz,hx,hy,hz,yaw]`、`SOURCE.json`、`src_climb/`），源头 `4090-16:/data/yzq/PartyMimic/data/motions/rp1_paper_v1_ladder60x6_stk4`（yzq 的 Stage 1 库，只读）。
 - 日期：12-03 17:47。
-- 生成：`partymimic_to_acp --terrain-json ... --centre path`（1dce43f；climb 里 81 条带旋转箱子，按 quat 输出）+ `label_contacts --robot rp1`；`/data/miku/work/v20build/build_v20.sh`，worktree `/data/miku/work/InstinctMJ-climb`。
+- 生成：`partymimic_to_acp --terrain-json ... --centre path`（1dce43f；climb 里 81 条带旋转箱子，按 quat 输出）+ `label_contacts --robot rp1`；v20 训练集目录里的 `build_v20.sh`，worktree `InstinctMJ-climb`（代码 = 7578ffa，12-07 已删）。
 - 内容：or_climb 53、PHP highclimb 40 / lowclimb 40（双手撑上 0.6–0.76 m 的箱子，台上走一段再下来）、PARC teaser / boxes / climbing_up_down_terrain 37、PKO 3、PHP loco 1。PHP 部分和 `php.md` 里 yzq 的 php_rp1_pack 同源。
 - 为什么：用户 12-03 要求"把 climb 和 vault 加入数据集"，补双手撑上箱的动作。
 - 规模：174 段。穿模（球近似）≤ 7.8 cm（转换报告里 `min_gap` −120 cm 是高度场测法的假象：脚贴箱子侧面）；速度尖峰没修（踝 ≤ 3.8、骨盆 ≤ 1.6 m/s，大多来自 or_climb）。

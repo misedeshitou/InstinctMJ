@@ -108,25 +108,25 @@ v3–v15 的占比都和 v2 相同（表里省略）。粗体 = 这一版改动�
 ### v20（12-03）
 - = v19 + yzq stk4 库的 climb 组（`climb_yzq_v1`，174 段）和 vault 组（`vault_yzq_stk4_v1`，40 段）。两个新来源各占一份 = parkour_v3 的总权重（199.7），各 10.6%；v19 的片段、权重、LAFAN 剔除、留出 take 全不变，新片段全部进 train。
 - 为什么：用户要求"把 climb 和 vault 加入数据集"，补双手撑上箱、撑越的动作。
-- 构建：`/data/miku/work/v20build/build_v20.sh`（目录里有一份），worktree `/data/miku/work/InstinctMJ-climb`；check_tile_fit 通过。调占比改 build_v20.sh 里的 SHARE 后重建。
+- 构建：训练集目录里的 `build_v20.sh`，worktree `InstinctMJ-climb`（代码 = 7578ffa；12-07 起 `work/v*build` 和这些 worktree 都已删除，构建脚本只留训练集目录里那份）；check_tile_fit 通过。调占比改 build_v20.sh 里的 SHARE 后重建。
 - 状态：未定稿（没 README、没打包、只在 5090D-4）。
 
 ### v19（12-03）
 - = v18 + `vault_yzq_full_v1`（41 段整条撑越，全部进 train），总权重 = parkour_v3（每段 4.870658），其他份额 ×6.6/7.6，vault 13.4%。
 - 为什么：用户要求把撑越数据加进训练集；Stage 3 vault 地形需要手撑的参考。
 - 已知问题：vault 段过箱穿模、速度尖峰没修（build 里 fix_start_glitch check 是 `|| true`）。
-- 构建：`/data/miku/work/v19build/build_v19.sh`，worktree `/data/miku/work/InstinctMJ-vault`。状态：未定稿。
+- 构建：训练集目录里的 `build_v19.sh`，worktree `InstinctMJ-vault`（代码 = 0ca91b0，已删）。状态：未定稿。
 
 ### v18（12-03）
 - = v16 只把梅花桩换成 `stepstones_v13`（坑底 1.5 m → 0.15 m，浅坑）；片段、动作、权重、LAFAN 剔除、留出都同 v16，只有 37 个梅花桩地形不同。（v17 没训练，所以基于 v16。）
 - 为什么：梅花桩成功率最低，多是掉坑；用户要求训练数据里的梅花桩改为浅坑。
-- 构建：`/data/miku/work/v18build/build_v18.sh`，worktree `/data/miku/work/InstinctMJ-shallow`。状态：未定稿。
+- 构建：训练集目录里的 `build_v18.sh`（+ `build_v18.log`），worktree `InstinctMJ-shallow`（代码 = efd9202，已删）。状态：未定稿。
 
 ### v17（12-03，没训练）
 - = v16 把 `ladder_v5` 换成 `ladder_mixamo_v1`（14 段，每段权重 14.264069，梯子仍 15.5%）；留出 incl_one_x2 和它的镜像。
 - 为什么：用户要求用 Mixamo _fix 梯子数据替换 Stage 1 的梯子数据，新做一版、旧版保留。
 - 问题：梯子 14 段全部过不了 body 速度尖峰检查（骨盆最高 6.1 m/s），等用户决定；MOTION_FOLDER 没切过来。
-- 构建：`/data/miku/work/v17build/build_v17.sh`，worktree `/data/miku/work/InstinctMJ-v17` @4cfa351。
+- 构建：训练集目录里的 `build_v17.sh`（12-07 把 `summary.py`、`glitch_ladder_mixamo.yaml`、`src_renamed/` 也一起放进去了），worktree `InstinctMJ-v17` @4cfa351（已删）。
 
 ### v16（12-02，定稿）
 - = v15，stairs_v1 每段权重减半（1.762032 → 0.881016，4.5% → 2.3%），其他份额相应略升。

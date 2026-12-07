@@ -25,7 +25,7 @@
 
 - 云端：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_ladder_mixamo_v1`（README、`build_v17.sh`、`glitch_check.yaml`）。原始 _fix 集 `5090D-4:/data/miku/datasets/raw/rp1_ladder_mixamo_v1_fix` = `5090D-3:/data/miku/datasets/raw/rp1_ladder_mixamo_v1_fix`（11-30 15:49，sha256 一致，用户提供；RP1 28 DoF 机器人空间 + terrain.json，已过 QA、做过悬空修正）。
 - 日期：12-03 13:08（5090D-3 上的同源 ladder_v3 是 12-01 15:21，32d007f）。
-- 生成：`mixamo_ladder_raw_to_acp`（28 → 24 DoF，只留腕 roll）+ `label_contacts --robot rp1`，InstinctMJ 4cfa351（worktree `/data/miku/work/InstinctMJ-v17`）；mxl_* 改名 ladder_mixamo_*，group `ladder_mixamo`。
+- 生成：`mixamo_ladder_raw_to_acp`（28 → 24 DoF，只留腕 roll）+ `label_contacts --robot rp1`，InstinctMJ 4cfa351（worktree `InstinctMJ-v17`，12-07 已删）；mxl_* 改名 ladder_mixamo_*，group `ladder_mixamo`。
 - 相对 ladder_v5：完全不同的来源——7 个 Mixamo 动作 + 镜像（倾斜单/双段、竖直中段/到顶），横杆是方盒、立柱是倾斜方盒；**没有走近梯子和上平台**。
 - 为什么：用户要求用桌面上的 `rp1_ladder_mixamo_v1_fix` 替换 Stage 1 的梯子数据，新做一版，旧版保留。
 - 规模：14 段，2720 帧 / 54.4 s，50 Hz。
@@ -52,7 +52,7 @@
 
 ## 流水线 v9（未转训练格式）
 
-- 云端：`5090D-4:/data/miku/datasets/acp_rp1_work/ladder/ladder_<组>_v9`，QA `qa_v9`，渲染 `render_v9`；worktree `5090D-4:/data/miku/work/InstinctMJ-ladder9`。
+- 云端：`5090D-4:/data/miku/datasets/acp_rp1_work/ladder/ladder_<组>_v9`，QA `qa_v9`，渲染 `render_v9`；worktree `5090D-4:/data/miku/work/InstinctMJ-ladder9`（代码 = 34e30ae，5090D-17 上的副本 12-07 已删）。
 - 日期：12-02 01:32–01:37。
 - 生成：复用 v7 的 ext，`build_group.sh EXT_FROM=… MOUNT=stair TOP_ARGS="--edge 0.10 --plat-shift 0.10"`（cdf7b48、5689caa），`HANDS=capsule`。
 - 相对 v7：上梯改成站定后台阶式一步踏上第一根横档（`mount_stair.py`）；平台前沿 0.15 → 0.10 m，上平台参考整体向梯子挪 0.10 m；站定时手臂自然下垂。去掉 5 段第二只脚很早离地、合成不出来的。

@@ -15,7 +15,7 @@
 
 - 云端：`5090D-4:/data/miku/datasets/acp/acp_motions_rp1_stepstones_v13`（没有 README，参数在 `stepstones_shallow_pit.yaml`）。
 - 日期：12-03 13:38。
-- 生成：`stepstones_shallow_pit --data stepstones_v10 --depth 0.15`（82988b3），worktree `5090D-4:/data/miku/work/InstinctMJ-shallow`。
+- 生成：`stepstones_shallow_pit --data stepstones_v10 --depth 0.15`（82988b3），worktree `5090D-4:/data/miku/work/InstinctMJ-shallow`（代码 = efd9202，5090D-17 上的副本 12-07 已删）。
 - 相对 v10：动作不动，**坑底从平台顶面下 1.5 m 抬到 0.15 m**，平台和石头柱改成立在新坑底上，平面范围和顶面不变。石头比新坑底高 0.17–0.28 m，参考动作离新坑底 ≥ 0.134 m。
 - 为什么：用户要求"训练数据里的梅花桩改为浅坑"；梅花桩成功率最低，多是踩空掉进 1.5 m 深坑直接终止。Stage 3 的程序地形 double_stones 等仍是 1.5 m 坑（goal_terrains.PIT_DEPTH），没改。
 - 规模：37 段，同 v10。
