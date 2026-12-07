@@ -21,7 +21,7 @@ Construction (``ACPRunner.setup_training``)::
         is_goal=...,                           # (N,) bool, goal-reaching env (Stage 3) vs reference-following env
         phase=phase1,                          # (N,) reference progress in [0, 1] (clip fraction) at s1, reference envs
         goal_xy=..., goal_dz=...,              # (N,) horizontal distance / |dz| of the base to the goal at s1, goal envs
-        work_power=...,                        # (N,) optional, sum_j max(tau_j qd_j, 0) * dt of this control step, goal envs
+        work_power=...,                        # (N,) optional, sum_j max(tau_j qd_j, 0) * dt of this control step, goal envs (summed until 0.2 m)
         terrain_type=..., tile=...,            # (N,) long, goal envs: terrain curriculum type and tile of the episode
     )
     if len(done_ids) > 0:                      # ``done`` of any kind: terminated, timeout, end of the clip
@@ -95,6 +95,7 @@ class Episode:
     """First step index (episode time) within 0.2 m of the goal horizontally, -1 if none."""
     init_xy: float
     work: float
+    """Goal episodes: positive mechanical work of the steps before ``near_idx`` (the supervised segment; the whole episode if ``near_idx`` is -1)."""
     terrain_type: int
     tile: int
     num_steps: int
@@ -206,7 +207,10 @@ class EpisodeRecorder:
         self.near_idx = torch.where(is_goal & (self.near_idx < 0) & (goal_xy <= GOAL_TRUNCATE_DIST), c, self.near_idx)
         self.work = torch.where(first, torch.zeros_like(self.work), self.work)
         if work_power is not None:
-            self.work = self.work + torch.where(is_goal, work_power.to(self.device, torch.float32), torch.zeros_like(self.work))
+            # only the steps of the supervised segment (``Episode.segment``: before the first step within GOAL_TRUNCATE_DIST): ``near_idx`` is
+            # already updated, so the step that reaches 0.2 m and the standing after it until the time-out do not count
+            before = is_goal & (self.near_idx < 0)
+            self.work = self.work + torch.where(before, work_power.to(self.device, torch.float32), torch.zeros_like(self.work))
         # stored segment: the first T steps
         rows = (c < self.T).nonzero(as_tuple=False).squeeze(-1)
         if len(rows) > 0:
