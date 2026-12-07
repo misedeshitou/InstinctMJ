@@ -37,7 +37,7 @@
 - 原因：用户要求 datasets 下只留训练数据和定稿版本。
 - 删掉的（87 项，4.3 G）：没定稿的合并集 v1–v7、v9、v12、v17–v22 及其 `_train`/`_holdout`/`_pits`，v23 的切分变体，`v25__prev`（坏链），加 amass_stairs 之前的 6 个旧合并集；弃用或被取代、且不被保留合并集引用的来源版本（`rp1_50hz`、`rp1_smoke`、`beam_smoke_v0`、`beam_v1/v4`、`amass_stairs_v1`、`ladder_v3/v4`、`ladder_mixamo_v1`、`lafan_v1/v2/v5`、`stepstones_v5/v8/v9/v11`、`vault_yzq_v1`、`exp_v16_*`）；`acp/acp` 自指软链。外层删 `amass-smplh-kit_rp1_slope` 和 v8、`lafan1_g1_unitree` 两条兼容软链，`amass-smplh-kit_rp1_stairs` 搬到 `miku_lib/raw_datasets/`。
 - 保留：v8、v10、v11、v13–v16、v23、v24、v24_pits、v25 和它们软链到的全部来源版本，其他定稿来源版本，G1 分支数据，`parkour_rp1_v1_train`（用户要求保留）。
-- 留底：删的目录里非 npz 的小文件（322 个）打包在 `5090D-17:/data/miku/miku_lib/_archive/acp_deleted_versions_meta_20261207.tar.zst`；动作和地形没有副本，用这些版本训练的旧 checkpoint 没法再在原数据上评测。
+- 留底：无。删的目录里非 npz 的小文件（322 个，build 脚本 / metadata / README）先打过包，随后用户要求把包也删了；所以这些版本的构建脚本和 metadata 也不在了，用这些版本训练的旧 checkpoint 没法再在原数据上评测。
 - 验证：删前扫了全机 5.7 万条软链，保留的东西都不指向删除清单；删后全机 0 条坏链（原来 `v25__prev` 的 2 条也没了）；v24 / v24_pits（1618 个 npz）、v25（1294）、v16（1190）、v8（1914）、`acp_origin_reconstruct_g1_v2`（590）、`instinctmj_parkour_rp1_train` / `parkour_rp1_v1_train`（1722）都能完整读到。`datasets/` 6.2 G → 1.8 G。
 
 #### 5090D-17：清理 work/ 和 vault_contacts_backup_20261207
