@@ -33,6 +33,17 @@
 
 ### 2026-12-07
 
+#### 数据集新布局：代码改读新路径，训练拒绝草稿和退役版本（8214dcd；G1 分支 51570ea）
+- 原因：5090D-17 的数据集按用户批准的新规则（`datasets/instinctmj/{parts,sets,_drafts,_archive}`，每个版本一层目录）用硬链接并排建好了，代码要先改读新路径，旧的 `acp/` 才能删；另外要保证正式训练不会误读草稿或退役版本。
+- 改动：
+  - rp1 默认 `MOTION_FOLDER` = `~/Datasets/sets/rp1_main/v24`（= 旧 `..._amassstairs_v24`，同一批文件）。G1 分支 `acp_origin_reconstruct_g1` 的 = `~/Datasets/sets/g1_main/v2`（= 旧 `acp_origin_reconstruct_g1_v2`）。
+  - 新增 `tasks/acp/dataset_zone.check_dataset_zone`：G1 / RP1 ACP 配置的 `motion_folder()` 取到的数据集路径（跟随软链）落在 `_drafts/` 或 `_archive/` 下就报错。G1 分支没加这个检查。
+  - `record_rollouts --out-root` 默认从 `~/Datasets/acp/rollouts` 改成 `~/InstinctMJ/logs/rollouts`（产出不放 datasets）。
+- 开关 / 默认：默认拒绝；`ACP_ALLOW_DRAFT=1` 放行（调试、评测，或在原数据上评测旧 checkpoint）。`launch.sh` 的 debug / eval 模式自动设这个变量的改动还没做。
+- 验证：5090D-17 上 `check_dataset_zone` 对 `sets/`、`parts/`、平铺旧路径放行，对 `_drafts/`、`_archive/`（包括经过 `~/Datasets` 软链）报错，设了 `ACP_ALLOW_DRAFT=1` 都放行；`~/InstinctMJ` 拉到 8214dcd 后配置 import 得到新路径、读到 720 条；`ACP_DATASET` 指向草稿 v26 时 import 报错。短训练冒烟：`launch.sh --mode debug 5090D-17 GPU0`，`Instinct-ACP-Track-RP1-v1`，256 env、30 轮，加载 720 条动作，`params/env.yaml` 记的路径是 `sets/rp1_main/v24`，30 轮正常跑完（前 500 轮只训世界模型，`pi nan` 和以前的冒烟一样）；冒烟的 run 目录随后删了。G1 分支：`work/InstinctMJ-g1` 拉到 51570ea，配置 import 得到 `sets/g1_main/v2`，295 条动作文件都在。
+- 实验效果：不影响训练结果（数据文件不变）。
+- 还没做：`mds` / `ds_guard` 工具、`launch.sh` / `fleet_guard` / `deploy.sh` 改动、其他机器、删旧 `acp/`、新旧名对照文档。`work/InstinctMJ-g1-s3`（固定在 39f3452）还读旧路径。
+
 #### 删掉没拉回的 run 和 kneeClimbStep1；v25 定稿
 - 原因：整理数据管理（会话「数据管理建议」）时盘点出 4090-48-1 / 4090-48-4 上一批没拉回 5090D-17 的 run，用户决定直接删；`20251116_50cm_kneeClimbStep1`（上游 supermimic-v0.1 的 G1 示例数据，perceptive shadowing 的默认 `MOTION_FOLDER`，我们从没用它训练过）用户决定删掉。v25 用户定为定稿。
 - 删掉的 run（没有副本）：
