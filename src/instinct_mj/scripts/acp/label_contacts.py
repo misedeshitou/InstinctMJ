@@ -93,8 +93,14 @@ HAND_BODIES = ("left_hand", "right_hand")
 D_ON = 0.03  # feet: stance feet of retargeted motions hover ~1-2 cm, a static foot within d_on / d_off is a contact
 D_OFF = 0.05
 D_TOUCH = 0.015  # ACP-unspecified: closer than this a body touches (counts even while sliding)
-D_ON_BODY = 0.015  # ACP-unspecified: knees, pelvis, elbows, hands
-D_OFF_BODY = 0.05  # ACP-unspecified: stays on while a kneeling knee / propping hand hovers up to 5 cm (retargeting); entry stays at d_on_body
+D_ON_BODY = 0.015  # ACP-unspecified: knees, pelvis, elbows
+D_OFF_BODY = 0.05  # ACP-unspecified: stays on while a kneeling knee hovers up to 5 cm (retargeting); entry stays at d_on_body
+D_ON_HAND = 0.05  # ACP-unspecified: hands only. d_on_body's 1.5 cm entry missed about half of vaulting's hand touches: the
+# retargeted RP1 geometry never gets closer to the box than a few cm (median ~3 cm, up to ~6-10 cm for a handful) where the
+# shipped G1 dataset's own labels do have contact - a retargeting reach shortfall, not a labeling-threshold bug, so this is a
+# stand-in for fixing the retargeting gap itself. Checked against the G1 labels at 5 cm: recovers 52 of the 67 real misses,
+# plus 5 new touches (dmin 0.6-3.6 cm) the G1 labels do not have - plausible real brief touches, not implausible near-misses.
+D_OFF_HAND = 0.06  # ACP-unspecified: trial value, see D_ON_HAND; kept above D_ON_HAND for the hysteresis to make sense
 V_MAX = 0.5  # m/s, the paper's slip speed (contact-slip penalty)
 MOVE_FRAMES = 3
 SKID_FRAMES = 5  # ACP-unspecified: a touching body may slide this many frames before / after it sticks
@@ -561,9 +567,11 @@ class ContactLabeler:
         num_frames, num_bodies = min_dist.shape
         foot = np.array([b in FOOT_BODIES for b in CONTACT_BODIES])
         hand = np.array([b in HAND_BODIES for b in CONTACT_BODIES])
-        d_on = np.where(foot, params["d_on"], params["d_on_body"])
-        d_off = np.where(foot, params["d_off"], params["d_off_body"])
+        d_on = np.where(foot, params["d_on"], np.where(hand, params["d_on_hand"], params["d_on_body"]))
+        d_off = np.where(foot, params["d_off"], np.where(hand, params["d_off_hand"], params["d_off_body"]))
         min_duration = np.where(foot, params["min_duration_foot"], np.where(hand, params["min_duration_hand"], params["min_duration"]))
+        # d_touch (true "glued" distance, gates the moving-frame and drag-bypass exceptions) stays d_on_body even for hands:
+        # d_on_hand only widens the entry distance for the retargeting reach shortfall, it is not evidence of a tight glue
         d_touch = np.where(foot, params["d_touch"], params["d_on_body"])
         flag = contact_segments(
             min_dist, speed, framerate, d_on, d_off, params["v_max"], min_duration, params["move_frames"],
@@ -604,7 +612,8 @@ class ContactLabeler:
 def default_params(**overrides) -> dict:
     """Labeling parameters (stored in the sidecar as json)."""
     params = dict(
-        d_on=D_ON, d_off=D_OFF, d_touch=D_TOUCH, d_on_body=D_ON_BODY, d_off_body=D_OFF_BODY, v_max=V_MAX, move_frames=MOVE_FRAMES,
+        d_on=D_ON, d_off=D_OFF, d_touch=D_TOUCH, d_on_body=D_ON_BODY, d_off_body=D_OFF_BODY, d_on_hand=D_ON_HAND,
+        d_off_hand=D_OFF_HAND, v_max=V_MAX, move_frames=MOVE_FRAMES,
         skid_frames=SKID_FRAMES, min_duration=MIN_DURATION, min_duration_foot=MIN_DURATION_FOOT, min_duration_hand=MIN_DURATION_HAND,
         min_normal_z=MIN_NORMAL_Z, simplified_collision=False, robot="g1",
         speed_quantile=SPEED_QUANTILE, support=True, support_d=SUPPORT_D, support_margin=SUPPORT_MARGIN, quasi_static_v=QUASI_STATIC_V, quasi_static_a=QUASI_STATIC_A,
