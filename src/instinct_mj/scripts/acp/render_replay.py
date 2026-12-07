@@ -80,8 +80,10 @@ FONT = ImageFont.load_default(size=15)
 FONT_BIG = ImageFont.load_default(size=22)
 GROUND_RGBA, BLOCK_RGBA = [0.55, 0.57, 0.6, 1], [0.62, 0.47, 0.32, 1]
 GHOST_RGBA = np.array([0.2, 0.85, 0.3, 0.32], dtype=np.float32)
-FEET, HANDS = (3, 4), (7, 8)  # CONTACT_BODIES indices
-LIMB_NAMES = {3: "L foot", 4: "R foot", 7: "L hand", 8: "R hand"}
+FEET, HANDS, KNEES, ELBOWS, PELVIS = (3, 4), (7, 8), (0, 1), (5, 6), (2,)  # CONTACT_BODIES indices
+ALL_LIMBS = (*KNEES, *FEET, *ELBOWS, *HANDS, *PELVIS)
+LIMB_NAMES = {0: "L knee", 1: "R knee", 2: "pelvis", 3: "L foot", 4: "R foot", 5: "L elbow", 6: "R elbow", 7: "L hand", 8: "R hand"}
+LIMB_SUFFIX = {0: "knee_link", 1: "knee_link", 3: "ankle_roll_link", 4: "ankle_roll_link", 5: "elbow_link", 6: "elbow_link", 7: "wrist_link", 8: "wrist_link"}
 
 meta = yaml.safe_load(open(os.path.join(args.dataset, "metadata.yaml")))
 terrains = {t["terrain_id"]: t for t in meta["terrains"]}
@@ -123,8 +125,9 @@ ref_cols = [list(ref["joint_names"]).index(n) for n in robot_joints]
 fps = float(ref["framerate"])
 T_ref = len(ref["joint_pos"])
 coll = [g for g in range(m.ngeom) if m.geom_contype[g] and m.geom_bodyid[g] != 0]
-limb_geoms = {k: [g for g in coll if m.body(m.geom_bodyid[g]).name.startswith(("left" if k in (3, 7) else "right")) and
-                  m.body(m.geom_bodyid[g]).name.endswith("ankle_roll_link" if k in FEET else "wrist_link")] for k in (*FEET, *HANDS)}
+limb_geoms = {k: [g for g in coll if m.body(m.geom_bodyid[g]).name.startswith("left" if k in (0, 3, 5, 7) else "right") and
+                  m.body(m.geom_bodyid[g]).name.endswith(LIMB_SUFFIX[k])] for k in (*KNEES, *FEET, *ELBOWS, *HANDS)}
+limb_geoms[PELVIS[0]] = [g for g in coll if m.geom(g).name == "pelvis_collision"]
 body_geoms = [g for g in coll if not any(g in v for v in limb_geoms.values())]
 assert all(limb_geoms.values()), {k: len(v) for k, v in limb_geoms.items()}
 
@@ -261,7 +264,7 @@ def render_episode() -> None:
     stride = max(1, int(round(args.speed / (25 * dt))))  # control steps per video frame
     ended = info.get("ended_by", [])
     reached = info.get("reached_end", False)
-    limbs = (*FEET, *HANDS) if is_ladder else FEET
+    limbs = ALL_LIMBS
     e_foot_max = e["e_foot"].max(-1)
     # ankle velocity spike of the reference per step (as in reference mode, from the recorded reference ankles)
     ank = e["ref_link_pos"][:, list(FEET)]
@@ -336,12 +339,12 @@ def render_episode() -> None:
                  (f"pelvis xy err {e['e_xy'][s]:.2f} m  (base_xy_too_far > {t_xy})", col(e["e_xy"][s], t_xy)),
                  (f"foot err L {ef[0]:.2f}  R {ef[1]:.2f} m  (foot_pos_too_far > {t_foot})", col(ef.max(), t_foot)),
                  (f"tilt err {e['e_pg'][s]:.2f}  (base_pg_too_far > {t_pg})", col(e["e_pg"][s], t_pg))]
-        if is_ladder:
-            hp = [float(np.linalg.norm(e["link_pos"][s, k] - e["ref_link_pos"][s, k])) for k in HANDS]
-            lines.append((f"hand err L {hp[0]:.2f}  R {hp[1]:.2f} m  (no termination)", white))
+        hp = [float(np.linalg.norm(e["link_pos"][s, k] - e["ref_link_pos"][s, k])) for k in HANDS]
+        lines.append((f"hand err L {hp[0]:.2f}  R {hp[1]:.2f} m  (no termination)", white))
         if has_force:
             fz = np.linalg.norm(e["contact_force"][s], axis=-1)
-            lines.append((f"terrain force [N] knee L {fz[0]:.0f} R {fz[1]:.0f}  foot L {fz[3]:.0f} R {fz[4]:.0f}" + (f"  hand L {fz[7]:.0f} R {fz[8]:.0f}" if is_ladder else ""),
+            lines.append((f"terrain force [N] knee L {fz[0]:.0f} R {fz[1]:.0f}  foot L {fz[3]:.0f} R {fz[4]:.0f}  "
+                          f"elbow L {fz[5]:.0f} R {fz[6]:.0f}  hand L {fz[7]:.0f} R {fz[8]:.0f}",
                           (255, 200, 80) if max(fz[0], fz[1]) > 20 else white))
         lines.append(("contacts robot/ref  " + "  ".join(f"{LIMB_NAMES[k]} {int(e['contact'][s, k] > 0.5)}/{int(e['ref_contact'][s, k] > 0.5)}" for k in limbs), white))
         first = info.get("first_exceeded_s") or {}
@@ -410,7 +413,7 @@ def render_episode() -> None:
 def render_reference() -> None:
     T = T_ref
     flags = contacts["contact_flag"] if contacts is not None else np.zeros((T, 9))
-    limbs = (*FEET, *HANDS) if is_ladder else FEET
+    limbs = ALL_LIMBS
     dist = np.zeros((T, 9))
     where = np.full((T, 9), -1)
     body_pen = np.zeros(T)
