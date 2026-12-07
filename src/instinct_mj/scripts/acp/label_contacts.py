@@ -39,10 +39,13 @@ contacts still carry a normal force).
      (speed >= v_max for at least ``move_frames`` consecutive frames: shorter bursts are finite-difference noise) are dropped
      unless the body touches (min_dist < d_touch: a foot skidding into a take-off still pushes on the ground) within
      ``skid_frames`` of a static frame of the same segment (friction brings a sliding contact to rest; a foot dragged through
-     the floor by a defective clip never sticks and is not a support);
+     the floor by a defective clip never sticks and is not a support) - for hands only, a segment with no static frame is
+     still kept if it stayed within ``d_touch`` the whole time (a vault push-off can stay glued to the surface while sliding
+     along it faster than ``v_max`` the entire touch; that is still a loaded contact, not dragging - feet keep the strict
+     rule, where a never-sticking segment is a defective clip dragging a foot through the floor);
      optionally contacts whose terrain normal has z < ``min_normal_z`` (cannot carry weight); then segments shorter than
      ``min_duration`` seconds are dropped (paper: shorter than ten 50 Hz steps; feet and hands: ``min_duration_foot`` /
-     ``min_duration_hand``, a hand planted on a box in a vault touches for ~0.1 s). Feet use their own d_on / d_off
+     ``min_duration_hand``, a vault push-off can plant for as little as 2 frames @ 50 Hz). Feet use their own d_on / d_off
      (some retargeted stance feet hover 1-2 cm; steps and take-offs are short); the other bodies use tighter distances, otherwise a
      shank hovering a few cm above the ground next to a planted foot reads as a knee contact.
   6. Support completion (``support``; the labeled distances alone miss the supports of a prone / kneeling / crawling robot: retargeting
@@ -97,7 +100,8 @@ MOVE_FRAMES = 3
 SKID_FRAMES = 5  # ACP-unspecified: a touching body may slide this many frames before / after it sticks
 MIN_DURATION = 0.2  # paper: ten 50 Hz steps
 MIN_DURATION_FOOT = 0.08  # ACP-unspecified: take-offs / quick steps touch for ~0.1 s
-MIN_DURATION_HAND = 0.08  # ACP-unspecified: a hand planted on a box during a vault touches for ~0.1 s
+MIN_DURATION_HAND = 0.04  # ACP-unspecified: a fast vault push-off can plant for as little as 2 frames @ 50 Hz (verified
+# against the shipped G1 dataset's own contact labels: 0.08 s dropped touches most of its own annotators kept)
 MIN_NORMAL_Z = None  # ACP-unspecified: None keeps contacts on vertical faces (bracing a knee / hand against a wall)
 SPEED_QUANTILE = 0.2
 STEEP_NORMAL_Z = 0.2  # statistics only: contacts on faces steeper than this (walls, undersides) are counted in the summary
@@ -139,6 +143,7 @@ def contact_segments(
     min_normal_z: float | None = None,
     d_touch=0.0,
     skid_frames: int = SKID_FRAMES,
+    allow_drag=False,
 ) -> np.ndarray:
     """Contact flags from min distance and contact speed, over axis 0 (works for (T,) and (T, B) arrays).
 
@@ -146,9 +151,12 @@ def contact_segments(
     contact that was dropped while moving must enter below ``d_on`` again), then the moving frames are dropped (``speed >= v_max`` for at least
     ``move_frames`` consecutive frames; first/last frame exempt) unless the body touches (``min_dist < d_touch``: a sliding
     contact still carries a normal force, only a hovering one does not) - sliding frames only within ``skid_frames`` of the
-    segment's static frames (skid into a stance / push-off; a segment that never sticks is dragged, not supported) -, then frames with ``normal_z < min_normal_z`` (if
-    given), then segments shorter than ``min_duration`` seconds are discarded. For (T, B) input, ``d_on`` / ``d_off`` /
-    ``min_duration`` / ``d_touch`` may be per-body sequences.
+    segment's static frames (skid into a stance / push-off; a segment that never sticks is dragged, not supported), unless
+    ``allow_drag`` and the whole segment stayed within ``d_touch`` (a hand push-off can stay glued to the surface while
+    sliding without ever slowing below ``v_max``: still a loaded contact, not dragging - kept opt-in per body since for feet
+    a segment that never sticks genuinely is a defective clip dragging a foot through the floor) -, then frames with
+    ``normal_z < min_normal_z`` (if given), then segments shorter than ``min_duration`` seconds are discarded. For (T, B)
+    input, ``d_on`` / ``d_off`` / ``min_duration`` / ``d_touch`` / ``allow_drag`` may be per-body sequences.
     """
     min_dist = np.asarray(min_dist, dtype=np.float64)
     if min_dist.ndim == 2:
@@ -158,7 +166,7 @@ def contact_segments(
                 contact_segments(
                     min_dist[:, i], np.asarray(speed)[:, i], framerate, per(d_on, i), per(d_off, i), v_max, per(min_duration, i),
                     move_frames, None if normal_z is None else np.asarray(normal_z)[:, i], min_normal_z, per(d_touch, i),
-                    skid_frames,
+                    skid_frames, per(allow_drag, i),
                 )
                 for i in range(min_dist.shape[1])
             ],
@@ -182,11 +190,14 @@ def contact_segments(
         flag[t] = state
     flag &= ~moving | (min_dist < d_touch)
     # a sliding contact is a skid into / out of a sticking one (friction brings the body to rest): keep the moving frames of a
-    # segment only within ``skid_frames`` of its static frames, a segment without a static frame (dragging) is no support
+    # segment only within ``skid_frames`` of its static frames, a segment without a static frame (dragging) is no support -
+    # unless ``allow_drag`` and every frame of it stayed within ``d_touch`` the whole time (verified against the shipped G1
+    # dataset's own hand contact labels, which keep these as contact)
     for start, end in _runs(flag):
         static = np.nonzero(sticks[start:end])[0]
         if static.size == 0:
-            flag[start:end] = False
+            if not (allow_drag and (min_dist[start:end] < d_touch).all()):
+                flag[start:end] = False
             continue
         gap = np.abs(np.arange(end - start)[:, None] - static[None]).min(axis=1)
         flag[start:end] &= gap <= skid_frames
@@ -556,7 +567,7 @@ class ContactLabeler:
         d_touch = np.where(foot, params["d_touch"], params["d_on_body"])
         flag = contact_segments(
             min_dist, speed, framerate, d_on, d_off, params["v_max"], min_duration, params["move_frames"],
-            normal[..., 2], params["min_normal_z"], d_touch, params["skid_frames"],
+            normal[..., 2], params["min_normal_z"], d_touch, params["skid_frames"], hand,
         )  # fmt: skip
         added = np.zeros_like(flag)
         status = np.full(num_frames, SUPPORT_NOT_CHECKED, dtype=np.int8)
@@ -566,7 +577,7 @@ class ContactLabeler:
             if added.any():  # the added bodies enter like touching ones: hysteresis, moving frames and minimum duration as for any contact
                 flag = contact_segments(
                     np.where(added, 0.0, min_dist), speed, framerate, d_on, d_off, params["v_max"], min_duration, params["move_frames"],
-                    normal[..., 2], params["min_normal_z"], d_touch, params["skid_frames"],
+                    normal[..., 2], params["min_normal_z"], d_touch, params["skid_frames"], hand,
                 )  # fmt: skip
         contact_pos = np.where(flag[..., None], pos, 0.0)
         onset = np.zeros_like(contact_pos)
