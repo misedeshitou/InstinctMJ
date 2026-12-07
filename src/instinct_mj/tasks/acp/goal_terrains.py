@@ -40,12 +40,18 @@ FORWARD_HEADING_RANGE = 0.5
 
 TERRAIN_TYPES = (
     "platform", "stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down", "walkup_platform", "gap", "beam", "pallets",
-    "double_stones", "discrete_platforms", "box_ascent", "box_descent", "uneven_climb", "ladder", "vault", "getup",
+    "double_stones", "discrete_platforms", "box_ascent", "box_descent", "uneven_climb", "ladder", "vault", "stepping_stones", "climb_over",
+    "getup",
 )  # fmt: skip
 NUM_TYPES = len(TERRAIN_TYPES)
-ARENA_TYPES = tuple(t for t in TERRAIN_TYPES if t != "getup")
-"""The terrain types of the training arena (``GoalArenaCfg.types``): all but ``getup`` (user decision 2026-12-02: no get-up reference motion in the
-RP1 data since v9, so the tracker has never seen lying down / standing up; the get-up builder stays, ``GoalArenaCfg(types=TERRAIN_TYPES)`` brings it back)."""
+ARENA_TYPES = ("stairs_up", "stairs_down", "gap", "beam", "box_ascent", "box_descent", "stepping_stones", "climb_over", "getup")
+"""The terrain types of the training arena (``GoalArenaCfg.types``, in the order of ``TERRAIN_TYPES``), branch ``acp_origin_reconstruct_g1``
+(2026-12-07, user): only the terrains of the reference data acp_origin_reconstruct_g1_v1, with the parameter ranges of its clips (see the
+builders): stairs (``stairs``), gaps (``precision_stepping/gaps``), beam (``balance_beams``), box up / down (``steps``), one-row stepping stones
+(``precision_stepping/stepping_stones``), climbing over a high box (``climbing``), get-up (``ground_recovery``; back in the arena now that the
+data has get-up clips). Not in the arena (builders kept): platform, walled stairs, walk-up ramp, pallets, double stones, discrete platforms,
+uneven climb, vault (no such data) and ladder (its data is being repaired; add it back with the ladder clips)."""
+assert all(t in TERRAIN_TYPES for t in ARENA_TYPES) and list(ARENA_TYPES) == sorted(ARENA_TYPES, key=TERRAIN_TYPES.index)
 STAIR_TYPES = ("stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down")
 
 ARENA_GEOM_PREFIX = "arena_"
@@ -154,10 +160,14 @@ def build_platform(d: float, rng: np.random.Generator) -> GoalTile:
 
 
 def build_stairs(d: float, rng: np.random.Generator, walled: bool, down: bool) -> GoalTile:
-    """Stairs up to a platform (``down``: from the platform to the ground), optionally bounded by side walls."""
-    h = lerp(0.05, 0.20, d)  # ACP-unspecified step height range
-    n, tread = 6, 0.30  # ACP-unspecified
-    width = 1.4 if walled else 2.0
+    """Stairs up to a platform (``down``: from the platform to the ground), optionally bounded by side walls.
+
+    G1 data (acp_origin_reconstruct_g1_v1 ``stairs``, 60 clips, 2026-12-07): rise 0.13 - 0.20 m (median 0.18), tread 0.10 - 0.22 m (median 0.16,
+    shorter than the foot), 2 - 11 steps, 0.6 - 2.2 m total, flight width 0.9 - 1.8 m. Level 0 -> 9: rise 0.10 -> 0.20 m, tread 0.30 -> 0.16 m,
+    6 -> 11 steps (0.60 -> 2.20 m), width U(1.0, 1.8) m (walled: 1.4 m)."""
+    h = lerp(0.10, 0.20, d)
+    n, tread = int(round(lerp(6, 11, d))), lerp(0.30, 0.16, d)
+    width = 1.4 if walled else float(rng.uniform(1.0, 1.8))
     x_start, x_top = -1.5, -1.5 + n * tread
     y0, y1 = -width / 2, width / 2
     boxes = [slab(-HX, HX)]
@@ -190,18 +200,35 @@ def build_walkup_platform(d: float, rng: np.random.Generator) -> GoalTile:
 
 
 def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
-    w = lerp(0.10, 0.70, d)  # ACP-unspecified gap width range
-    boxes = [slab(-HX, -w / 2), slab(w / 2, HX), pit_floor()]
+    """Gaps over a pit, ground level on both sides and between them.
+
+    G1 data (``precision_stepping/gaps``, 39 clips): 1 - 3 gaps per clip, width 0.08 - 0.66 m (median 0.45), platforms 1.5 - 1.8 m between them.
+    Level 0 -> 9: width 0.10 -> 0.65 m, 1 gap (levels 0 - 2), 2 (3 - 6), 3 (7 - 9), platforms between the gaps U(1.0, 1.6) m."""
+    w, n = lerp(0.10, 0.65, d), 1 + int(round(2 * d))
+    plats = [float(rng.uniform(1.0, 1.6)) for _ in range(n - 1)]
+    x = -(n * w + sum(plats)) / 2
+    boxes, x0 = [pit_floor()], -HX
+    for k in range(n):
+        boxes.append(slab(x0, x))
+        x0 = x = x + w
+        if k < n - 1:
+            x += plats[k]
+    boxes.append(slab(x0, HX))
     return GoalTile(boxes, [Patch((-4.5, 0.0, 0.0), (0.8, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
-                    params=dict(gap=w))  # fmt: skip
+                    params=dict(gap=w, num_gaps=n))  # fmt: skip
 
 
 def build_beam(d: float, rng: np.random.Generator) -> GoalTile:
-    b = lerp(0.60, 0.20, d)  # ACP-unspecified beam width range
+    """Balance beam over a pit (the pit keeps the robot from walking beside the beam).
+
+    G1 data (``balance_beams``, 12 clips): width 0.11 - 0.27 m, length 2.5 - 3.8 m, at ground level or 0.40 m up. Level 0 -> 9: width
+    0.30 -> 0.12 m, length 2.5 -> 4.0 m, lateral offset U(+-0.3) m."""
+    b, length = lerp(0.30, 0.12, d), lerp(2.5, 4.0, d)
     cy = rng.uniform(-0.3, 0.3)
-    boxes = [slab(-HX, -2.0), slab(2.0, HX), pit_floor(), block(-2.0, 2.0, cy - b / 2, cy + b / 2, -0.15, 0.0)]
+    x = length / 2
+    boxes = [slab(-HX, -x), slab(x, HX), pit_floor(), block(-x, x, cy - b / 2, cy + b / 2, -0.15, 0.0)]
     return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 1.0))], [Patch((4.7, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
-                    params=dict(width=b, length=4.0))  # fmt: skip
+                    params=dict(width=b, length=length))  # fmt: skip
 
 
 def build_pallets(d: float, rng: np.random.Generator) -> GoalTile:
@@ -252,11 +279,49 @@ def build_discrete_platforms(d: float, rng: np.random.Generator) -> GoalTile:
                     z_low=min(0.0, min(tops)), heading_any=False, params=dict(gap=gap, height_step=dz, tops=tops))  # fmt: skip
 
 
-def build_box_ascent(d: float, rng: np.random.Generator) -> GoalTile:
-    h = lerp(0.20, 0.70, d)  # ACP-unspecified box height range
+def build_box_ascent(d: float, rng: np.random.Generator, h_max: float = 0.85) -> GoalTile:
+    """Box to step up onto (goal on top).
+
+    G1 data (``steps/ascent``, 41 clips): 0.35 m (35 clips), 0.46 m, 0.70 - 0.85 m (the high ones partly with the hands). Level 0 -> 9: height
+    0.15 -> ``h_max`` (0.85 m; ``build_box_descent``: 0.90 m, ``steps/descent`` 0.46 - 0.90 m)."""
+    h = lerp(0.15, h_max, d)
     boxes = [slab(-HX, HX), block(0.0, 2.0, -1.2, 1.2, 0.0, h)]
     return GoalTile(boxes, [Patch((-4.0, 0.0, 0.0), (0.8, 1.0))], [Patch((1.0, 0.0, h), (0.6, 0.8))], foot=False, stumble=False,
                     slip=True, params=dict(height=h))  # fmt: skip
+
+
+def build_climb_over(d: float, rng: np.random.Generator) -> GoalTile:
+    """Box across the whole tile width (no way around) to climb onto with the hands and get down on the far side; the goal is on the ground
+    behind it.
+
+    G1 data (``climbing``, 49 clips): box 0.59 - 0.94 m high (44 of 49 at 0.76 m), 0.7 - 1.3 m deep along the travel direction, every clip climbs
+    up with the hands and ends on the ground behind it. Level 0 -> 9: height 0.40 -> 0.95 m, depth U(0.7, 1.3) m."""
+    h, depth = lerp(0.40, 0.95, d), float(rng.uniform(0.7, 1.3))
+    boxes = [slab(-HX, HX), block(0.0, depth, -HY, HY, 0.0, h)]
+    return GoalTile(boxes, [Patch((-3.5, 0.0, 0.0), (0.8, 1.0))], [Patch((depth + 2.5, 0.0, 0.0), (0.8, 1.0))], foot=False, stumble=False,
+                    slip=True, heading_any=False, params=dict(height=h, depth=depth))  # fmt: skip
+
+
+def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
+    """One row of square stepping stones over a pit (one foot per stone), from a ground platform to a ground platform.
+
+    G1 data (``precision_stepping/stepping_stones``, 60 clips): one row of 5 - 6 posts, top 0.11 - 0.27 m (median 0.19), centre distance
+    0.34 - 0.96 m (median 0.55), tops level with the ground in 52 of 60 clips (the rest -0.10 ... +0.17 m). Level 0 -> 9: top 0.28 -> 0.14 m,
+    centre distance 0.35 -> 0.70 m, 5 -> 8 stones, lateral offset U(+-(0.05 -> 0.15)) m, top height U(+-(0 -> 0.10)) m. The platform edges are
+    one centre distance before the first / after the last stone (the step on and off the row is a stone step)."""
+    s, pitch, n = lerp(0.28, 0.14, d), lerp(0.35, 0.70, d), int(round(lerp(5, 8, d)))
+    dy, dz = lerp(0.05, 0.15, d), lerp(0.0, 0.10, d)
+    x0 = -(n + 1) * pitch / 2  # the start platform edge (a virtual stone 0)
+    boxes, tops, centers = [pit_floor()], [], []
+    for k in range(1, n + 1):
+        x, y, z = x0 + k * pitch, float(rng.uniform(-dy, dy)), float(rng.uniform(-dz, dz))
+        boxes.append(block(x - s / 2, x + s / 2, y - s / 2, y + s / 2, z - 0.4, z))
+        tops.append(z), centers.append((x, y))
+    x_end = x0 + (n + 1) * pitch
+    boxes += [slab(-HX, x0 + s / 2), slab(x_end - s / 2, HX)]
+    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 1.0))], [Patch((4.7, 0.0, 0.0), (0.8, 1.0))], z_low=min(0.0, min(tops)),
+                    heading_any=False, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
+                                                   centers=centers, start_edge=x0 + s / 2, end_edge=x_end - s / 2))  # fmt: skip
 
 
 def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:
@@ -384,7 +449,7 @@ def reverse(tile: GoalTile) -> GoalTile:
 
 
 def build_box_descent(d: float, rng: np.random.Generator) -> GoalTile:
-    return reverse(build_box_ascent(d, rng))
+    return reverse(build_box_ascent(d, rng, h_max=0.90))
 
 
 BUILDERS = {
@@ -404,6 +469,8 @@ BUILDERS = {
     "uneven_climb": build_uneven_climb,
     "ladder": build_ladder,
     "vault": build_vault,
+    "stepping_stones": build_stepping_stones,
+    "climb_over": build_climb_over,
     "getup": build_getup,
 }
 assert tuple(BUILDERS) == TERRAIN_TYPES
@@ -447,7 +514,7 @@ class GoalArenaCfg:
     reference_gap: float = 10.0
     """ACP-unspecified: clear distance [m] between the reference tile grid and the arena (the scans reach 3 m, the robot may fall off a tile edge)."""
     types: tuple[str, ...] = ARENA_TYPES
-    """Terrain types of the arena, in the order of ``TERRAIN_TYPES`` (the tiles are drawn in this order from one generator): ``ARENA_TYPES`` (no get-up)."""
+    """Terrain types of the arena, in the order of ``TERRAIN_TYPES`` (the tiles are drawn in this order from one generator): ``ARENA_TYPES``."""
 
 
 def _spec_geom_aabb(geom) -> tuple[np.ndarray, np.ndarray] | None:

@@ -31,6 +31,23 @@
 
 ## 一、改动记录
 
+### 2026-12-07
+
+#### G1 训练集 acp_origin_reconstruct_g1_v1 + Stage 3 训练场按数据的地形重新设计（f15c6d4、本提交）
+- 原因：用户 12-07 要求从 G1 动作库（miku_01_g1 = ACP G1 包）挑 8 类（stairs、climbing、steps、stepping_stones、gaps、balance_beams、ground_recovery、walking_running；梯子还在修，先不加）做训练集，按 stairs : climbing : steps : stepping_stones : gaps : balance_beams : recovery : walking_running = 1 : 1.5 : 1 : 2 : 1.2 : 2 : 1.5 : 0.5 的时长占比采样；Stage 3 地形按这些数据的地形重新设计，getup 加回。
+- 改动：
+  - `merge_datasets.py --categories 目录=占比,...`（f15c6d4）：只取这些类别目录，每类一个权重使时长占比等于给定占比，记录 `dataset` / `category`。
+  - 数据集：5090D-17 `/data/miku/datasets/acp/acp_origin_reconstruct_g1_v1`，285 段、275 地形（详见 `docs/datasets/g1_mix.md`）。`MOTION_FOLDER` 改成它（原来是整包 `acp_motions_g1_parkour_v1`）。
+  - `goal_terrains.ARENA_TYPES` 从 16 种换成 9 种：stairs_up / stairs_down、gap、beam、box_ascent / box_descent、stepping_stones（新，单排桩，替代成对石块）、climb_over（新，整宽高箱翻过去，替代 uneven_climb）、getup（加回）。platform、带墙楼梯、坡道、pallets、double_stones、discrete_platforms、uneven_climb、vault、ladder 不在训练场里（生成函数保留）。
+  - 参数（第 0 级 → 第 9 级）：楼梯踏步高 0.10 → 0.20 m、踏面 0.30 → 0.16 m、6 → 11 级、宽 U(1.0, 1.8) m；沟宽 0.10 → 0.65 m、1 → 3 道；梁宽 0.30 → 0.12 m、长 2.5 → 4.0 m；上箱 0.15 → 0.85 m、下箱 0.15 → 0.90 m；翻箱高 0.40 → 0.95 m、深 U(0.7, 1.3) m；桩面 0.28 → 0.14 m、间距 0.35 → 0.70 m、5 → 8 根、横向 ±0.05 → ±0.15 m、高差 ±0 → ±0.10 m；起身后目标距离 0 → 2.5 m（不变）。
+  - `check_goal_terrains.py` / `check_stage3.py` 适配新地形（按 `arena.types` 取名字）。
+- 开关 / 默认：没有新开关。`GoalArenaCfg(types=...)` 可以换回旧地形组合；`ACP_DATASET` 可以覆盖数据集。
+- 验证（5090D-17，worktree `/data/miku/work/InstinctMJ-g1-s3`）：
+  - `check_goal_terrains`：190 个 tile 全部通过（几何在 tile 内、出生/目标点在表面上、可达、难度单调）。
+  - `check_stage3`（GPU1，64 envs，新数据集 275 个参考 tile + 90 个训练场 tile）：训练场和参考地形不重叠、射线高度误差 3.6e-15 m、出生和目标点在表面上、高度图 95 % 误差 0、奖励公式和 env 一致、getup 的 g_z 正常、课程升降级 / 保留回放 0 处不符，全部 OK。
+  - 三阶段短训练：待补。
+- 实验效果：待补。
+
 ### 2026-12-06
 
 #### vaulting 很多手部接触漏标：`min_duration_hand` 太长 + 全程滑动段被当成拖拽丢弃（a5bda4e）

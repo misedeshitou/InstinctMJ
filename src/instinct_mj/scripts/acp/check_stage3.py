@@ -31,10 +31,10 @@ from instinct_mj.rl.supermimic.rotations import mm, so3_exp
 from instinct_mj.rl.acp.stage3_mdp import GOAL_TERMS, REF_ONLY_TERMS, build_stage3_mdp
 from instinct_mj.tasks.acp.goal_terrains import (
     ARENA_GEOM_PREFIX,
+    ARENA_TYPES,
     BASE_STAND_HEIGHT,
     LADDER_GOAL_MIN_HEIGHT,
     NUM_LEVELS,
-    TERRAIN_TYPES,
     TILE_SIZE,
     surface_height,
 )
@@ -106,7 +106,7 @@ def check_arena_layout(env, failures: list, samples: int = 64) -> None:
                 if err > 1e-3:
                     bad += 1
                     if bad <= 3:
-                        failures.append(f"{TERRAIN_TYPES[i]}[{level}]: ray at ({p[0]:.2f}, {p[1]:.2f}) hits z {hit:.3f}, arena surface {truth:.3f}")
+                        failures.append(f"{arena.types[i]}[{level}]: ray at ({p[0]:.2f}, {p[1]:.2f}) hits z {hit:.3f}, arena surface {truth:.3f}")
     print(f"{tables.num_tiles} tiles x {samples} spawn + {samples} goal points: worst |ray - arena surface| {worst:.2e} m, {bad} points off by > 1 mm")
     if bad:
         failures.append(f"{bad} spawn / goal points see a different height than the arena surface")
@@ -129,13 +129,13 @@ def check_layout(env, failures: list) -> None:
         z_over = float(pos[e, 2]) - surf
         lo, hi = (0.2, 0.40) if lying else (BASE_STAND_HEIGHT - 0.01, BASE_STAND_HEIGHT + 0.06)
         # the reset height is relative to the patch surface: the surface under the pelvis may be higher (uneven tops)
-        if not lo <= z_over <= hi + 0.15 and TERRAIN_TYPES[t] not in ("uneven_climb",):
-            failures.append(f"env {e} ({TERRAIN_TYPES[t]}[{level}]): pelvis {z_over:.3f} m over the surface at the reset")
+        if not lo <= z_over <= hi + 0.15 and arena.types[t] not in ("uneven_climb",):
+            failures.append(f"env {e} ({arena.types[t]}[{level}]): pelvis {z_over:.3f} m over the surface at the reset")
         g = gt.target_pos_w[e]
         # ladder, training, not a retention episode: the goal is the per-env sub-goal of ``AcpStage3GoalCommand._ladder_subgoal``, not the
         # platform (``goal_mdp.ladder_subgoal_height`` / ``ladder_x_of_height``, the same functions ``sample_reset`` calls: this checks the
         # wiring (tile, origin, retain mask), not the formula again).
-        ladder_sub = TERRAIN_TYPES[t] == "ladder" and gt._ladder_goal_enabled and gt._ladder_curriculum_active and not bool(gt.retain[e])
+        ladder_sub = arena.types[t] == "ladder" and gt._ladder_goal_enabled and gt._ladder_curriculum_active and not bool(gt.retain[e])
         if ladder_sub:
             height_full = torch.tensor([float(tile.params["height"])], device=g.device)
             ema = gt.success_ema[e : e + 1]
@@ -148,7 +148,7 @@ def check_layout(env, failures: list) -> None:
         else:
             g_surf = surface_height(tile.boxes, local(g)[None, :2])[0]
             if abs(float(g[2]) - BASE_STAND_HEIGHT - g_surf) > 0.5 * tile.params.get("roughness", 0.0) + 0.02:
-                failures.append(f"env {e} ({TERRAIN_TYPES[t]}[{level}]): goal z {float(g[2]):.3f} vs surface {g_surf:.3f} + {BASE_STAND_HEIGHT}")
+                failures.append(f"env {e} ({arena.types[t]}[{level}]): goal z {float(g[2]):.3f} vs surface {g_surf:.3f} + {BASE_STAND_HEIGHT}")
         d = (g[:2].cpu().numpy() - c[:2])
         if abs(d[0]) > TILE_SIZE[0] / 2 or abs(d[1]) > TILE_SIZE[1] / 2:
             failures.append(f"env {e}: goal outside its tile")
@@ -243,7 +243,7 @@ def check_scanner(env, scanner, failures: list, n: int = 4000) -> None:
         print(f"{name:20s} median |err| {np.median(errs):.4f} m   95 % {np.percentile(errs, 95):.4f} m   > 5 cm: {100 * (errs > 0.05).mean():.2f} %")
         if pts is None:
             types = np.array(types)
-            worst = sorted(((float((errs[types == i] > 0.05).mean()), TERRAIN_TYPES[i]) for i in range(arena.num_types)), reverse=True)[:5]
+            worst = sorted(((float((errs[types == i] > 0.05).mean()), arena.types[i]) for i in range(arena.num_types)), reverse=True)[:5]
             print("  share of points > 5 cm off (edges of boxes, thin rungs) by type:", ", ".join(f"{n_}: {100 * s:.1f} %" for s, n_ in worst))
         if np.percentile(errs, 95) > 0.1:
             failures.append(f"heightmap of the {name}: 95 % error {np.percentile(errs, 95):.3f} m")
@@ -387,7 +387,7 @@ def check_rewards(env, vec, mdp, args, failures: list) -> None:
         bad = (fall_env != fall_mine) & gt.is_goal
         if bad.any() and len(fall_debug) < 6:
             for e in bad.nonzero().flatten().tolist()[:2]:
-                fall_debug.append(f"env {e} {TERRAIN_TYPES[int(gt.terrain_type[e])]}[{int(gt.level[e])}] z {float(S1[0][e, 2]):.3f} env {bool(fall_env[e])} mine {bool(fall_mine[e])} stale {bool(fall_stale[e])}")
+                fall_debug.append(f"env {e} {gt.arena.types[int(gt.terrain_type[e])]}[{int(gt.level[e])}] z {float(S1[0][e, 2]):.3f} env {bool(fall_env[e])} mine {bool(fall_mine[e])} stale {bool(fall_stale[e])}")
         fall_mismatch += int(bad.sum())
         fall_count += int(fall_env.sum())
         since_tp += 1
@@ -450,8 +450,8 @@ def check_formulas(mdp, device, failures: list) -> None:
     p[4, 0], p[4, 2] = 2.8, 0.5  # in the circle but 0.28 m too low: no stand reward
     p[5, 0], goal_yaw[5] = 2.8, 1.0  # heading error 1 rad: no stand reward
     contact = torch.ones(n, 9, device=device)
-    tile = torch.full((n,), TERRAIN_TYPES.index("platform") * NUM_LEVELS, dtype=torch.long, device=device)
-    tile[2] = TERRAIN_TYPES.index("stairs_up") * NUM_LEVELS  # speed cap 0.8 m/s
+    tile = torch.full((n,), ARENA_TYPES.index("gap") * NUM_LEVELS, dtype=torch.long, device=device)
+    tile[2] = ARENA_TYPES.index("stairs_up") * NUM_LEVELS  # speed cap 0.8 m/s
     S = (p, R, v, w, q, qd)
     t = {k: x / mdp.w[k] for k, x in mdp.goal_terms(S, contact, contact, goal_pos, goal_yaw, tile, hard=True).items()}
     exp_move = torch.tensor([0.5, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0], device=device)  # (1 - g_xy) g_v + g_xy g_z, g_v = 0.5 / min(1.0, 2.0), g_z = 1 off the get-up terrains

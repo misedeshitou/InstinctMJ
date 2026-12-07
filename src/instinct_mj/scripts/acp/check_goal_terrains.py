@@ -26,7 +26,8 @@ MONOTONE = {
     "platform": ("height", 1), "stairs_up": ("step_height", 1), "stairs_down": ("step_height", 1), "walled_stairs_up": ("step_height", 1),
     "walled_stairs_down": ("step_height", 1), "walkup_platform": ("height", 1), "gap": ("gap", 1), "beam": ("width", -1), "pallets": ("gap", 1),
     "double_stones": ("pitch", 1), "discrete_platforms": ("gap", 1), "box_ascent": ("height", 1), "box_descent": ("height", 1),
-    "uneven_climb": ("height", 1), "ladder": ("height", 1), "vault": ("height", 1), "getup": ("distance", 1),
+    "uneven_climb": ("height", 1), "ladder": ("height", 1), "vault": ("height", 1), "stepping_stones": ("pitch", 1), "climb_over": ("height", 1),
+    "getup": ("distance", 1),
 }  # fmt: skip
 
 

@@ -16,10 +16,12 @@ from instinct_mj.rl.acp.robot_profile import G1
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import ACP_G1_MJCF_PATH, G1_CFG, _set_motion_terrain, apply_simplified_collision
 from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as _G1TerrainMotionCfg
 
-# NOTE: Change this if your local G1 ACP motion dataset lives elsewhere. The ACP G1 23-DoF dataset (863 clips, 815 terrains, 50 Hz, metadata.yaml
-# without clip weights, so the clip-weight sampling of the runner is uniform in time); on 5090D-17 it is
-# "/data/miku/Unitree_G1_Parkour_Dataset/g1 datasets", this path is a symlink to it. ``ACP_DATASET`` overrides it (``motion_folder``).
-MOTION_FOLDER = "~/Datasets/acp/acp_motions_g1_parkour_v1"
+# NOTE: Change this if your local G1 ACP motion dataset lives elsewhere. acp_origin_reconstruct_g1_v1 (2026-12-07, docs/datasets/g1_mix.md): 8
+# categories of the ACP G1 23-DoF pack (285 clips, 275 terrains, 50 Hz; no ladder yet), clip weights by time share stairs : climbing : steps :
+# stepping_stones : gaps : balance_beams : ground_recovery : walking_running = 1 : 1.5 : 1 : 2 : 1.2 : 2 : 1.5 : 0.5 (``merge_datasets --categories``,
+# the runner's ``return_clip_weights``). Master copy on 5090D-17 /data/miku/datasets/acp/. The whole pack (863 clips) was
+# ``~/Datasets/acp/acp_motions_g1_parkour_v1``. ``ACP_DATASET`` overrides it (``motion_folder``).
+MOTION_FOLDER = "~/Datasets/acp/acp_origin_reconstruct_g1_v1"
 
 
 def motion_folder() -> str:
