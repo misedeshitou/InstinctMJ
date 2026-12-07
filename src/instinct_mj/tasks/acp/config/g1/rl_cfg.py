@@ -69,6 +69,9 @@ class G1AcpTrackRunnerCfg(InstinctRlOnPolicyRunnerCfg, ACPRunnerCfg):
     save_interval: int = 1000
     log_interval: int = 10
     experiment_name: str = "g1AcpTrackV1"
+    # reset bins in the time shares of the metadata clip weights (weight x duration, ``merge_datasets.py --categories``), not by clip length alone;
+    # a dataset without ``weight`` entries samples as the official sampler (every weight 1). Stage 2 inherits it. False: the official uniform prior.
+    return_clip_weights: bool = True
     load_run: str | None = None
     policy_observation_group: str = "policy"
     critic_observation_group: str = "critic"
