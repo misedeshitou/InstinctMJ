@@ -33,6 +33,23 @@
 
 ### 2026-12-07
 
+#### 数据集版本工具：mds、ds_guard、launch.sh / fleet_guard 规则；发布区和退役区设只读
+- 原因：用户批准的数据集版本规则（发布只读、草稿区、退役区保留数据、快照 ≤ 3 天、构建脚本防误用）要有工具执行，不能靠记得。规则写进了上级 `AGENTS.md`「数据集版本」。
+- 改动：
+  - `fleet/server_tools/mds`（装到每台服务器 `/data/miku/tools/mds`，`~/bin/mds`，`deploy.sh` 发现版本不一致时自动重装）：`new`（完整复制成草稿，写 `VERSION.md` / `REVIEW.md`）、`publish`（移到发布区、只读、写 MANIFEST；metadata 引用的文件缺失、有备份文件、软链离开版本时拒绝）、`archive`（移到 `_archive/`、写退役原因）、`lock` / `unlock`、`snap save/ls/rm`、`check [--hash]`、`ls`。
+  - `src/instinct_mj/scripts/acp/builds/ds_guard.py`（+ README）：一次性构建脚本开头 `begin`、结尾 `end`；target 不在 `_drafts/`、已经跑过（`_build/DONE`）、parent 对不上时拒绝；写 `_build/BUILD.md`（命令行、脚本 commit、parent 和它 metadata 的 sha256），冻结一份去掉执行位的脚本。
+  - `fleet/launch.sh`：train 模式命令里有 `_drafts/`、`_archive/`、`ACP_ALLOW_DRAFT` 就拒绝；debug / eval 自动 `export ACP_ALLOW_DRAFT=1`。
+  - `~/.claude/hooks/fleet_guard.py` 新规则 `dataset-lock`：拦 `mds unlock`，以及对 `parts/`、`sets/`、`_archive/` 的 `rm`、`mv`、加写权限的 `chmod`、写入重定向、`cp` / `rsync` / `ln` 目标等。
+  - 5090D-17：发布区和退役区全部 38 个版本 `mds lock`（只读；硬链接共用的 inode 也让旧 `acp/` 和 miku_lib 里的同一批文件变成只读）。
+- 开关 / 默认：都默认生效；`ACP_ALLOW_DRAFT=1` 放行草稿和退役版本；`mds unlock` 要用户同意（`# guard-ok`）。
+- 验证：
+  - `mds` 在 5090D-17 的临时目录跑完整流程：new（重复、非法 id 被拒）→ snap → 草稿可改、发布版本写入被拒（Permission denied）→ check → publish（metadata 缺文件时被拒）→ archive → `check --hash` 发现篡改。`ds_guard` 四种拒绝情况（target 在发布区、parent 不存在、parent 对不上、跑过一次）和正常 begin / end 都测了。
+  - `launch.sh`：train 模式带草稿路径被拒；debug 模式任务里 `ACP_ALLOW_DRAFT=1`。fleet_guard 对 12 条命令的判断符合预期（删 / 改发布区、退役区被拦，删旧 `acp/`、删草稿、`chmod a-w`、`mds publish`、读文件放行），历史命令回归（11679 条）没有误拦。
+  - 真实数据 `mds check`：46 个版本，除了旧 `acp/` 里 6 个备份文件（随旧目录删），只剩一个真问题：草稿 `_drafts/sets/rp1_parkour/v3`（原 `parkour_rp1_v1_train`）的 metadata 还引用 `ladder_60__variety_tilt4_115010`、`stairs_slip_R_001__A300` 两条已删的动作和地形 64、1074。
+  - 只读之后再跑一次 30 轮冒烟（5090D-17 GPU0，debug）：720 条动作照常加载、跑完，训练不往数据集里写；冒烟 run 目录删了。
+- 实验效果：不影响训练（数据不变）。
+- 还没做：`mds compose`（由 `compose.yaml` 生成训练集）、`deploy.sh` 按新布局部署、其他机器、删旧 `acp/`。`fleet/` 和 `AGENTS.md` 不在 git 里，这些改动只在本机。
+
 #### 数据集新布局：代码改读新路径，训练拒绝草稿和退役版本（8214dcd；G1 分支 51570ea）
 - 原因：5090D-17 的数据集按用户批准的新规则（`datasets/instinctmj/{parts,sets,_drafts,_archive}`，每个版本一层目录）用硬链接并排建好了，代码要先改读新路径，旧的 `acp/` 才能删；另外要保证正式训练不会误读草稿或退役版本。
 - 改动：
