@@ -31,6 +31,23 @@
 
 ## 一、改动记录
 
+### 2026-12-08（宽扫描 / 逐关节奖励 / exact scan 补射）
+
+#### 宽视野跟踪扫描 ACP_PI_SCAN=wide + 逐关节的关节角奖励 ACP_JOINT_REWARD=per_joint（d59f261）
+- 改动：
+  - 策略的高度扫描从论文的 9×7（前 0.4 m、±0.3 m）改成 17×11、0.1 m 间距、x ∈ [-0.4, 1.2] m、y ∈ [-0.5, 0.5] m（同 yzq PartyMimic `--pi_scan wide`）。env 里是单独的 `pi_scanner`（规划器网格前移 0.4 m），里程计误差和 `height_scanner` 同一份（`randomize_odometry` 的 `mirror_sensors`）；想象里 `ACPMDP.pi_scan` 按同一组点精确射线。策略观测的扫描段 63 → 187 维（`AcpDims.scan_dims`）。
+  - `track_joint_pos` 从 exp(-Σ_j e_j² / 2.0²) 改成 mean_j exp(-e_j² / σ²)，σ = 0.25 rad，权重仍是 2.5。
+- 原因：g1_acp_v2_s1 Stage 1 抬不上台阶 / 箱子：跑跳上箱子的片段，落到箱顶的接触目标在摆腿期只有约 22 % 时间在 0.8 m 可见范围内，9×7 扫描也看不到前面的台阶。关节角奖励原写法很松（误差总和 σ = 2，现在中位误差下已拿到 74 % 满分，每个关节的梯度约 0.06），用户要求每个关节都约束得更紧。σ = 0.25 在 v2 Stage 1 的回放误差下得 0.63 满分（楼梯 0.54），不会没有信号。
+- 开关 / 默认：`ACP_PI_SCAN=wide|scan`（默认 wide）；`ACP_JOINT_REWARD=per_joint|paper`（默认 per_joint），`ACP_JOINT_SIGMA` 覆盖 σ。**这个提交之前的检查点（含 g1_acp_v2_s1）要加 `ACP_PI_SCAN=scan ACP_JOINT_REWARD=paper` 才能评测 / 续训。** 宽扫描不在规划器观测里，`policy_graph`（规划器在环的 ONNX 导出）在 wide 下报 NotImplementedError。
+- 验证（5090D-17 GPU0）：网格点和想象的偏移一致（6e-8）；`check_imagination_obs --task Instinct-ACP-Track-RP1-v1`（teacher forcing）宽扫描 env 与想象均值误差 8.3e-4，>5 cm 的格子 0.014 %（论文扫描同口径 0.016 %），其他观测项 ≤ 4e-6；`train_pipeline.sh --iters "20 5 5"`（数据 v5）三个阶段都跑通。
+- 实验效果：待补。
+
+#### exact scan 在所有地形上补射漏掉的射线（4037700）
+- 改动：`ExactHeightScanner` 对没打中的射线按 `retry_shift` 偏移再打一次，原来只在含网格的地形上做，现在总是做（同 env 的 `PelvisRayCastSensor`）；偏移用预先建好的 `retry_shift3`（Stage 2 的 CUDA graph 捕获里不能有主机到设备的拷贝）。
+- 原因：G1 数据的地形全是盒子和圆柱，约 0.5 % 的射线（落在盒子共用的边上）env 打中、想象漏掉，影响想象里的规划器 / critic / 世界模型扫描。宽扫描的观测核对时发现（想象独有的漏打 6436 格，都在机器人前方）。
+- 开关 / 默认：无，总是开。`acp_origin_reconstruct` 上的同一段代码也有这个问题，没有改。
+- 验证：同一批射线 env 与想象 47872 条全部一致（修之前 223–231 条不同）；宽扫描想象独有的漏打 6436 → 5。
+
 ### 2026-12-07
 
 #### G1 训练集 v2 加梯子 + Stage 3 加回按 G1 数据设计的梯子地形（本提交）
