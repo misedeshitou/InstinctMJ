@@ -26,7 +26,8 @@ from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as
 # v4 (12-08) = v3 with only the 12 BONES-SEED clips kept in stairs (weights rescaled to keep the stairs time share).
 # v5 (12-08) = v4 trimmed: climbing climb_*/forward_walk* only, beams 01-03 only, stepping_stones with Stage 1 success > 0,
 # no steps / walking_running (120 clips). v3 / v4 are retired (_archive/).
-MOTION_FOLDER = "~/Datasets/sets/g1_main/v5"
+# v6 (12-08) = v5 with ladder_climbing = the 7 clips with Stage 1 strict successes (117 clips).
+MOTION_FOLDER = "~/Datasets/sets/g1_main/v6"
 
 
 def motion_folder() -> str:
