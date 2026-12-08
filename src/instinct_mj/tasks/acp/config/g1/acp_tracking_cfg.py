@@ -58,9 +58,10 @@ ACP_G1_MJCF_PATH = write_acp_g1_mjcf()
 
 # PD gains (kp, kd) of the authors' deploy config; effort limits and armatures as the BeyondMimic G1 asset.
 acp_g1_actuator_cfgs: tuple[ActuatorCfg, ...] = (
-    # PD gains (kp, kd) of the authors' deploy config (REPORT.md section 3.4); effort limits = ctrlrange of the playground MJCF motors
+    # PD gains (kp, kd) of the authors' deploy config (REPORT.md section 3.4); effort limits = ctrlrange of the playground MJCF motors, except
+    # hip_roll: 139 N m of its 7520-22 motor (as the knee; BeyondMimic G1, runner.SM_MOTORS) instead of the MJCF's 88 (overrides its actuatorfrcrange)
     _pd((".*_hip_pitch_joint", ".*_hip_yaw_joint"), 88.0, 2.0, 88.0),
-    _pd((".*_hip_roll_joint",), 139.0, 3.0, 88.0),
+    _pd((".*_hip_roll_joint",), 139.0, 3.0, 139.0),
     _pd((".*_knee_joint",), 139.0, 3.0, 139.0),
     _pd((".*_ankle_pitch_joint", ".*_ankle_roll_joint"), 35.0, 0.8, 50.0),
     _pd(("waist_yaw_joint",), 88.0, 2.0, 88.0),

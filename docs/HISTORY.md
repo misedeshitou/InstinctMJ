@@ -658,6 +658,7 @@
     - 动作范围不是硬限制：策略输出 |a| 能到 6–7（梯子膝 p95 6.2，起身类髋 pitch p95 6.7）。但在上台阶和 run / walk 片段上，髋 / 膝输出比对准参考所需的小（上台阶膝 p95 2.6 vs 4.8，run / walk 2.2 vs 3.3），和“抬脚低”一致；策略在别的片段能输出大动作，说明是没学会，不是缩放 0.25 够不到。
     - 阻尼：膝 kd·|q̇| p95 在上台阶类为 29 N·m（p99 46），现增益下力矩没饱和，策略能补偿；换 BeyondMimic kd（膝 6.31，约 2 倍）后这一项会翻倍，那时才值得加速度目标。
     - 采样：79 段带台阶的 run / walk 片段里 44 段属于 `climbing`（时间占比 11.4 %，共 49 段）、35 段属于 `steps`（7.6 %，共 47 段），按段数折算约占训练时间的 16 %（段数占 27 %）；作为对比，balance_beams 12 段占 15 %。
+  - 改动（12-08，这个 run 之后）：G1 hip_roll 力矩上限 88 → 139 N·m（`tasks/acp/config/g1/acp_tracking_cfg.py`）。88 是作者 playground MJCF 的 ctrlrange，hip_roll 用的是 7520-22 电机（同膝），BeyondMimic 和 `runner.SM_MOTORS` 都是 139；`effort_limit` 会覆盖 MJCF 关节上的 `actuatorfrcrange`。上面的统计表明它不是瓶颈，只是改对数值；之后的 G1 run 都用 139，和 g1_acp_v2_s1 不完全可比。
 - 结论 / 后续：三个阶段能正常训完，平地 / 箱子 / 沟 / 下行地形 / vault 学得好；梯子完全没学会（Stage 1 跟参考 20 %，Stage 3 0 %），窄落脚点（梅花桩、平衡木、pallets、discrete_platforms）在 Stage 1 就只有约 10 %；跑步片段占 295 段里的 79 段、几乎全失败，先查这批参考数据（穿模帧）再决定是否留在训练集。待做：Stage 1 paper 模式 clip 评测（排除噪声影响）；worktree `InstinctMJ-g1v2_s1` 等交互查看 / 补评测结束后删。
 
 #### progress_g1_v24_s3：goal_progress γ = 1 + 修正价值上界后的 Stage 3 全量重训，cdist / nocdist 两路（12-05 17:49 起，4090-48-4 GPU3 / GPU0）
