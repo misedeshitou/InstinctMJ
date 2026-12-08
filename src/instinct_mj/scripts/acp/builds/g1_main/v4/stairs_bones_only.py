@@ -70,10 +70,10 @@ def main() -> None:
     with open(os.path.join(root, "_build", "CHANGES.md"), "w", encoding="utf-8") as f:
         f.write(f"# {TARGET}: `{CATEGORY}` = BONES-SEED clips only\n\n")
         f.write(f"- stairs clips {len(stairs)} -> {len(keep)} ({sec_before:.1f} s -> {sec_after:.1f} s); kept clip weight x{scale:.4f}\n")
-        f.write(f"- motions {len(meta[motion_files]) + len(drop)} -> {len(meta[motion_files])}, terrains {len(old_terrains)} -> {len(meta[terrains])}, files removed {len(removed_files)}\n\n")
-        f.write("## kept\n\n" + "\n".join(f"- `{e[motion_file]}` ({e[group]}) weight {e[weight]:.6f}" for e in keep) + "\n\n")
-        f.write("## removed\n\n" + "\n".join(f"- `{e[motion_file]}` ({e.get(group)})" for e in drop) + "\n")
-    print(f"stairs {len(stairs)} -> {len(keep)}, weight x{scale:.4f}, terrains {len(old_terrains)} -> {len(meta[terrains])}, {len(removed_files)} files removed")
+        f.write(f"- motions {len(meta['motion_files']) + len(drop)} -> {len(meta['motion_files'])}, terrains {len(old_terrains)} -> {len(meta['terrains'])}, files removed {len(removed_files)}\n\n")
+        f.write("## kept\n\n" + "\n".join(f"- `{e['motion_file']}` ({e['group']}) weight {e['weight']:.6f}" for e in keep) + "\n\n")
+        f.write("## removed\n\n" + "\n".join(f"- `{e['motion_file']}` ({e.get('group')})" for e in drop) + "\n")
+    print(f"stairs {len(stairs)} -> {len(keep)}, weight x{scale:.4f}, terrains {len(old_terrains)} -> {len(meta['terrains'])}, {len(removed_files)} files removed")
     ds_guard.end(TARGET)
 
 
