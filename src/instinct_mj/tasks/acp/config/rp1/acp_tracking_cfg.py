@@ -23,7 +23,8 @@ from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as
 # the whole pack (863 clips) was ``~/Datasets/acp/acp_motions_g1_parkour_v1``. ``ACP_DATASET`` overrides it (``motion_folder``).
 # 2026-12-07 dataset layout (docs/datasets/README.md on acp_origin_reconstruct): acp_origin_reconstruct_g1_v2 = sets/g1_main/v2 (same files),
 # v1 = _archive/sets/g1_main/v1. v3 (12-08) = v2 with the knee contact labels of the 45 stairs clips cleared (they rammed the riser).
-MOTION_FOLDER = "~/Datasets/sets/g1_main/v3"
+# v4 (12-08) = v3 with only the 12 BONES-SEED clips kept in stairs (weights rescaled to keep the stairs time share).
+MOTION_FOLDER = "~/Datasets/sets/g1_main/v4"
 
 
 def motion_folder() -> str:
