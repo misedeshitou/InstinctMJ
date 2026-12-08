@@ -66,6 +66,10 @@ class ExactHeightScanner(HeightScanner):
         terrain = mjm.geom_bodyid == mjm.body("terrain").id
         mjm.geom_group[~terrain] = TERRAIN_GROUP + 5  # the robot is not part of the scene (the sensor excludes it)
         self.has_meshes = bool((mjm.geom_type[terrain] == mujoco.mjtGeom.mjGEOM_MESH).any())
+        # the env's PelvisRayCastSensor casts every missed ray a second time, shifted by ``retry_shift``, on any terrain; so do the exact scans here.
+        # Until 2026-12-08 only mesh terrains were retried: on the box / cylinder terrains of the G1 data ~0.5 % of the rays (on the shared edges of
+        # boxes) hit in the env but missed here, ahead of the robot in the planner / critic / world-model scans (``check_imagination_obs``, wide scan)
+        self.retry_misses = True
         mjd = mujoco.MjData(mjm)
         mujoco.mj_kinematics(mjm, mjd)
         with wp.ScopedDevice(device):
@@ -115,9 +119,8 @@ class ExactHeightScanner(HeightScanner):
         cast for the rays that miss on mesh terrains); -1000 where there is none. No gradient."""
         origins = points + torch.tensor([0.0, 0.0, self.ray_offset], device=points.device)
         dist = self._cast(origins)
-        if self.has_meshes:
-            shift = torch.tensor([*self.retry_shift, 0.0], device=self.device)
-            dist = torch.where(dist < 0, self._cast(origins + shift), dist)
+        if self.retry_misses:
+            dist = torch.where(dist < 0, self._cast(origins + self.retry_shift3), dist)  # (the precomputed shift: no host-to-device copy in a captured graph)
         return torch.where(dist < 0, torch.full_like(dist, -1000.0), origins[..., 2] - dist)
 
     def exact_height(self, p: torch.Tensor, R: torch.Tensor, offsets: torch.Tensor | None = None, shape: tuple[int, int] = (SCAN_NY, SCAN_NX)) -> torch.Tensor:
@@ -127,9 +130,8 @@ class ExactHeightScanner(HeightScanner):
         xy = p[:, None, :2] + mm(self.offsets if offsets is None else offsets, yaw_mat(R)[..., :2, :2].transpose(-1, -2))  # (B, K, 2), as HeightScanner.height_scan
         origins = torch.cat((xy, (p[:, None, 2:3] + self.ray_offset).expand(-1, xy.shape[1], 1)), -1)
         dist = self._cast(origins)
-        if self.has_meshes:  # the mesh ray cast misses rays inside narrow bands along mesh edges: cast the missed ones again, shifted
-            shift = torch.tensor([*self.retry_shift, 0.0], device=self.device)
-            dist = torch.where(dist < 0, self._cast(origins + shift), dist)
+        if self.retry_misses:  # the mesh ray cast misses rays inside narrow bands along mesh edges: cast the missed ones again, shifted
+            dist = torch.where(dist < 0, self._cast(origins + self.retry_shift3), dist)  # (the precomputed shift: no host-to-device copy in a captured graph)
         saturated = self.cast_max_distance - self.ray_offset
         height = (dist - self.ray_offset).view(-1, *shape)  # p_z - hit_z = ray length - ray_offset
         return fill_scan_misses(height, (dist < 0).view(-1, *shape), saturated).flatten(1)
@@ -140,9 +142,8 @@ class ExactHeightScanner(HeightScanner):
         xy = p[:, None, :2] + mm(self.offsets if offsets is None else offsets, yaw_mat(R)[..., :2, :2].transpose(-1, -2))
         origins = torch.cat((xy, (p[:, None, 2:3] + self.ray_offset).expand(-1, xy.shape[1], 1)), -1)
         dist, normal = _ray_cast_normal(origins.detach(), self.scanner_id)
-        if self.has_meshes:
-            shift = torch.tensor([*self.retry_shift, 0.0], device=self.device)
-            dist2, normal2 = _ray_cast_normal((origins + shift).detach(), self.scanner_id)
+        if self.retry_misses:
+            dist2, normal2 = _ray_cast_normal((origins + self.retry_shift3).detach(), self.scanner_id)
             miss = dist < 0
             dist, normal = torch.where(miss, dist2, dist), torch.where(miss.unsqueeze(-1), normal2, normal)
         saturated = self.cast_max_distance - self.ray_offset
@@ -164,7 +165,7 @@ class ExactHeightScanner(HeightScanner):
         pts = (xy.detach().unsqueeze(1) + step[None, :, None]).reshape(B, 4 * K, 2)  # the four neighbours of every ray, one cast
         origins = torch.cat((pts, z0.detach().reshape(B, 1, 1).expand(B, 4 * K, 1)), -1)
         dist = self._cast(origins)
-        if self.has_meshes:
+        if self.retry_misses:
             dist = torch.where(dist < 0, self._cast(origins + self.retry_shift3), dist)
         g = (origins[..., 2] - dist).view(B, 4, K)
         hit = (dist >= 0).view(B, 4, K)
