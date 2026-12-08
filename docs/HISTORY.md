@@ -31,6 +31,16 @@
 
 ## 一、改动记录
 
+### 2026-12-08（G1 数据集 v3–v7；Stage 3 梁宽、梯子坡度）
+- 数据集（都在 5090D-17 `datasets/instinctmj/sets/g1_main/`，构建脚本在 `scripts/acp/builds/g1_main/vN/`，用户在对话中逐版确认）：
+  - v3：清空 `stairs` 45 段（BEI / DB / stairs__stairs_up）的膝盖接触标签（法向 97 % 水平，膝盖撞台阶立面）。构建脚本在 `acp_origin_reconstruct`（93c81be）。已退役。
+  - v4：`stairs` 只留 BONES-SEED 的 12 段，权重按类重缩放保持时长占比（e7a9d38 / 6ce55ba）。已退役。
+  - v5：climbing 只留 `climb_*` + `forward_walk*`（13 段），balance_beams 只留 beam_01/02/03，stepping_stones 去掉 v2 Stage 1 成功率为 0 的 31 段（剩 29），去掉 steps 和 walking_running；共 120 段（3d8d2d6）。
+  - v6：ladder 只留 model_30000 重跑（每段 8 回合）中有严格成功的 7 段（46/48/52/55/58 度和两段 topout，46–58 度），去掉 62/65/68 度三段；共 117 段（构建脚本 68b330f 在 `acp_origin_reconstruct`）。
+  - v7：balance_beams = beam_01/02/03/06（06 从 v2 拷回），4 条梁的 geoms 宽度都改成 0.17 m（原 0.111–0.166 m），`.obj` 按 geoms 重建，参考脚接触点离中线最远 0.083 m；共 118 段（ebf6a62）。`MOTION_FOLDER` = v7（66508ba）。
+  - 删减和权重规则：被删减的类别里，保留片段的权重 × (删前秒数 / 删后秒数)，各类时长占比不变（权重 = 占比 / 该类秒数）。
+- Stage 3（`goal_terrains.py`）：梁宽第 0 → 9 级 0.215 → 0.17 m，每级 0.5 cm（`BEAM_WIDTH_HARDEST`、`BEAM_WIDTH_STEP`，c13bb9e，原 0.30 → 0.12 m）；梯子所有级别 50 度（`LADDER_INCLINATION_DEG`，3ca7ab3，原 54），平台高度 1.18 → 2.90 m，最低子目标 0.99 m。`check_goal_terrains` 通过。
+
 ### 2026-12-08（宽扫描 / 逐关节奖励 / exact scan 补射）
 
 #### 宽视野跟踪扫描 ACP_PI_SCAN=wide + 逐关节的关节角奖励 ACP_JOINT_REWARD=per_joint（d59f261）
@@ -651,6 +661,15 @@
 ---
 
 ## 二、训练 / 评测记录
+
+#### ACP-Restruct-G1：G1 训练集 v7 三阶段全量训练（12-09 01:23 起，5090D-17 GPU0）
+- 代码：`3ca7ab3`（`acp_origin_reconstruct_g1`），固定 worktree `/data/miku/work/InstinctMJ-ACP-Restruct-G1`（分离 HEAD，`logs -> /data/miku/runs/instinctmj`）；启动脚本设 `PYTHONPATH=<worktree>/src`，确认 import 的是 worktree 代码。
+- 数据：`ACP_DATASET=~/Datasets/sets/g1_main/v7`（118 段）。Stage 3：梁宽 0.215 → 0.17 m，梯子 50 度。
+- 开关：除 `ACP_DATASET` 外全默认（含 12-08 的新默认 `ACP_PI_SCAN=wide`、`ACP_JOINT_REWARD=per_joint`）；无抓握。
+- 启动：`train_pipeline.sh /data/miku/runs/instinctmj/pipelines/ACP-Restruct-G1 --robot RP1 --seed 1`，30000 / 10000 / 10000 次迭代，默认环境数和存盘间隔。启动脚本 `/data/miku/work/start_ACP-Restruct-G1.sh`，日志 `/data/miku/runs/launch/ACP-Restruct-G1.log`，实验名 `rp1AcpTrackV1_` / `rp1AcpStage2V1_` / `rp1AcpStage3V1_ACP-Restruct-G1`。
+- 冒烟（同机 GPU1，同一 worktree 和数据，`--iters "1 40 40"`，01:26–01:36）：三个阶段都 exit 0，Stage 2 从 Stage 1 model_1、Stage 3 从 Stage 2 model_40 接上；Stage 2 1.43 it/s，Stage 3 1.15 it/s。冒烟的 run 目录和 pipeline 目录已删。
+- 启动后：Stage 1 前 500 次只训世界模型（2.43 it/s，整卡约 27 GB），it 1500 时 1.94 it/s。按 g1_acp_v2_s1 的速度估计共约 9 h。
+- 结果：（待补）
 
 #### g1_acp_v2_s1：G1 训练集 v2 三阶段全量训练（12-08 00:12 起，5090D-17 GPU0）
 - 代码：`51570ea`（`acp_origin_reconstruct_g1`）。服务器固定 worktree `/data/miku/work/InstinctMJ-g1v2_s1`（分离 HEAD，带 `logs -> /data/miku/runs/InstinctMJ` 软链）。env 的 editable 安装指向 `~/InstinctMJ/src`（默认分支），所以启动脚本设了 `PYTHONPATH=<worktree>/src`，启动前确认过 import 的是 worktree 里的代码。
