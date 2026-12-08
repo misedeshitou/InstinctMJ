@@ -43,6 +43,8 @@ parser.add_argument("--top", action="store_true", help="episode mode: top-down v
 parser.add_argument("--decomp", action="store_true", help="episode mode: the strip chart shows the foot_pos_too_far error of the worse foot split into global drift "
                     "(pelvis xy + yaw), local pose (foot relative to the pelvis) and height (foot_error.decompose), with the threshold; and the frame turns red "
                     "where foot_pos_too_far fires / would fire (a --free replay), the moment is held for 1 s")
+parser.add_argument("--robot", default="auto", choices=("auto", "g1", "rp1"),
+                    help="robot profile (rl/acp/robot_profile.py); auto: rp1 if the clip's joint names have the RP1 wrist joint, else g1")
 args = parser.parse_args()
 os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
 
@@ -71,7 +73,7 @@ import numpy as np  # noqa: E402
 import yaml  # noqa: E402
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
-from instinct_mj.assets.acp_rp1 import get_acp_rp1_spec  # noqa: E402
+from instinct_mj.rl.acp.robot_profile import get_profile  # noqa: E402
 
 mediapy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())
 PW, PH = args.width, args.width * 3 // 4
@@ -98,10 +100,11 @@ side = os.path.join(args.dataset, entry["motion_file"].replace(".npz", ".contact
 contacts = dict(np.load(side)) if os.path.exists(side) else None
 geoms = yaml.safe_load(open(os.path.join(args.dataset, terrains[entry["terrain_id"]]["terrain_geoms"]))) or []
 is_ladder = clip.startswith("ladder")
+profile = get_profile(args.robot if args.robot != "auto" else ("rp1" if "left_wrist_joint" in list(ref["joint_names"]) else "g1"))
 
 
 def build(with_terrain: bool) -> mujoco.MjModel:
-    spec = get_acp_rp1_spec()
+    spec = profile.get_spec()
     if with_terrain:
         spec.worldbody.add_light(pos=[0, 0, 5], dir=[0.3, 0.2, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL, castshadow=True)
         for i, g in enumerate(geoms):
@@ -123,8 +126,7 @@ ref_cols = [list(ref["joint_names"]).index(n) for n in robot_joints]
 fps = float(ref["framerate"])
 T_ref = len(ref["joint_pos"])
 coll = [g for g in range(m.ngeom) if m.geom_contype[g] and m.geom_bodyid[g] != 0]
-limb_geoms = {k: [g for g in coll if m.body(m.geom_bodyid[g]).name.startswith(("left" if k in (3, 7) else "right")) and
-                  m.body(m.geom_bodyid[g]).name.endswith("ankle_roll_link" if k in FEET else "wrist_link")] for k in (*FEET, *HANDS)}
+limb_geoms = {k: [g for g in coll if m.body(m.geom_bodyid[g]).name == profile.contact_links[k]] for k in (*FEET, *HANDS)}
 body_geoms = [g for g in coll if not any(g in v for v in limb_geoms.values())]
 assert all(limb_geoms.values()), {k: len(v) for k, v in limb_geoms.items()}
 
