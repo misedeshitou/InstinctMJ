@@ -352,10 +352,11 @@ LADDER_RUNG_LENGTH = 1.50
 LADDER_RUNGS_LEVEL0 = 6
 """Rungs of the level-0 ladder; every level adds one (level 9: 15). The difficulty is the climb only (2026-12-02, user): the same ladder at every
 level (inclination, rung distance, first rung), more rungs and a higher platform."""
-LADDER_INCLINATION_DEG = 54.0
-"""Inclination of the Stage 3 ladders (G1 ladder_climbing, 10 clips: 46 - 68 deg, median 53.5)."""
+LADDER_INCLINATION_DEG = 50.0
+"""Inclination of the Stage 3 ladders, the same at every level (2026-12-08, user: 50 deg; was 54). G1 ladder_climbing in sets/g1_main/v7:
+7 clips, 46 - 58 deg, median 51.6 (v2: 10 clips, 46 - 68 deg)."""
 LADDER_PITCH = 0.25
-"""Rung distance along the ladder [m] (G1: 0.22 - 0.27, median 0.25); 0.202 m vertically at 54 deg."""
+"""Rung distance along the ladder [m] (G1: 0.22 - 0.27, median 0.25); 0.192 m vertically at 50 deg."""
 LADDER_FIRST_RUNG = 0.22
 """Height of the lowest rung [m] (G1: every clip 0.22 m)."""
 LADDER_PLATFORM_X = 2.0
@@ -373,8 +374,8 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     46 - 68 deg, rung distance 0.22 - 0.27 m, 1.50 m rungs, lowest rung 0.22 m, platform level with the top rung; the two top-out clips climb 6 - 7
     rungs onto a 1.26 - 1.35 m platform, the eight long climbs reach the feet to 2.96 - 3.77 m without topping out). Level ``l`` (d = l / 9) has
     ``LADDER_RUNGS_LEVEL0 + l`` rungs (6 ... 15), everything else is the same at every level (2026-12-02, user: the difficulty is the climb only):
-    ``LADDER_INCLINATION_DEG`` 54 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung.
-    Platform height 0.22 + (n - 1) x 0.202 m: 1.23 m (6 rungs) ... 3.05 m (15 rungs). The rungs are 4 cm square boxes (the data: 2 cm radius
+    ``LADDER_INCLINATION_DEG`` 50 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung.
+    Platform height 0.22 + (n - 1) x 0.192 m: 1.18 m (6 rungs) ... 2.90 m (15 rungs). The rungs are 4 cm square boxes (the data: 2 cm radius
     cylinders; the arena has boxes only). ``rng`` is not used."""
     del rng
     level = int(round(d * (NUM_LEVELS - 1)))
@@ -398,10 +399,10 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
 LADDER_GOAL_MIN_RUNGS = 5
 """ACP-unspecified: rung count of a ladder's lowest training sub-goal (``goal_mdp``'s per-env goal-height curriculum, ``ACP_S3_LADDER_GOAL``).
 A low sub-goal must not be reachable by stepping or climbing without the ladder: ``box_ascent`` trains up to 0.85 m and ``climb_over`` up to
-0.95 m, so the lowest sub-goal is the 5th rung (``LADDER_GOAL_MIN_HEIGHT`` = 1.03 m), below every level's platform (level 0, 6 rungs: 1.23 m)."""
+0.95 m, so the lowest sub-goal is the 5th rung (``LADDER_GOAL_MIN_HEIGHT`` = 0.99 m), below every level's platform (level 0, 6 rungs: 1.18 m)."""
 LADDER_GOAL_MIN_HEIGHT = ladder_height(LADDER_GOAL_MIN_RUNGS)
 """Height [m] of the lowest training sub-goal: the height of the ``LADDER_GOAL_MIN_RUNGS``-th rung (the platform convention: level with the top
-rung): 0.22 + 4 x 0.25 x sin(54 deg) ~= 1.03 m."""
+rung): 0.22 + 4 x 0.25 x sin(50 deg) ~= 0.99 m."""
 
 
 def ladder_subgoal(height_full: torch.Tensor, frac: torch.Tensor) -> torch.Tensor:
