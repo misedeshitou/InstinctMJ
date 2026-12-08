@@ -218,12 +218,20 @@ def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
                     params=dict(gap=w, num_gaps=n))  # fmt: skip
 
 
+BEAM_WIDTH_HARDEST = 0.17
+"""Beam width of the hardest level (level 9) [m] (2026-12-08, user: the G1 beam data is 0.17 m wide)."""
+BEAM_WIDTH_STEP = 0.005
+"""Each easier level is this much wider [m] (level 0: 0.215 m)."""
+
+
 def build_beam(d: float, rng: np.random.Generator) -> GoalTile:
     """Balance beam over a pit (the pit keeps the robot from walking beside the beam).
 
-    G1 data (``balance_beams``, 12 clips): width 0.11 - 0.27 m, length 2.5 - 3.8 m, at ground level or 0.40 m up. Level 0 -> 9: width
-    0.30 -> 0.12 m, length 2.5 -> 4.0 m, lateral offset U(+-0.3) m."""
-    b, length = lerp(0.30, 0.12, d), lerp(2.5, 4.0, d)
+    G1 data (``balance_beams``): sets/g1_main/v7 keeps four 2.475 m beams, all widened to 0.17 m (2026-12-08, user). Level 0 -> 9: width
+    0.215 -> 0.17 m (the hardest level is BEAM_WIDTH_HARDEST, each easier level BEAM_WIDTH_STEP wider; 2026-12-08, user; was 0.30 -> 0.12 m),
+    length 2.5 -> 4.0 m, lateral offset U(+-0.3) m."""
+    level = int(round(d * (NUM_LEVELS - 1)))
+    b, length = BEAM_WIDTH_HARDEST + BEAM_WIDTH_STEP * (NUM_LEVELS - 1 - level), lerp(2.5, 4.0, d)
     cy = rng.uniform(-0.3, 0.3)
     x = length / 2
     boxes = [slab(-HX, -x), slab(x, HX), pit_floor(), block(-x, x, cy - b / 2, cy + b / 2, -0.15, 0.0)]
