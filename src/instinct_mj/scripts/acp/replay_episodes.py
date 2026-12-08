@@ -68,6 +68,9 @@ def main() -> None:
     parser.add_argument("--start-times", default=None, help="comma-separated clip times [s], one per clip of --clips (default: 0 = phase 0 for all)")
     parser.add_argument("--extra", action="store_true", help="also record the contact forces / points, torques, actions, contact targets and scans (see the docstring)")
     parser.add_argument("--ref-pd", action="store_true", help="no policy: the joint targets are the reference joint positions (feasibility test, see the docstring)")
+    parser.add_argument("--pd-scale", type=float, nargs=2, default=None, metavar=("KP", "KD"),
+                        help="--ref-pd only: multiply the stiffness / damping of every actuator group by these factors (the task gains are the deploy gains)")
+    parser.add_argument("--effort-scale", type=float, default=None, help="--ref-pd only: multiply the effort limit of every actuator group by this factor")
     parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
     parser.add_argument("--tag", default="", help="suffix of the mode tag of the output files (e.g. the start time)")
     parser.add_argument("--out", required=True)
@@ -89,7 +92,15 @@ def main() -> None:
         for actuator in cfg.scene.entities["robot"].articulation.actuators:
             actuator.delay_max_lag = 0
         cfg.events["reset_robot"].params["randomize_velocity_range"] = {}
-    train_thresholds = {n: {k: v for k, v in cfg.terminations[n].params.items() if isinstance(v, (int, float, bool))}
+    if (args.pd_scale is not None or args.effort_scale is not None) and not args.ref_pd:
+        raise SystemExit("--pd-scale / --effort-scale only apply to --ref-pd (the policy was trained with the task gains)")
+    for actuator in cfg.scene.entities["robot"].articulation.actuators:
+        if args.pd_scale is not None:
+            actuator.stiffness *= args.pd_scale[0]
+            actuator.damping *= args.pd_scale[1]
+        if args.effort_scale is not None:
+            actuator.effort_limit *= args.effort_scale
+    train_thresholds ={n: {k: v for k, v in cfg.terminations[n].params.items() if isinstance(v, (int, float, bool))}
                         for n in ("base_pos_too_far", "base_pg_too_far", "base_xy_too_far", "foot_pos_too_far") if cfg.terminations.get(n) is not None}
     if args.free:  # (the terms stay registered: the runner reads their parameters)
         for n, key in (("base_pos_too_far", "distance_threshold"), ("base_xy_too_far", "distance_threshold"), ("foot_pos_too_far", "distance_threshold"),
