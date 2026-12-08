@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import torch
@@ -36,10 +37,39 @@ def wide_scan_offsets(device="cpu") -> torch.Tensor:
 # Tracker scan: the central 9 (x, x in [-0.4, 0.4]) x 7 (y, y in [-0.3, 0.3]) block of the planner scan.
 TRACKER_X_SLICE = slice(4, 13)
 TRACKER_Y_SLICE = slice(2, 9)
+TRACKER_SCAN_DIM = 63
+# Wide tracker scan (``ACP_PI_SCAN=wide``, yzq's PartyMimic ``--pi_scan wide``): 17 (x in [-0.4, 1.2]) x 11 (y in [-0.5, 0.5]) points at 0.1 m,
+# y-major, from the estimated pelvis pose like the planner scan: 1.2 m ahead, where the next steps / the box top / the hands' ledge are. Its own
+# sensor (``PI_SCANNER``, the planner grid shifted 0.4 m forward), with the odometry error of ``height_scanner`` (``randomize_odometry`` mirrors it).
+PI_WIDE_X = (-0.4, 1.2, 17)
+PI_WIDE_Y = (-0.5, 0.5, 11)
+PI_WIDE_SHAPE = (PI_WIDE_Y[2], PI_WIDE_X[2])  # (y, x)
+PI_WIDE_DIM = PI_WIDE_X[2] * PI_WIDE_Y[2]
+PI_SCANNER = "pi_scanner"
+PI_SCAN_MODES = ("scan", "wide")
+
+
+def pi_scan_mode() -> str:
+    """The tracker's terrain perception: ``ACP_PI_SCAN`` = "wide" (default since 2026-12-08, 17 x 11, 1.2 m ahead, +-0.5 m) or "scan" (the paper's
+    9 x 7 central block of the planner scan, 0.4 m ahead, +-0.3 m; the checkpoints before 2026-12-08)."""
+    mode = os.environ.get("ACP_PI_SCAN", "wide").strip().lower()
+    if mode not in PI_SCAN_MODES:
+        raise ValueError(f"ACP_PI_SCAN={mode!r}: one of {PI_SCAN_MODES}")
+    return mode
+
+
+def pi_scan_dim(grid: str) -> int:
+    return PI_WIDE_DIM if grid == "wide" else TRACKER_SCAN_DIM
+
+
+def pi_wide_offsets(device="cpu") -> torch.Tensor:
+    """(11 * 17, 2) offsets (x, y) of the wide tracker scan in the pelvis yaw frame, y-major (as the ``PI_SCANNER`` rays)."""
+    gx, gy = torch.meshgrid(torch.linspace(*PI_WIDE_X, device=device), torch.linspace(*PI_WIDE_Y, device=device), indexing="xy")
+    return torch.stack((gx.flatten(), gy.flatten()), -1)
 MISS_FILL_VALID_FRACTION = 0.75
 
 
-def _scan_height(env: ManagerBasedRlEnv, sensor_name: str, offset: float) -> torch.Tensor:
+def _scan_height(env: ManagerBasedRlEnv, sensor_name: str, offset: float, shape: tuple[int, int] = (SCAN_NUM_Y, SCAN_NUM_X)) -> torch.Tensor:
     """pelvis_z - hit_z - offset of every ray, (N, SCAN_NUM_Y, SCAN_NUM_X).
 
     The rays start ``ray_offset`` above the pelvis (deploy: 5 m) and the frame z of the sensor data is the pelvis z: the
@@ -48,8 +78,8 @@ def _scan_height(env: ManagerBasedRlEnv, sensor_name: str, offset: float) -> tor
     data = sensor.data
     height = data.frame_pos_w[:, 0, 2].unsqueeze(-1) - data.hit_pos_w[..., 2] - offset
     miss_height = sensor.cfg.max_distance - sensor.cfg.ray_offset - offset
-    miss = (data.distances < 0).view(-1, SCAN_NUM_Y, SCAN_NUM_X)
-    return fill_scan_misses(height.view(-1, SCAN_NUM_Y, SCAN_NUM_X), miss, miss_height)
+    miss = (data.distances < 0).view(-1, *shape)
+    return fill_scan_misses(height.view(-1, *shape), miss, miss_height)
 
 
 def fill_scan_misses(height: torch.Tensor, miss: torch.Tensor, miss_height: float) -> torch.Tensor:
@@ -93,8 +123,11 @@ def critic_height_scan(
     return _scan_height(env, sensor_name, offset).flatten(1)
 
 
-def tracker_height_scan(env: ManagerBasedRlEnv, sensor_name: str = "height_scanner", offset: float = 0.5) -> torch.Tensor:
-    """9 x 7 tracker scan = central block of the planner scan, (N, 63), y-major (y outer, x inner)."""
+def tracker_height_scan(env: ManagerBasedRlEnv, sensor_name: str = "height_scanner", offset: float = 0.5, grid: str = "scan") -> torch.Tensor:
+    """Tracker scan, y-major (y outer, x inner): ``grid="scan"`` the 9 x 7 central block of the planner scan (N, 63); "wide" the full 17 x 11 grid
+    of the ``PI_SCANNER`` sensor (N, 187; ``sensor_name`` must be it)."""
+    if grid == "wide":
+        return _scan_height(env, sensor_name, offset, PI_WIDE_SHAPE).flatten(1)
     return _scan_height(env, sensor_name, offset)[:, TRACKER_Y_SLICE, TRACKER_X_SLICE].flatten(1)
 
 

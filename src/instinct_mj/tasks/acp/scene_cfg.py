@@ -222,5 +222,26 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg, profi
             debug_vis=False,
         ),
         motion_reference,
+    ) + _pi_scanner(profile)
+
+
+def _pi_scanner(profile: AcpRobotProfile) -> tuple[SensorCfg, ...]:
+    """The wide tracker scan (``ACP_PI_SCAN=wide``): the planner grid shifted 0.4 m forward (x in [-0.4, 1.2], y in [-0.5, 0.5], 17 x 11), from
+    the estimated pelvis pose (the odometry error of ``height_scanner``, mirrored by ``randomize_odometry``). Nothing with ``ACP_PI_SCAN=scan``."""
+    if acp_mdp.pi_scan_mode() != "wide":
+        return ()
+    return (
+        acp_mdp.PelvisRayCastSensorCfg(
+            name=acp_mdp.PI_SCANNER,
+            frame=ObjRef(type="body", name=profile.base_link, entity="robot"),
+            pattern=acp_mdp.OffsetGridPatternCfg(resolution=0.1, size=(1.6, 1.0), center=(0.4, 0.0)),
+            ray_alignment="yaw",
+            max_distance=10.0,
+            exclude_parent_body=True,
+            include_geom_groups=(0,),
+            ray_offset=5.0,
+            use_estimated_pose=True,
+            debug_vis=False,
+        ),
     )
 

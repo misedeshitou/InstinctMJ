@@ -29,7 +29,7 @@ from .kinematics import ACPKinematics
 from .motion import NUM_CONTACT, PELVIS, ACPMotion
 from .robot_profile import FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
-from instinct_mj.tasks.acp.mdp.observations import WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, wide_scan_offsets
+from instinct_mj.tasks.acp.mdp.observations import PI_WIDE_SHAPE, WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, pi_scan_dim, pi_wide_offsets, wide_scan_offsets
 from instinct_mj.tasks.acp.mdp import failure
 from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance
 
@@ -48,7 +48,8 @@ def acp_dims(env) -> "AcpDims":
     terms = env.cfg.observations["policy"].terms
     grasp = 4 if "grasp_state" in terms else GRIP_OBS_DIM if "grip_state" in terms else 0
     grip = 2 if "grip" in env.cfg.actions else 0
-    return AcpDims(len(env.scene["robot"].joint_names), grasp_dims=grasp, grip_dims=grip)
+    scan = pi_scan_dim(terms["tracker_height_scan"].params.get("grid", "scan"))
+    return AcpDims(len(env.scene["robot"].joint_names), grasp_dims=grasp, grip_dims=grip, scan_dims=scan)
 
 
 GRIP_OBS_DIM = 8
@@ -65,6 +66,8 @@ class AcpDims:
     (``GRIP_OBS_DIM``) (0: none, the observation of the earlier runs)."""
     grip_dims: int = 0
     """Grip actions of the policy grasp (one per hand, after the joint actions; 0: the actions are the joints)."""
+    scan_dims: int = 63
+    """Tracker scan of the policy observation: 63 (9 x 7, the paper) or 187 (17 x 11, ``ACP_PI_SCAN=wide``)."""
 
     @property
     def act_dim(self) -> int:
@@ -93,7 +96,7 @@ class AcpDims:
 
     @property
     def policy_obs_dim(self) -> int:
-        return self.planner_proprio + 63 + 3 * NUM_CONTACT + 3 + self.grasp_dims
+        return self.planner_proprio + self.scan_dims + 3 * NUM_CONTACT + 3 + self.grasp_dims
 
     @property
     def state_dim(self) -> int:
@@ -300,6 +303,8 @@ class ACPMDP:
         half = lambda name: float(terms[name].noise.n_max) if terms[name].noise is not None else 0.0  # noqa: E731
         self.proprio_noise = torch.cat([torch.full((b - a,), half(name)) for (a, b), name in zip(d.proprio_blocks, OBS_TERMS)]).to(device)
         self.scan_noise = half("tracker_height_scan")
+        self.pi_scan_grid = terms["tracker_height_scan"].params.get("grid", "scan")  # "scan" (9 x 7 block of the planner scan) or "wide" (17 x 11 ahead)
+        self.pi_offsets = pi_wide_offsets(device)
         self.target_noise = float(terms["contact_targets"].params["noise"])
         self.planner_z_noise = float(env.cfg.observations["planner"].terms["planner_height_scan"].params["z_noise_std"])
         self.goal_noise = half("goal_command")
@@ -364,6 +369,19 @@ class ACPMDP:
     def tracker_scan(scan: torch.Tensor) -> torch.Tensor:
         """Central 9 x 7 block of the planner scan (B, 63, y-major)."""
         return scan.view(-1, SCAN_NY, SCAN_NX)[:, TRACKER_Y, TRACKER_X].flatten(1)
+
+    def pi_scan(self, base_p: torch.Tensor, base_R: torch.Tensor, scan: torch.Tensor) -> torch.Tensor:
+        """The tracker scan of the policy observation (no noise) at the (estimated) pelvis pose whose planner scan is ``scan``: the 9 x 7 block of
+        ``scan`` ("scan") or the 17 x 11 wide grid 1.2 m ahead ("wide", (B, 187), y-major; the env's ``PI_SCANNER``), same encoding."""
+        if self.pi_scan_grid != "wide":
+            return self.tracker_scan(scan)
+        sc = self.scanner
+        if hasattr(sc, "exact_height"):
+            height = sc.height_scan(base_p, base_R, self.pi_offsets, PI_WIDE_SHAPE)
+        else:  # the 0.05 m height map
+            xy = base_p[:, None, :2] + mm(self.pi_offsets, yaw_mat(base_R)[..., :2, :2].transpose(-1, -2))
+            height = torch.clamp(base_p[:, 2:3] - sc.ground_height(xy), max=sc.max_distance)
+        return height - SCAN_OFFSET
 
     def proprio(self, base_R, base_w, q, qd, a_prev, xi) -> torch.Tensor:
         """Noise-free one-step proprioception (..., proprio_dim; 75 for the G1): pelvis ang vel (pelvis frame), projected gravity, biased joint pos
@@ -564,7 +582,10 @@ class ACPMDP:
         c = P["track_base_vel"]
         t["track_base_vel"] = torch.exp(-((pel_v - rv) ** 2).sum(-1) / sq(c["sigma_lin_vel"]) - ((pel_w - rw) ** 2).sum(-1) / sq(c["sigma_ang_vel"]))
         err_q = wrap_to_pi(q[..., ids] - m.q[f][..., ids])
-        t["track_joint_pos"] = torch.exp(-(err_q**2).sum(-1) / sq(P["track_joint_pos"]["sigma"]))
+        if P["track_joint_pos"].get("per_joint", False):  # a kernel per joint (``ACP_JOINT_REWARD=per_joint``), as the env term
+            t["track_joint_pos"] = torch.exp(-(err_q**2) / sq(P["track_joint_pos"]["sigma"])).mean(-1)
+        else:
+            t["track_joint_pos"] = torch.exp(-(err_q**2).sum(-1) / sq(P["track_joint_pos"]["sigma"]))
         t["track_joint_vel"] = torch.exp(-((qd[..., ids] - m.qd[f][..., ids]) ** 2).sum(-1) / sq(P["track_joint_vel"]["sigma"]))
         t["track_contact_label"] = (contact * (2.0 * m.flag(f, phase).float() - 1.0)).mean(-1)
         exec_b = mv(yaw_mat(pel_R).transpose(-1, -2).unsqueeze(1), bp - pel_p.unsqueeze(1))

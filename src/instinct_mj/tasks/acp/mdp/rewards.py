@@ -67,11 +67,15 @@ def track_joint_pos(
     command_name: str,
     sigma: float = 2.0,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    per_joint: bool = False,
 ) -> torch.Tensor:
-    """exp(-|wrap_pi(q - q*)|^2 / sigma_q^2) over the action joints."""
+    """exp(-|wrap_pi(q - q*)|^2 / sigma_q^2) over the action joints (the paper's form); ``per_joint``: mean_j exp(-wrap_pi(q_j - q*_j)^2 / sigma^2),
+    a kernel of width ``sigma`` [rad] on every joint (one joint's large error no longer hides the others; tight near zero error)."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     ref_q = term.motion_reference.reference_frame.joint_pos[:, 0, asset_cfg.joint_ids]
     err = wrap_to_pi(term.robot.data.joint_pos[:, asset_cfg.joint_ids] - ref_q)
+    if per_joint:
+        return torch.exp(-err.square() / sigma**2).mean(-1)
     return torch.exp(-err.square().sum(-1) / sigma**2)
 
 

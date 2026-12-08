@@ -8,9 +8,22 @@ import mujoco
 import mujoco_warp as mjwarp
 import torch
 import warp as wp
-from mjlab.sensor import RayCastSensor, RayCastSensorCfg
+from mjlab.sensor import GridPatternCfg, RayCastSensor, RayCastSensorCfg
 from mujoco_warp import rays
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_from_matrix
+
+
+@dataclass
+class OffsetGridPatternCfg(GridPatternCfg):
+    """``GridPatternCfg`` whose grid is centred at ``center`` (x, y) of the frame instead of its origin (same point order: y-major)."""
+
+    center: tuple[float, float] = (0.0, 0.0)
+
+    def generate_rays(self, mj_model, device):
+        offsets, directions = super().generate_rays(mj_model, device)
+        offsets[:, 0] += self.center[0]
+        offsets[:, 1] += self.center[1]
+        return offsets, directions
 
 
 @dataclass

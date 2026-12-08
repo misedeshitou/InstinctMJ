@@ -217,7 +217,7 @@ def main() -> None:
             rec["targets"].append(pos_b.clone())
             rec["targets_valid"].append(valid.float())
             rec["ref_target"].append(cmd.ref_target_pos_w - origin[:, None])
-            rec["scan"].append(tracker_height_scan(env, "height_scanner", 0.5).clone())
+            rec["scan"].append(tracker_height_scan(env, **env.cfg.observations["policy"].terms["tracker_height_scan"].params).clone())
             hit = critic_scanner.data.hit_pos_w - origin[:, None]
             rec["scan_hit"].append(torch.where((critic_scanner.data.distances < 0).unsqueeze(-1), torch.full_like(hit, float("nan")), hit))
 

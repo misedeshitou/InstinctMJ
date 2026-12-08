@@ -20,8 +20,12 @@ def randomize_odometry(
     xy_radius: float = 0.05,
     z_range: float = 0.05,
     delay_range_s: tuple[float, float] = (0.05, 0.1),
+    mirror_sensors: tuple[str, ...] = (),
 ):
     """Per-episode odometry error of the estimated pelvis pose (paper Table S2).
+
+    ``mirror_sensors``: other ``PelvisRayCastSensor`` s that get the same drift and delay (the wide tracker scanner), so all actor scans and
+    transforms use one estimated pose.
 
     Drift: XY uniform in a disk of ``xy_radius``, Z U(+-z_range). Delay: U(delay_range_s) seconds. The delayed and drifted
     pose is used for the actor / planner scans and the contact-target and goal transforms."""
@@ -34,6 +38,10 @@ def randomize_odometry(
     sensor.odometry_delay_s[env_ids] = delay_range_s[0] + (delay_range_s[1] - delay_range_s[0]) * torch.rand(
         len(env_ids), device=env.device
     )
+    for name in mirror_sensors:
+        other: PelvisRayCastSensor = env.scene[name]
+        other.odometry_drift_w[env_ids] = sensor.odometry_drift_w[env_ids]
+        other.odometry_delay_s[env_ids] = sensor.odometry_delay_s[env_ids]
 
 
 def reset_motion_start_phase(

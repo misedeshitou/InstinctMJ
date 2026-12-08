@@ -68,8 +68,8 @@ SCAN_DIM = SCAN_NX * SCAN_NY
 
 
 def policy_obs_slices(dims: AcpDims) -> tuple[slice, slice]:
-    """Contact targets and goal command of the policy observation (after the proprio histories and the 63 tracker scan values)."""
-    start = dims.planner_proprio + 63
+    """Contact targets and goal command of the policy observation (after the proprio histories and the tracker scan, ``dims.scan_dims`` values)."""
+    start = dims.planner_proprio + dims.scan_dims
     return slice(start, start + 27), slice(start + 27, start + 30)
 
 
@@ -720,17 +720,18 @@ class ACPRunner:
             scan = mdp.scan(ep_, eR)
             tgt, valid = mdp.targets(ep_, eR, f, phase, origin)
             goal = mdp.goal(ep_, eR, gpos, gyaw)
-            return bp, bR, bw, scan, tgt, valid, goal, gpos, gyaw, gt, hist
+            return bp, bR, bw, scan, tgt, valid, goal, gpos, gyaw, gt, hist, mdp.pi_scan(ep_, eR, scan)
 
         def _push(o_hist, S, fk, a_prev, xi):
             bp, bR, _, bw = mdp.base_of(fk)
             return torch.cat((o_hist[:, 1:], mdp.add_noise(mdp.proprio(bR, bw, S[4], S[5], a_prev, xi)).unsqueeze(1)), 1)
 
-        def _assemble(o_hist, scan, tgt, valid, goal_noisy, use_planner_tgt, grasp=None):
+        def _assemble(o_hist, pscan, tgt, valid, goal_noisy, use_planner_tgt, grasp=None):
+            """``pscan``: the tracker scan (``mdp.pi_scan``, the last output of ``_observe``), not the planner scan."""
             t27 = mdp.noisy_targets(tgt, valid)
             if use_planner_tgt is not None:  # per env: the planner's targets (no noise) or the reference ones
                 t27 = torch.where(use_planner_tgt[0].unsqueeze(-1), use_planner_tgt[1].flatten(1), t27)
-            return mdp.policy_obs(o_hist, mdp.noisy_tracker_scan(mdp.tracker_scan(scan)), t27, goal_noisy, grasp)
+            return mdp.policy_obs(o_hist, mdp.noisy_tracker_scan(pscan), t27, goal_noisy, grasp)
 
         def _step_wm(S, fk, a, a_prev, xi_n, cmd=None, contact0=None, grip=None):
             """One world-model step from ``S`` (``fk``: its ``kin.forward_all``) on the raw policy action. Returns the action, the predicted state, ITS ``kin.forward_all``
@@ -1236,7 +1237,7 @@ class ACPRunner:
             if t > 0:
                 o_hist = self.push(o_hist, S, fk, a_prev, xi)
             Aps.append(a_prev), Aps2.append(a_prev2)
-            bp, bR, bw, scan, tgt, valid, goal, gpos, gyaw, gt, pelvis_hist = self.observe(
+            bp, bR, bw, scan, tgt, valid, goal, gpos, gyaw, gt, pelvis_hist, pscan = self.observe(
                 fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, t > 0
             )
             Gs.append(torch.cat((gpos, gyaw.unsqueeze(-1), gt.unsqueeze(-1)), -1))
@@ -1250,7 +1251,7 @@ class ACPRunner:
                 grasp_obs = mdp.grasp_obs(f, phase)
             else:  # the policy grasp's ``grip_state`` of the imagined state (bar vectors in the estimated pelvis yaw frame)
                 grasp_obs = grip.observation(gs[0], fk, g_cand, origin, mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift)[1])
-            obs = self.assemble(o_hist, scan, tgt, valid, goal_noisy, choice, grasp_obs)
+            obs = self.assemble(o_hist, pscan, tgt, valid, goal_noisy, choice, grasp_obs)
             a = self.ac.actor(self.pol_norm(obs))
             if c["imagine_action_noise"] > 0:
                 a = a + c["imagine_action_noise"] * torch.randn_like(a)
@@ -1286,7 +1287,7 @@ class ACPRunner:
         Gs.append(torch.cat((gpos, gyaw.unsqueeze(-1), gt.unsqueeze(-1)), -1))
         if use_planner and plan_rew:
             o_hist = self.push(o_hist, S, fk, a_prev, xi)
-            bp, bR, bw, scan, tgt, valid, goal, _, _, _, pelvis_hist = self.observe(fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, True)
+            bp, bR, bw, scan, tgt, valid, goal, _, _, _, pelvis_hist, _ = self.observe(fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, True)
             ptgt, pvalid, _ = self._plan(o_hist, scan, mdp.noisy_goal(goal), eta_obs)
             Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
         return {"S0": S0, "f0": f0, "S": S, "f": f, "phase": phase, "origin": origin, "xi": xi, "xi_n": xi_n, "Ss": Ss, "As": As,
@@ -1951,6 +1952,8 @@ class ACPRunner:
 
     def policy_graph(self, deploy_order: bool) -> nn.Module:
         """Module ``planner_obs`` (N, 939) -> (actions, contacts, occupancy) with the planner in the loop (see :meth:`export_as_onnx`)."""
+        if self.mdp.pi_scan_grid != "scan":
+            raise NotImplementedError("the wide tracker scan (ACP_PI_SCAN=wide) is not part of the planner observation: the planner-in-the-loop export needs a deploy scan input for it")
         idx_in, idx_out = self.deploy_permutations() if deploy_order else (torch.arange(self.dims.policy_obs_dim), torch.arange(self.dims.act_dim))
         planner, normalizer, actor = self.planner, self.normalizers["policy"], self.ac.actor
         device = next(planner.parameters()).device

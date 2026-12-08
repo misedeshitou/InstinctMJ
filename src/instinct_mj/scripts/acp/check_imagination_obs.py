@@ -24,10 +24,17 @@ from instinct_mj.rl.supermimic.mdp import unflatten_state
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg
 
 TASK = "Instinct-ACP-Track-G1-v1"
-OBS_SLICES = {
-    "base_ang_vel": (0, 15), "projected_gravity": (15, 30), "joint_pos": (30, 145), "joint_vel": (145, 260), "last_action": (260, 375),
-    "tracker_height_scan": (375, 438), "contact_targets": (438, 465), "goal_command": (465, 468),
-}  # fmt: skip
+
+
+def obs_slices(d) -> dict[str, tuple[int, int]]:
+    """(start, end) of the policy terms for the dims ``d`` of the env (5-step proprio histories; the tracker scan is 63 or 187 values, ``ACP_PI_SCAN``)."""
+    sizes = (("base_ang_vel", 15), ("projected_gravity", 15), ("joint_pos", 5 * d.num_j), ("joint_vel", 5 * d.num_j), ("last_action", 5 * d.act_dim),
+             ("tracker_height_scan", d.scan_dims), ("contact_targets", 27), ("goal_command", 3))  # fmt: skip
+    out, a = {}, 0
+    for k, n in sizes:
+        out[k] = (a, a + n)
+        a += n
+    return out
 
 
 def main() -> None:
@@ -36,6 +43,7 @@ def main() -> None:
     parser.add_argument("--collect-steps", type=int, default=120)
     parser.add_argument("--starts", type=int, default=512)
     parser.add_argument("--motion-folder", type=str, default=None)
+    parser.add_argument("--task", type=str, default=TASK, help="e.g. Instinct-ACP-Track-RP1-v1 (the G1 robot on acp_origin_reconstruct_g1; data: ACP_DATASET)")
     args = parser.parse_args()
     if args.motion_folder is not None:
         import instinct_mj.tasks.acp.config.g1.acp_tracking_cfg as acp_g1
@@ -46,14 +54,14 @@ def main() -> None:
     from instinct_mj.rl.acp.runner import ACPRunner
 
     device = "cuda:0"
-    cfg = load_env_cfg(TASK)
+    cfg = load_env_cfg(args.task)
     cfg.scene.num_envs = args.num_envs
     cfg.curriculum["episode_start"].params["mode"] = "uniform"
     cfg.observations["policy"].enable_corruption = False  # observation noise off, DR / odometry / action delay stay on
     cfg.observations["policy"].terms["contact_targets"].params["noise"] = 0.0
-    env = load_env_cls(TASK)(cfg=cfg, device=device)
+    env = load_env_cls(args.task)(cfg=cfg, device=device)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
-    agent = load_instinct_rl_cfg(TASK).to_dict()
+    agent = load_instinct_rl_cfg(args.task).to_dict()
     agent.update(buffer_steps=args.collect_steps + 8, warmup_steps=64, compile=False, compile_policy=False, horizon=8, action_noise=0.1)
     runner = ACPRunner(vec, agent, log_dir=None, device=device)
     runner.setup_training()
@@ -133,8 +141,9 @@ def main() -> None:
     imagined = torch.stack(seen, 1)  # (B, H, 468) (identity normalizer)
     err = (imagined - real_obs).abs()
     first = buf.data["ep_step"][buf._row(pick[:, 0]), pick[:, 1]] < 8
-    _debug(err, pick, buf, runner)
-    _debug(err, pick, buf, runner, (438, 465))
+    OBS_SLICES = obs_slices(runner.dims)
+    _debug(err, pick, buf, runner, OBS_SLICES["goal_command"])
+    _debug(err, pick, buf, runner, OBS_SLICES["contact_targets"])
     print(f"\\n{'obs term':22s} {'t=0 max':>10s} {'t=0 mean':>10s} {'t>=1 max':>10s} {'t>=1 mean':>10s} {'young starts t=0 max':>22s}")
     for k, (a, b) in OBS_SLICES.items():
         e = err[..., a:b]
@@ -146,9 +155,22 @@ def main() -> None:
             miss = (real_obs[..., a:b] > 4.4) | (imagined[..., a:b] > 4.4)
             e2 = torch.where(miss, torch.zeros_like(e), e)
             print(f"{'  (without miss cells)':22s} {float(e2[:, 0].max()):10.2e} {float(e2[:, 0].mean()):10.2e} {float(e2[:, 1:].max()):10.2e} {float(e2[:, 1:].mean()):10.2e}   missing cells {int(miss.sum())} of {miss.numel()}; cells >0.05: {int(((e2 > 0.05).sum()))}")
+            m_real, m_im = real_obs[..., a:b] > 4.4, imagined[..., a:b] > 4.4
+            both = m_real & m_im
+            print(f"  miss cells: env and imagination {int(both.sum())}, env only {int((m_real & ~m_im).sum())} (imagination there: "
+                  f"{imagined[..., a:b][m_real & ~m_im].float().quantile(torch.tensor([0.1, 0.5, 0.9], device=e.device)).tolist() if (m_real & ~m_im).any() else '-'}), "
+                  f"imagination only {int((m_im & ~m_real).sum())} (env there: {real_obs[..., a:b][m_im & ~m_real].float().quantile(torch.tensor([0.1, 0.5, 0.9], device=e.device)).tolist() if (m_im & ~m_real).any() else '-'}); "
+                  f"both-miss max |diff| {float(e[both].max()) if both.any() else 0.0:.2e}")
+            only = (m_im & ~m_real)
+            if only.any():
+                n = b - a
+                nx = 17 if n == 187 else 9
+                cell = only.nonzero()[:, -1]
+                print(f"  imagination-only misses by grid x index (0 = rearmost, {nx - 1} = front): {torch.bincount(cell % nx, minlength=nx).tolist()}")
+                print(f"  ... by grid y index: {torch.bincount(cell // nx).tolist()}; by imagined step t: {torch.bincount(only.nonzero()[:, 1]).tolist()}")
 
 
-def _debug(err, pick, buf, runner, sl=(465, 468)):
+def _debug(err, pick, buf, runner, sl):
     e = err[:, 0, sl[0] : sl[1]].amax(-1)
     top = e.argsort(descending=True)[:6]
     for i in top.tolist():

@@ -315,14 +315,15 @@ class ACPStage3Runner(ACPRunner):
                 hist = mdp.push_pose(hist, bp, bR)
             ep_, eyaw = mdp.estimated_pose(hist, odo_delay, odo_drift)
             eR = mdp.yaw_rotation(eyaw)
-            return mdp.scan(ep_, eR), mdp.goal_command(ep_, eR, gpos, gyaw), hist
+            scan = mdp.scan(ep_, eR)
+            return scan, mdp.goal_command(ep_, eR, gpos, gyaw), hist, mdp.pi_scan(ep_, eR, scan)
 
         fk = self.fk_all(S)  # forward kinematics of the current state, computed once (the next one comes out of ``step_wm``)
         for t in range(HZ + 1):
             if t > 0:
                 o_hist = self.push(o_hist, S, fk, a_prev, xi)
             Fks.append(fk)
-            scan, goal, pelvis_hist = observe(fk, pelvis_hist, t > 0)
+            scan, goal, pelvis_hist, pscan = observe(fk, pelvis_hist, t > 0)
             goal_noisy = mdp.noisy_goal(goal)  # one noise sample per imagined state: the observation and the planner see the same goal
             ptgt, pvalid, _ = self._plan(o_hist, scan, goal_noisy, 1.0)
             Pw.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid)), Pb.append((ptgt, pvalid))
@@ -332,7 +333,7 @@ class ACPStage3Runner(ACPRunner):
             grasp_obs = None
             if grip is not None:
                 grasp_obs = grip.observation(gs[0], fk, g_cand, g_origin, mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift)[1])
-            obs = self.assemble(o_hist, scan, *no_ref, goal_noisy, (use_all, ptgt), grasp_obs)
+            obs = self.assemble(o_hist, pscan, *no_ref, goal_noisy, (use_all, ptgt), grasp_obs)
             a = self.ac.actor(self.pol_norm(obs))
             step_args = (S, fk, a, a_prev, xi_n)
             if self.wm_contact_spec:

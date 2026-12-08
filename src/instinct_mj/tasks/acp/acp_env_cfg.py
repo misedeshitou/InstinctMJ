@@ -100,10 +100,11 @@ def make_observations() -> dict[str, ObsGroupCfg]:
             history_length=PROPRIO_HISTORY_LENGTH,
         ),
         "last_action": ObsTermCfg(func=mdp.last_action, history_length=PROPRIO_HISTORY_LENGTH),
-        # 9 x 7 scan (central block of the 17 x 11 planner scan), base_z - hit_z - 0.5
+        # ACP_PI_SCAN=scan: 9 x 7 scan (central block of the 17 x 11 planner scan); wide: 17 x 11, 1.2 m ahead, +-0.5 m. base_z - hit_z - 0.5
         "tracker_height_scan": ObsTermCfg(
             func=acp_mdp.tracker_height_scan,
-            params={"sensor_name": "height_scanner", "offset": 0.5},
+            params={"sensor_name": acp_mdp.PI_SCANNER if acp_mdp.pi_scan_mode() == "wide" else "height_scanner", "offset": 0.5,
+                    "grid": acp_mdp.pi_scan_mode()},
             noise=UniformNoiseCfg(n_min=-0.1, n_max=0.1),
         ),
         # next contact target of the 9 contact bodies in the base-yaw frame (noise on the valid entries inside the term)
@@ -195,6 +196,16 @@ def planned_contact_form() -> tuple[str, float]:
     return form, float(os.environ.get("ACP_PLANNED_CONTACT_SIGMA", default))
 
 
+def joint_pos_reward_params() -> dict:
+    """``track_joint_pos`` form: ``ACP_JOINT_REWARD`` = "per_joint" (default since 2026-12-08: mean_j exp(-e_j^2 / sigma^2), ``ACP_JOINT_SIGMA``
+    [rad] per joint, default 0.25) or "paper" (exp(-sum_j e_j^2 / 2.0^2), the paper's Table 3; ``ACP_JOINT_SIGMA`` overrides the 2.0)."""
+    form = os.environ.get("ACP_JOINT_REWARD", "per_joint").strip().lower()
+    if form not in ("per_joint", "paper"):
+        raise ValueError(f"ACP_JOINT_REWARD={form!r}: per_joint or paper")
+    sigma = os.environ.get("ACP_JOINT_SIGMA")
+    return {"sigma": float(sigma) if sigma else (0.25 if form == "per_joint" else 2.0), "per_joint": form == "per_joint"}
+
+
 def make_rewards() -> dict[str, RewTermCfg]:
     """Rewards of the v1 task (per-step reward = dt * sum_i w_i r_i; the regularizers sum over the 23 controlled joints): paper Table 3
     (``track_base_pos`` sigma 0.5, ``track_contact_pos_global`` sigma 1.0) plus the four SuperMimic r_track body terms (App. A Table A.2 /
@@ -217,7 +228,7 @@ def make_rewards() -> dict[str, RewTermCfg]:
         "track_joint_pos": RewTermCfg(
             func=acp_mdp.track_joint_pos,
             weight=2.5,
-            params={**command, "sigma": 2.0, "asset_cfg": action_joints},
+            params={**command, **joint_pos_reward_params(), "asset_cfg": action_joints},
         ),
         "track_joint_vel": RewTermCfg(
             func=acp_mdp.track_joint_vel,
@@ -428,6 +439,7 @@ def make_events() -> dict[str, EventTermCfg]:
                 "xy_radius": 0.05,
                 "z_range": 0.05,
                 "delay_range_s": (0.05, 0.1),
+                "mirror_sensors": (acp_mdp.PI_SCANNER,) if acp_mdp.pi_scan_mode() == "wide" else (),
             },
         ),
     }
