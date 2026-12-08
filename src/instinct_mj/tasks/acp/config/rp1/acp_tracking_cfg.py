@@ -27,7 +27,8 @@ from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as
 # v5 (12-08) = v4 trimmed: climbing climb_*/forward_walk* only, beams 01-03 only, stepping_stones with Stage 1 success > 0,
 # no steps / walking_running (120 clips). v3 / v4 are retired (_archive/).
 # v6 (12-08) = v5 with ladder_climbing = the 7 clips with Stage 1 strict successes (117 clips).
-MOTION_FOLDER = "~/Datasets/sets/g1_main/v6"
+# v7 (12-08) = v6 with balance_beams = beam_01/02/03/06, all widened to 0.17 m (118 clips).
+MOTION_FOLDER = "~/Datasets/sets/g1_main/v7"
 
 
 def motion_folder() -> str:
