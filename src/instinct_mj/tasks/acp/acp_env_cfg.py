@@ -52,7 +52,7 @@ def reference_contacts_cfg(**kwargs) -> acp_mdp.AcpReferenceContactsCfg:
     from instinct_mj.tasks.acp import planb
 
     (fx, fy) = planb.footprint()
-    return acp_mdp.AcpReferenceContactsCfg(footprint_x=fx, footprint_y=fy, hold_fallback=planb.contact_hold(), **kwargs)
+    return acp_mdp.AcpReferenceContactsCfg(footprint_x=fx, footprint_y=fy, hold_fallback=planb.contact_hold(), cmd_perturb=planb.cmd_perturb(), **kwargs)
 
 
 def make_commands(*, require_full_clip: bool = True) -> dict:

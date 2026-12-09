@@ -1108,6 +1108,8 @@ class ACPRunner:
         # post-injection frame (the other envs keep their timelines) and the finite-difference state of ``contact_acc`` restarts. The commands
         # (contact targets, goal) are functions of the reference time and the current pose, so there is nothing to resample.
         self.unwrapped.reward_manager.get_term_cfg("contact_acc").func.reset(ids)
+        # plan B: the perturbation of the observed reference targets restarts (no running dropout / fake, no remembered target from before the teleport)
+        self.unwrapped.command_manager.get_term("acp_reference_contacts").restart_perturbation(ids)
         self.unwrapped.observation_manager.reset(ids)
         self.unwrapped.observation_manager.compute(update_history=True, env_ids=ids)  # fills the cache ``env.get_observations()`` returns
 
@@ -1322,7 +1324,7 @@ class ACPRunner:
                 fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, t > 0
             )
             if pert is not None:
-                tgt, valid, pert = mdp.perturb.step(pert, tgt, valid)
+                tgt, valid, pert = mdp.perturb.step(pert, tgt, valid, *mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), mdp.footprint)
             Gs.append(torch.cat((gpos, gyaw.unsqueeze(-1), gt.unsqueeze(-1)), -1))
             choice = None
             goal_noisy = mdp.noisy_goal(goal)  # one noise sample per imagined state: the observation and the planner see the same goal

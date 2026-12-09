@@ -29,8 +29,10 @@ NUM_CONTACT_BODIES = len(CONTACT_BODIES)
 class TargetPerturbation:
     """Perturbation of the observed contact targets (plan B, ``ACP_CMD_PERTURB``; not of the rewards): per body and step a valid target drops out with
     probability ``p_drop`` and an invalid body gets a fake target (its last valid target, if at most ``fake_max_age`` steps old) with probability
-    ``p_fake``, each for ``min_steps`` .. ``max_steps`` steps. It mimics the one- to three-step flicker of the planner decode. Functional: the state
-    is a dict of tensors, ``step`` returns the perturbed targets and the new state; the env's command term and the runner's imagination share it."""
+    ``p_fake``, each for ``min_steps`` .. ``max_steps`` steps. It mimics the one- to three-step flicker of the planner decode. The last valid target is
+    kept in WORLD coordinates and a fake target is shown in the frame of the current step, and only inside the footprint (a target that flickers
+    back in place, as the planner's; until 2026-12-10 a stale base-frame vector that moved with the robot). Functional: the state is a dict of
+    tensors, ``step`` returns the perturbed targets and the new state; the env's command term and the runner's imagination share it."""
 
     def __init__(self, p_drop: float, p_fake: float, min_steps: int, max_steps: int, fake_max_age: int):
         self.p_drop, self.p_fake, self.lo, self.hi, self.max_age = p_drop, p_fake, min_steps, max_steps, fake_max_age
@@ -38,35 +40,34 @@ class TargetPerturbation:
     @staticmethod
     def init(n: int, device) -> dict[str, torch.Tensor]:
         z = lambda: torch.zeros(n, NUM_CONTACT_BODIES, dtype=torch.long, device=device)  # noqa: E731
-        return {"drop": z(), "fake": z(), "age": z() + 10**6, "last": torch.zeros(n, NUM_CONTACT_BODIES, 3, device=device),
-                "fake_pos": torch.zeros(n, NUM_CONTACT_BODIES, 3, device=device)}
+        return {"drop": z(), "fake": z(), "age": z() + 10**6, "last_w": torch.zeros(n, NUM_CONTACT_BODIES, 3, device=device),
+                "fake_w": torch.zeros(n, NUM_CONTACT_BODIES, 3, device=device)}
 
     @staticmethod
     def clear(state: dict, ids) -> None:
         state["drop"][ids], state["fake"][ids], state["age"][ids] = 0, 0, 10**6
 
-    def step(self, state: dict, pos_b: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, dict]:
-        """Advance one step on the true targets ``pos_b`` (N, 9, 3) / ``valid`` (N, 9); returns the observed targets, their validity and the new state."""
-        last = torch.where(valid.unsqueeze(-1), pos_b, state["last"])
+    def step(self, state: dict, pos_b: torch.Tensor, valid: torch.Tensor, base_pos: torch.Tensor, base_yaw: torch.Tensor,
+             footprint: tuple[tuple[float, float], tuple[float, float]]) -> tuple[torch.Tensor, torch.Tensor, dict]:
+        """Advance one step on the true targets ``pos_b`` (N, 9, 3) / ``valid`` (N, 9), given in the base-yaw frame of the (estimated) pelvis pose
+        ``base_pos`` (N, 3) / ``base_yaw`` (N,); ``footprint`` ((x0, x1), (y0, y1)) of the targets. Returns the observed targets, their validity and the new state."""
+        c, s = torch.cos(base_yaw).unsqueeze(-1), torch.sin(base_yaw).unsqueeze(-1)
+        pos_w = torch.stack((c * pos_b[..., 0] - s * pos_b[..., 1], s * pos_b[..., 0] + c * pos_b[..., 1], pos_b[..., 2]), -1) + base_pos.unsqueeze(1)
+        last = torch.where(valid.unsqueeze(-1), pos_w, state["last_w"])
         age = torch.where(valid, torch.zeros_like(state["age"]), state["age"] + 1)
         dur = torch.randint(self.lo, self.hi + 1, valid.shape, device=valid.device)
         start_drop = valid & (state["drop"] == 0) & (torch.rand(valid.shape, device=valid.device) < self.p_drop)
         start_fake = ~valid & (state["fake"] == 0) & (age <= self.max_age) & (torch.rand(valid.shape, device=valid.device) < self.p_fake)
         drop = torch.where(start_drop, dur, state["drop"])
         fake = torch.where(start_fake, dur, state["fake"])
-        fake_pos = torch.where(start_fake.unsqueeze(-1), last, state["fake_pos"])
-        dropped, faked = valid & (drop > 0), ~valid & (fake > 0)
+        fake_w = torch.where(start_fake.unsqueeze(-1), last, state["fake_w"])
+        d = fake_w - base_pos.unsqueeze(1)
+        fake_b = torch.stack((c * d[..., 0] + s * d[..., 1], -s * d[..., 0] + c * d[..., 1], d[..., 2]), -1)
+        dropped, faked = valid & (drop > 0), ~valid & (fake > 0) & in_footprint(fake_b, *footprint)
         out_valid = (valid & ~dropped) | faked
-        out_pos = torch.where(faked.unsqueeze(-1), fake_pos, pos_b) * out_valid.unsqueeze(-1)
-        new = {"drop": (drop - 1).clamp(min=0) * valid, "fake": (fake - 1).clamp(min=0) * ~valid, "age": age, "last": last, "fake_pos": fake_pos}
+        out_pos = torch.where(faked.unsqueeze(-1), fake_b, pos_b) * out_valid.unsqueeze(-1)
+        new = {"drop": (drop - 1).clamp(min=0) * valid, "fake": (fake - 1).clamp(min=0) * ~valid, "age": age, "last_w": last, "fake_w": fake_w}
         return out_pos, out_valid, new
-
-
-def _rows(env_ids: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
-    """(N, 1, 1) bool mask of the rows ``env_ids`` (broadcasts over (N, 9, 3) and, indexed [..., 0], over (N, 9))."""
-    m = torch.zeros(like.shape[0], dtype=torch.bool, device=like.device)
-    m[env_ids] = True
-    return m.view(-1, 1, 1)
 
 
 def footprint_interval(v) -> tuple[float, float]:
@@ -213,6 +214,10 @@ class AcpReferenceContactsCfg(AcpCommandCfg):
     footprint_y: float | tuple[float, float] = 0.5
     """Targets outside the footprint (base-yaw frame) are invalid (zero vector): a number ``a`` is the interval [-a, a], a pair (lo, hi) the interval
     itself (``ACP_FOOTPRINT=wide``: x in [-0.4, 1.2], the wide tracker scan; plan B 2026-12-09)."""
+
+    cmd_perturb: dict | None = None
+    """``ACP_CMD_PERTURB`` (plan B): the parameters of ``TargetPerturbation`` of the observed targets (``planb.cmd_perturb``), None = off. A cfg field so
+    that it is recorded in ``params/env.yaml`` and the runner's imagination reads the same values."""
 
     hold_fallback: bool = False
     """``ACP_CONTACT_HOLD`` (plan B): a body with no next onset in the window (or one outside the footprint) that is in a reference contact segment
@@ -468,11 +473,40 @@ class AcpReferenceContacts(AcpCommandBase):
 
     def observed_targets(self) -> tuple[torch.Tensor, torch.Tensor]:
         """The contact targets of the policy observation (estimated pose): ``targets(estimated=True)`` with the perturbation of the current step
-        (``ACP_CMD_PERTURB``; advanced once per env step in ``_update_command``)."""
-        pos_b, valid = self.targets(estimated=True)
+        (``ACP_CMD_PERTURB``). The perturbation advances at the first observation of every env step (``common_step_counter``), i.e. after
+        ``sim.sense()`` has updated the estimated pose of this step (``_update_command`` runs before it: until 2026-12-10 the targets were one pose
+        behind, and a reset env's were in the pose of its previous episode). Envs restarted since (``restart_perturbation``: reset, teleport) get
+        their unperturbed targets of the current pose at the next call of the same step."""
         if self.perturbation is None:
-            return pos_b, valid
+            return self.targets(estimated=True)
+        key = int(self._env.common_step_counter)
+        if self._pert_key != key:
+            pos_b, valid = self.targets(estimated=True)
+            sensor = self.odometry_sensor
+            p, v, self._pert_state = self.perturbation.step(self._pert_state, pos_b, valid, sensor.estimated_pos_w, yaw_of_quat(sensor.estimated_quat_w),
+                                                            self.footprint)
+            self._perturbed, self._pert_key = (p, v), key
+            self._pert_refresh[:] = False
+        elif self._pert_refresh.any():
+            pos_b, valid = self.targets(estimated=True)
+            p, v = self._perturbed
+            r = self._pert_refresh
+            self._perturbed = (torch.where(r.view(-1, 1, 1), pos_b, p), torch.where(r.view(-1, 1), valid, v))
+            self._pert_refresh[:] = False
         return self._perturbed
+
+    def restart_perturbation(self, env_ids: torch.Tensor) -> None:
+        """A new episode or a teleport (``ACPRunner.inject_reference``) of ``env_ids``: no running dropout / fake and no remembered target; the
+        observation of the current step shows their unperturbed targets."""
+        if self.perturbation is None:
+            return
+        TargetPerturbation.clear(self._pert_state, env_ids)
+        self._pert_refresh[env_ids] = True
+
+    def reset(self, env_ids: torch.Tensor | slice | None) -> dict[str, float]:
+        extras = super().reset(env_ids)
+        self.restart_perturbation(env_ids)
+        return extras
 
     def _update_metrics(self) -> None:
         self.metrics["target_valid_frac"][:] = self.targets(estimated=False)[1].float().mean(-1)
@@ -481,29 +515,18 @@ class AcpReferenceContacts(AcpCommandBase):
     @property
     def perturbation(self) -> TargetPerturbation | None:
         if not hasattr(self, "_perturbation"):
-            from instinct_mj.tasks.acp import planb
-
-            p = planb.cmd_perturb()
+            p = self.cfg.cmd_perturb
             self._perturbation = None if p is None else TargetPerturbation(p["p_drop"], p["p_fake"], p["min_steps"], p["max_steps"], p["fake_max_age"])
             self._pert_state = TargetPerturbation.init(self.num_envs, self.device)
-            self._perturbed = self.targets(estimated=True)
+            self._pert_key = None
+            self._pert_refresh = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         return self._perturbation
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
         pass
 
     def _update_command(self, env_ids: torch.Tensor | None) -> None:
-        if self.perturbation is None:
-            return
-        if env_ids is not None:  # the reset path: a new episode starts unperturbed
-            TargetPerturbation.clear(self._pert_state, env_ids)
-            pos_b, valid = self.targets(estimated=True)
-            p, v = self._perturbed
-            self._perturbed = (torch.where(_rows(env_ids, valid), pos_b, p), torch.where(_rows(env_ids, valid)[..., 0], valid, v))
-            return
-        pos_b, valid = self.targets(estimated=True)
-        p, v, self._pert_state = self.perturbation.step(self._pert_state, pos_b, valid)
-        self._perturbed = (p, v)
+        pass  # (the perturbation of the observed targets advances in ``observed_targets``, after ``sim.sense()``)
 
 
 @dataclass(kw_only=True)

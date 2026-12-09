@@ -367,11 +367,11 @@ class ACPMDP:
         self.planner_z_noise = float(env.cfg.observations["planner"].terms["planner_height_scan"].params["z_noise_std"])
         # plan B (ACP_PLANNER_SCAN=wide): the planner reads the wide tracker scan (PI_SCANNER, x in [-0.4, 1.2]) instead of the centred planner scan
         self.planner_wide = env.cfg.observations["planner"].terms["planner_height_scan"].params["sensor_name"] == PI_SCANNER
-        # plan B (ACP_CMD_PERTURB): the dropouts / fake targets of the observed reference targets, as the env's command term (``TargetPerturbation``)
-        from instinct_mj.tasks.acp import planb
+        # plan B (ACP_CMD_PERTURB): the dropouts / fake targets of the observed reference targets, as the env's command term (``TargetPerturbation``,
+        # the parameters of its cfg)
         from instinct_mj.tasks.acp.mdp.commands import TargetPerturbation
 
-        p = planb.cmd_perturb()
+        p = getattr(env.command_manager.get_term("acp_reference_contacts").cfg, "cmd_perturb", None)
         self.perturb = None if p is None else TargetPerturbation(p["p_drop"], p["p_fake"], p["min_steps"], p["max_steps"], p["fake_max_age"])
         if self.planner_wide and self.pi_scan_grid != "wide":
             raise ValueError("the wide planner scan needs the wide tracker scan (ACP_PI_SCAN=wide)")
