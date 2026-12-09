@@ -125,6 +125,25 @@ class AttentionContactPlanner(nn.Module):
         valid = torch.sigmoid(out["occ_logit"]) > occ_threshold
         return targets * valid[..., None], valid
 
+    @staticmethod
+    @torch.no_grad()
+    def decode_hysteresis(out: dict[str, torch.Tensor], points: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor] | None, on: float = 0.5, off: float = 0.4,
+                          k: int = 3) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        """``decode`` (k = 1) with an occupancy hysteresis per body (plan B, ``ACP_PLANNER_HYST``): a closed body opens when p > ``on``; an open body closes
+        when p < ``off`` or after ``k`` consecutive steps with p <= ``on``. ``state`` = (open (B, 9) bool, low (B, 9) long: consecutive steps at p <= on while
+        open) of the previous step, None: all closed. Returns targets (B, 9, 3) (argmax point, zero where closed), validity (B, 9) and the new state."""
+        tgt_all, _ = AttentionContactPlanner.decode(out, points, occ_threshold=-1.0)  # every body's argmax point
+        p = torch.sigmoid(out["occ_logit"])
+        if state is None:
+            state = (torch.zeros_like(p, dtype=torch.bool), torch.zeros_like(p, dtype=torch.long))
+        was_open, low = state
+        below = p <= on
+        low = torch.where(was_open & below, low + 1, torch.zeros_like(low))
+        close = was_open & ((p < off) | (low >= k))
+        is_open = torch.where(was_open, ~close, p > on)
+        low = low * is_open
+        return tgt_all * is_open[..., None], is_open, (is_open, low)
+
     @torch.no_grad()
     def selected_targets(self, proprio: torch.Tensor, goal: torch.Tensor, points: torch.Tensor, use: torch.Tensor, occ_threshold: float | torch.Tensor = 0.5) -> tuple[torch.Tensor, torch.Tensor]:
         """Skip unused observation rows when a smaller padded batch is available.

@@ -315,13 +315,14 @@ class ACPStage3Runner(ACPRunner):
             return scan, mdp.goal_command(ep_, eR, gpos, gyaw), hist, mdp.pi_scan(ep_, eR, scan)
 
         fk = self.fk_all(S)  # forward kinematics of the current state, computed once (the next one comes out of ``step_wm``)
+        hy = {"state": (s["hy_open"], s["hy_low"])} if "hy_open" in s else None  # plan B: the planner hysteresis of the start state (before its observation)
         for t in range(HZ + 1):
             if t > 0:
                 o_hist = self.push(o_hist, S, fk, a_prev, xi)
             Fks.append(fk)
             scan, goal, pelvis_hist, pscan = observe(fk, pelvis_hist, t > 0)
             goal_noisy = mdp.noisy_goal(goal)  # one noise sample per imagined state: the observation and the planner see the same goal
-            ptgt, pvalid, _ = self._plan(o_hist, mdp.planner_scan(scan, pscan), goal_noisy, 1.0)
+            ptgt, pvalid, _ = self._plan(o_hist, mdp.planner_scan(scan, pscan), goal_noisy, 1.0, hy=hy)
             Pw.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid)), Pb.append((ptgt, pvalid))
             if t == HZ:  # the observation of the last state is not built: only its planned contacts (reward / critic of that state)
                 break

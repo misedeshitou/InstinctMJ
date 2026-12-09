@@ -459,6 +459,17 @@ class ACPRunner:
             self.buffer.start_keys += FRZR_KEYS
         from instinct_mj.tasks.acp import planb
 
+        # plan B (ACP_PLANNER_HYST): occupancy hysteresis of the planner decode. Advanced once per real step on the end state's observation
+        # (``planner_targets_world``); the next step's ``plan_contacts`` reuses it (an env reset since starts closed). The state BEFORE the advance of a
+        # state's observation is a replay start field: the imagination advances it again on the imagined planner inputs.
+        self.hyst = planb.planner_hysteresis() if self.planner is not None else None
+        if self.hyst is not None:
+            self.hy_state = (torch.zeros(self.N, NUM_CONTACT, dtype=torch.bool, device=device), torch.zeros(self.N, NUM_CONTACT, dtype=torch.long, device=device))
+            self.hy_prev = tuple(x.clone() for x in self.hy_state)
+            self.hy_valid, self.hy_fresh = None, torch.ones(self.N, dtype=torch.bool, device=device)
+            self.buffer.data["hy_open"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, dtype=torch.bool, device=device)
+            self.buffer.data["hy_low"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, dtype=torch.long, device=device)
+            self.buffer.start_keys += ("hy_open", "hy_low")
         print(planb.summary(), flush=True)
         self.buffer.clip_table = self.motion.clip_id  # global frame -> clip (clip-balanced window sampling)
         self.obs, extras = env.get_observations()
@@ -634,7 +645,17 @@ class ACPRunner:
         planner targets of the envs that got the command to ``env.planner_target_mask`` (N, 9) for the env reward (``goal.arm_posture``:
         an arm with a planner target on its elbow or hand is free)."""
         points = planner_obs.view(-1, SCAN_DIM, 3)
-        tgt, valid = AttentionContactPlanner.decode(self.planner(obs[:, :self.planner_proprio], obs[:, self.goal_slice], points), points, occ_threshold=self.planner_occ_threshold)
+        out = self.planner(obs[:, :self.planner_proprio], obs[:, self.goal_slice], points)
+        if getattr(self, "hyst", None) is not None:  # plan B: the hysteresis decode of this observation (advanced by ``planner_targets_world``; else here)
+            h = self.hyst
+            if self.hy_valid is not None:
+                tgt_all, _ = AttentionContactPlanner.decode(out, points, occ_threshold=-1.0)
+                valid = torch.where(self.hy_fresh.unsqueeze(-1), torch.sigmoid(out["occ_logit"]) > h["on"], self.hy_valid)
+                tgt = tgt_all * valid.unsqueeze(-1)
+            else:  # (evaluation scripts: no collection loop advances it)
+                tgt, valid, self.hy_state = AttentionContactPlanner.decode_hysteresis(out, points, self.hy_state, h["on"], h["off"], h["k"])
+        else:
+            tgt, valid = AttentionContactPlanner.decode(out, points, occ_threshold=self.planner_occ_threshold)
         mixed, use = mix_contacts(obs[:, self.targets_slice], tgt.flatten(1), eta_obs)
         obs = obs.clone()
         obs[:, self.targets_slice] = mixed
@@ -888,6 +909,7 @@ class ACPRunner:
             if self.frozen_mem:
                 frz0 = frz0 + (self.frz_lw.clone(), self.frz_la.clone())
             frzr0 = tuple(x.clone() for x in self.frzr) if self.mdp.commanded else None
+            hy0 = tuple(x.clone() for x in self.hy_prev) if self.hyst is not None else None  # the hysteresis before the advance on the start state's observation
             if self.mdp.commanded:  # plan B: the reference side of the commanded-contact terms at S1 (true pose, pre-reset; = the env's own state)
                 ref_w, _, ref_m = self.unwrapped.command_manager.get_term("acp_reference_contacts").select_targets(estimated=False)
                 self.frzr = advance_frozen(self.frzr, ref_w, ref_m, contact, self.mdp.frozen_memory)
@@ -946,7 +968,13 @@ class ACPRunner:
                 _, _, self.frz_lw, self.frz_la = frozen_clear((self.frz_w, self.frz_m, self.frz_lw, self.frz_la), done | inj)
             if self.mdp.commanded:
                 self.frzr = frozen_clear(self.frzr, done | inj)
+            if self.hyst is not None:  # a new episode (or a teleport) starts with every body closed
+                e = (done | inj).unsqueeze(-1)
+                self.hy_state = (self.hy_state[0] & ~e, self.hy_state[1] * ~e)
+                self.hy_prev = (self.hy_prev[0] & ~e, self.hy_prev[1] * ~e)
+                self.hy_fresh = self.hy_fresh | done | inj
             self.buffer.add({
+                **({"hy_open": hy0[0], "hy_low": hy0[1]} if self.hyst is not None else {}),
                 **({"frz_w": frz0[0], "frz_m": frz0[1]} if self.frozen_surface else {}),
                 **({"frz_lw": frz0[2], "frz_la": frz0[3]} if self.frozen_mem else {}),
                 **(dict(zip(FRZR_KEYS, frzr0)) if self.mdp.commanded else {}),
@@ -997,7 +1025,14 @@ class ACPRunner:
         """World targets (N, 9, 3) and validity (N, 9) of the planner on the observation ``obs1`` / ``planner_obs1`` (the pre-reset observation of the step's end
         state), in the frame of the estimated pelvis pose of that state. Non-finite targets (a blown-up env) are zeroed and invalid."""
         points = planner_obs1.view(-1, SCAN_DIM, 3)
-        tgt, valid = AttentionContactPlanner.decode(self.planner(obs1[:, :self.planner_proprio], obs1[:, self.goal_slice], points), points, occ_threshold=self.planner_occ_threshold)
+        out = self.planner(obs1[:, :self.planner_proprio], obs1[:, self.goal_slice], points)
+        if getattr(self, "hyst", None) is not None:  # plan B: advance the hysteresis on this observation (once per real step; ``plan_contacts`` reuses it)
+            h = self.hyst
+            self.hy_prev = self.hy_state
+            tgt, valid, self.hy_state = AttentionContactPlanner.decode_hysteresis(out, points, self.hy_state, h["on"], h["off"], h["k"])
+            self.hy_valid, self.hy_fresh = valid, torch.zeros_like(self.hy_fresh)
+        else:
+            tgt, valid = AttentionContactPlanner.decode(out, points, occ_threshold=self.planner_occ_threshold)
         sensor = self.unwrapped.scene["height_scanner"]
         tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt)
         finite = torch.isfinite(tgt_w).all(-1)
@@ -1208,13 +1243,18 @@ class ACPRunner:
             pick = eligible[torch.randint(0, len(eligible), (B,), device=self.device)]
         return self.buffer.starts_at(pick[:, 0], pick[:, 1], ODO_HIST)
 
-    def _plan(self, o_hist, scan, goal_noisy, eta_obs, *, observation_only=False):
+    def _plan(self, o_hist, scan, goal_noisy, eta_obs, *, observation_only=False, hy: dict | None = None):
         """Frozen planner on the imagined planner inputs (planner_proprio proprio + 3 goal + encoded 17 x 11 points): physical targets (B, 9, 3),
-        validity (B, 9) and the per-env choice of the observation (planner with probability ``eta_obs``)."""
+        validity (B, 9) and the per-env choice of the observation (planner with probability ``eta_obs``). ``hy`` (plan B hysteresis): {"state": (open, low)}
+        of the imagined rollout, advanced in place."""
         with torch.no_grad():
             pts = self.mdp.planner_points(scan)
             proprio = torch.cat([o_hist[..., a:b].flatten(1) for a, b in self.dims.proprio_blocks], -1)  # = obs[:, :planner_proprio]
             use = torch.rand(scan.shape[0], device=self.device) < eta_obs
+            if hy is not None:
+                h = self.hyst
+                tgt, valid, hy["state"] = AttentionContactPlanner.decode_hysteresis(self.planner(proprio, goal_noisy, pts), pts, hy["state"], h["on"], h["off"], h["k"])
+                return tgt, valid, use
             # The planner has no random operations. Keep full-batch point noise before this
             # draw, then omit unused rows only if the reward does not need their targets.
             if observation_only and self.cfg.get("planner_imagination_subset", True) and scan.shape[0] > 1024 and eta_obs < 1:
@@ -1265,6 +1305,7 @@ class ACPRunner:
         fk = fk0 = self.fk_all(S)  # forward kinematics of the current state, computed once: the new state's comes out of ``step_wm`` (or ``fk_all`` of the replaced state)
         Fk, Fkc = [], []  # ``fk`` of the predicted states (Ss) and of the states continued from (Su)
         pert = None if mdp.perturb is None else mdp.perturb.init(B, self.device)  # plan B: the observed reference targets' dropouts / fakes (from none at the start)
+        hy = {"state": (s["hy_open"], s["hy_low"])} if "hy_open" in s else None  # plan B: the planner hysteresis of the start state (before its observation)
         for t in range(HZ):
             if t > 0:
                 o_hist = self.push(o_hist, S, fk, a_prev, xi)
@@ -1278,7 +1319,7 @@ class ACPRunner:
             choice = None
             goal_noisy = mdp.noisy_goal(goal)  # one noise sample per imagined state: the observation and the planner see the same goal
             if use_planner:
-                ptgt, pvalid, use = self._plan(o_hist, mdp.planner_scan(scan, pscan), goal_noisy, eta_obs, observation_only=not plan_rew and graph_eta is None)  # (the captured path: always the full batch)
+                ptgt, pvalid, use = self._plan(o_hist, mdp.planner_scan(scan, pscan), goal_noisy, eta_obs, observation_only=not plan_rew and graph_eta is None, hy=hy)  # (the captured path: always the full batch)
                 Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
                 choice = (use, ptgt)
             obs = self.assemble(o_hist, pscan, tgt, valid, goal_noisy, choice)
@@ -1310,7 +1351,7 @@ class ACPRunner:
         if use_planner and plan_rew:
             o_hist = self.push(o_hist, S, fk, a_prev, xi)
             bp, bR, bw, scan, tgt, valid, goal, _, _, _, pelvis_hist, pscan = self.observe(fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, True)
-            ptgt, pvalid, _ = self._plan(o_hist, mdp.planner_scan(scan, pscan), mdp.noisy_goal(goal), eta_obs)
+            ptgt, pvalid, _ = self._plan(o_hist, mdp.planner_scan(scan, pscan), mdp.noisy_goal(goal), eta_obs, hy=hy)
             Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
         return {"S0": S0, "f0": f0, "S": S, "f": f, "phase": phase, "origin": origin, "xi": xi, "xi_n": xi_n, "Ss": Ss, "As": As,
                 "Aps": Aps, "Aps2": Aps2, "Fs": Fs, "Ls": Ls, "Gs": Gs, "Ptgt": Ptgt, "Hard": Hard, "lp_hist": lp_hist, "ep0": ep0, "eta_rew": eta_rew, "plan_rew": plan_rew,
