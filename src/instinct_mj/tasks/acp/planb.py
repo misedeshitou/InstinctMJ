@@ -1,0 +1,100 @@
+"""Switches of the contact fix "plan B" (``docs/plans/stage2_fix_12_9_plan.md``), read from the environment of this process.
+
+``ACP_PLANB=1`` turns every part on; each part has its own variable that overrides it (``0`` / ``1`` or a value). All default off: runs started
+before 2026-12-09 reproduce unchanged. The env parts (command, labels, scans, env reward terms) are read when the env config is built and are
+recorded in ``params/env.yaml``; the runner parts (hysteresis, memory) are read when the runner is built and printed once."""
+
+from __future__ import annotations
+
+import os
+
+_OFF = ("0", "off", "false", "no", "")
+
+
+def _on(name: str) -> bool:
+    v = os.environ.get(name)
+    if v is None:
+        return os.environ.get("ACP_PLANB", "0").strip().lower() not in _OFF
+    return v.strip().lower() not in _OFF
+
+
+def contact_hold() -> bool:
+    """``ACP_CONTACT_HOLD``: persistent-contact fallback of the contact targets (command tables and hindsight labels): a body with no next onset in the
+    window that is in a contact segment targets the onset point of that segment."""
+    return _on("ACP_CONTACT_HOLD")
+
+
+FOOTPRINT_WIDE = ((-0.4, 1.2), (-0.5, 0.5))
+FOOTPRINT_PAPER = ((-0.8, 0.8), (-0.5, 0.5))
+
+
+def footprint() -> tuple[tuple[float, float], tuple[float, float]]:
+    """``ACP_FOOTPRINT`` = "wide" (x in [-0.4, 1.2], y in [-0.5, 0.5]: the wide tracker scan) or "paper" (|x| <= 0.8, |y| <= 0.5)."""
+    v = os.environ.get("ACP_FOOTPRINT")
+    if v is None:
+        return FOOTPRINT_WIDE if _on("ACP_PLANB") else FOOTPRINT_PAPER
+    v = v.strip().lower()
+    if v not in ("wide", "paper"):
+        raise ValueError(f"ACP_FOOTPRINT={v!r}: expected wide / paper")
+    return FOOTPRINT_WIDE if v == "wide" else FOOTPRINT_PAPER
+
+
+def planner_scan_wide() -> bool:
+    """``ACP_PLANNER_SCAN=wide``: the planner reads the wide tracker scan (``PI_SCANNER``, x in [-0.4, 1.2]) instead of the centred 17 x 11 scan."""
+    v = os.environ.get("ACP_PLANNER_SCAN")
+    if v is None:
+        return _on("ACP_PLANB")
+    v = v.strip().lower()
+    if v not in ("wide", "paper"):
+        raise ValueError(f"ACP_PLANNER_SCAN={v!r}: expected wide / paper")
+    return v == "wide"
+
+
+def cmd_perturb() -> dict | None:
+    """``ACP_CMD_PERTURB``: perturbation of the contact targets of the policy observation (not of the rewards). None = off; else per body and step the
+    probability of a dropout (``p_drop``) and of a fake target (``p_fake``), each lasting ``min_steps`` .. ``max_steps`` steps."""
+    if not _on("ACP_CMD_PERTURB"):
+        return None
+    return {
+        "p_drop": float(os.environ.get("ACP_CMD_PERTURB_DROP", "0.01")),
+        "p_fake": float(os.environ.get("ACP_CMD_PERTURB_FAKE", "0.005")),
+        "min_steps": 1,
+        "max_steps": 3,
+        "fake_max_age": 50,
+    }
+
+
+def contact_terms() -> str:
+    """``ACP_CONTACT_TERMS`` = "commanded" (the three commanded-contact terms replace ``track_contact_target`` / ``contact_target_dist`` /
+    ``track_planned_contact``) or "legacy"."""
+    v = os.environ.get("ACP_CONTACT_TERMS")
+    if v is None:
+        return "commanded" if _on("ACP_PLANB") else "legacy"
+    v = v.strip().lower()
+    if v not in ("commanded", "legacy"):
+        raise ValueError(f"ACP_CONTACT_TERMS={v!r}: expected commanded / legacy")
+    return v
+
+
+COMMANDED_WEIGHTS = {"commanded_contact_label": 2.5, "track_commanded_contact": 1.5, "commanded_contact_dist": -2.0}
+COMMANDED_PARAMS = {"sigma": 0.2, "radius": 0.1, "clip": 0.5}
+
+
+def planner_hysteresis() -> dict | None:
+    """``ACP_PLANNER_HYST``: occupancy hysteresis of the planner decode: on above ``on``; an open body closes below ``off`` or after ``k`` steps below ``on``."""
+    if not _on("ACP_PLANNER_HYST"):
+        return None
+    return {"on": 0.5, "off": float(os.environ.get("ACP_PLANNER_HYST_OFF", "0.4")), "k": int(os.environ.get("ACP_PLANNER_HYST_K", "3"))}
+
+
+def frozen_memory() -> int:
+    """``ACP_FROZEN_MEMORY``: a free body without a target this step freezes its last valid target if it is at most this many steps old (0 = off)."""
+    v = os.environ.get("ACP_FROZEN_MEMORY")
+    if v is None:
+        return 10 if _on("ACP_PLANB") else 0
+    return int(v)
+
+
+def summary() -> str:
+    return (f"[planb] contact_hold={contact_hold()} footprint={footprint()} planner_scan_wide={planner_scan_wide()} cmd_perturb={cmd_perturb()} "
+            f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()}")

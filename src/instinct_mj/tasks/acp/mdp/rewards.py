@@ -191,8 +191,7 @@ def track_planned_contact(env: ManagerBasedRlEnv, command_name: str, sigma: floa
         from instinct_mj.rl.acp.robot_profile import env_profile
 
         surf = link_surface(env_profile(env), env.device, bool(getattr(env.cfg, "simplified_collision", True)))
-        _, mask = term.targets(estimated=False)
-        tgt_w = term.ref_target_pos_w
+        tgt_w, _, mask = term.select_targets(estimated=False)
         threshold = env.reward_manager.get_term_cfg("track_contact_label").params.get("force_threshold", 1.0)
         kappa = measured_contact_flags(env, command_name, threshold).float()
         length = env.episode_length_buf

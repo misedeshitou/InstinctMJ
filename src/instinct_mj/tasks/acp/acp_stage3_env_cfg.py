@@ -57,7 +57,7 @@ class AcpStage3SceneCfg(AcpSceneCfg):
 
 def make_stage3_commands() -> dict:
     return {
-        acp_cfg.CONTACTS_COMMAND: acp_mdp.AcpReferenceContactsCfg(),
+        acp_cfg.CONTACTS_COMMAND: acp_cfg.reference_contacts_cfg(),
         acp_cfg.GOAL_COMMAND: goal_mdp.AcpStage3GoalCommandCfg(),
     }
 

@@ -36,7 +36,8 @@ class ACPMotion(MotionLib):
         self.table_link_target, self.table_link_target_valid = contacts.table_link_target, contacts.table_link_target_valid  # ``track_contact_target``
         self.table_point_target = contacts.table_point_target
         self.table_dist_target, self.table_dist_target_valid = contacts.table_dist_target, contacts.table_dist_target_valid  # ``contact_target_dist``
-        self.footprint_x, self.footprint_y = contacts.cfg.footprint_x, contacts.cfg.footprint_y
+        self.table_hold_valid, self.table_hold_pos = contacts.table_hold_valid, contacts.table_hold_pos_w  # persistent-contact fallback (all False without it)
+        self.footprint_x, self.footprint_y = contacts.footprint  # (lo, hi) intervals
 
     def table_index(self, f: torch.Tensor, phase: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """(motion id, sidecar frame) of the reference time ``(f - clip_start + phase) / framerate`` (``frame_index`` of the env)."""
@@ -56,6 +57,12 @@ class ACPMotion(MotionLib):
 
     def next_pos(self, f: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
         return self.table_pos[self.table_index(f, phase)]
+
+    def hold_valid(self, f: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
+        return self.table_hold_valid[self.table_index(f, phase)]
+
+    def hold_pos(self, f: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
+        return self.table_hold_pos[self.table_index(f, phase)]
 
     def link_target(self, f: torch.Tensor, phase: torch.Tensor, target: str = "link") -> tuple[torch.Tensor, torch.Tensor]:
         """``track_contact_target`` targets: motion-local positions (B, 9, 3) and mask (B, 9) (``AcpReferenceContacts.link_targets``)."""

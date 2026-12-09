@@ -21,14 +21,23 @@ def label_episode(
     force_threshold: float = 1.0,
     min_segment: int = LABEL_MIN_SEGMENT,
     horizon: int = LABEL_HORIZON,
-    footprint: tuple[tuple[float, float], tuple[float, float]] = ((-0.8, 0.8), (-0.5, 0.5)),
+    footprint: tuple[tuple[float, float], tuple[float, float]] | None = None,
+    hold_fallback: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """contact_force_z (T, 9), body_pos_w (T, 9, 3), base_pos_w (T, 3), base_yaw (T,), all at 50 Hz. ``contact_force_z`` is the vertical contact force [N] (paper: Fz > 1 N);
     with ``contact_detect = "sdf"`` the runner passes 2 x the contact indicator ``d_b < d_on_b`` of the same signed-distance function the env rewards use, which exceeds the
     1 N threshold exactly where the body is in contact (and ``body_pos_w`` is the terrain point closest to the body, see ``ACPRunner.contact_measurement``).
 
     Returns target_pos (T, 9, 3) in the gravity-aligned, yaw-rotated, base-centered frame of each step and
-    target_flag (T, 9). The target of step t is the position at the first contact onset in (t, t + horizon]."""
+    target_flag (T, 9). The target of step t is the position at the first contact onset in (t, t + horizon] if inside the footprint; else, with
+    ``hold_fallback`` (plan B, ``ACP_CONTACT_HOLD``), the position at the onset of the kept contact segment the body is in at t, if inside the
+    footprint. ``footprint`` / ``hold_fallback`` None: the switches of this process (``tasks/acp/planb.py``)."""
+    from instinct_mj.tasks.acp import planb
+
+    if footprint is None:
+        footprint = planb.footprint()
+    if hold_fallback is None:
+        hold_fallback = planb.contact_hold()
     T, nb = contact_force_z.shape
     dev = contact_force_z.device
     contact = contact_force_z.abs() > force_threshold
@@ -44,12 +53,24 @@ def label_episode(
     nxt = torch.cat([rc[1:], torch.full_like(rc[:1], T)])  # (T, 9)
     exists = nxt <= idx + horizon
     exists &= nxt < T
-    p_w = body_pos_w[nxt.clamp(max=T - 1), torch.arange(nb, device=dev)[None]]  # (T, 9, 3)
-    d = p_w - base_pos_w[:, None]
+    bodies = torch.arange(nb, device=dev)[None]
     c, s = torch.cos(base_yaw)[:, None], torch.sin(base_yaw)[:, None]
-    p_b = torch.stack([c * d[..., 0] + s * d[..., 1], -s * d[..., 0] + c * d[..., 1], d[..., 2]], dim=-1)
     (x0, x1), (y0, y1) = footprint
-    flag = exists & (p_b[..., 0] >= x0) & (p_b[..., 0] <= x1) & (p_b[..., 1] >= y0) & (p_b[..., 1] <= y1)
+
+    def to_base(p_w):
+        d = p_w - base_pos_w[:, None]
+        return torch.stack([c * d[..., 0] + s * d[..., 1], -s * d[..., 0] + c * d[..., 1], d[..., 2]], dim=-1)
+
+    inside = lambda p_b: (p_b[..., 0] >= x0) & (p_b[..., 0] <= x1) & (p_b[..., 1] >= y0) & (p_b[..., 1] <= y1)  # noqa: E731
+    p_b = to_base(body_pos_w[nxt.clamp(max=T - 1), bodies])  # (T, 9, 3)
+    flag = exists & inside(p_b)
+    if hold_fallback:  # the onset of the kept segment the body is in (a kept segment in contact at t = 0 starts there)
+        first = keep & ~torch.cat([torch.zeros_like(keep[:1]), keep[:-1]])
+        start = torch.where(first, idx, torch.full_like(idx, -1)).cummax(0).values
+        h_b = to_base(body_pos_w[start.clamp(min=0), bodies])
+        hold = ~flag & keep & (start >= 0) & inside(h_b)
+        p_b = torch.where(hold[..., None], h_b, p_b)
+        flag = flag | hold
     return p_b * flag[..., None], flag
 
 

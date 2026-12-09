@@ -26,6 +26,19 @@ if TYPE_CHECKING:
 NUM_CONTACT_BODIES = len(CONTACT_BODIES)
 
 
+def footprint_interval(v) -> tuple[float, float]:
+    """A footprint bound of ``AcpReferenceContactsCfg``: a number a -> (-a, a), a pair -> itself."""
+    if isinstance(v, (int, float)):
+        return (-float(v), float(v))
+    lo, hi = v
+    return (float(lo), float(hi))
+
+
+def in_footprint(pos_b: torch.Tensor, fx: tuple[float, float], fy: tuple[float, float]) -> torch.Tensor:
+    """(..., 3) base-yaw-frame points inside the footprint, (...) bool."""
+    return (pos_b[..., 0] >= fx[0]) & (pos_b[..., 0] <= fx[1]) & (pos_b[..., 1] >= fy[0]) & (pos_b[..., 1] <= fy[1])
+
+
 def contacts_sidecar_path(motion_file: str) -> str:
     """Path of the contact sidecar ``<stem>.contacts.npz`` next to a motion file ``<stem>.npz``."""
     return os.path.splitext(motion_file)[0] + ".contacts.npz"
@@ -153,9 +166,14 @@ class AcpReferenceContactsCfg(AcpCommandCfg):
     """Accept contact sidecars labelled with another ``simplified_collision`` than the env simulates (default False: raise). v1 sets it True with ``simplified_collision=True``: the
     labels (on the authors' meshes) are kept as they are, not relabelled (user decision 2026-11-08); a note is printed once."""
 
-    footprint_x: float = 0.8
-    footprint_y: float = 0.5
-    """Targets outside |x| <= footprint_x, |y| <= footprint_y (base-yaw frame) are invalid (zero vector)."""
+    footprint_x: float | tuple[float, float] = 0.8
+    footprint_y: float | tuple[float, float] = 0.5
+    """Targets outside the footprint (base-yaw frame) are invalid (zero vector): a number ``a`` is the interval [-a, a], a pair (lo, hi) the interval
+    itself (``ACP_FOOTPRINT=wide``: x in [-0.4, 1.2], the wide tracker scan; plan B 2026-12-09)."""
+
+    hold_fallback: bool = False
+    """``ACP_CONTACT_HOLD`` (plan B): a body with no next onset in the window (or one outside the footprint) that is in a reference contact segment
+    targets the onset point of that segment (if inside the footprint). False: the paper's next-onset targets only."""
 
     link_target_approach_s: float = 0.25
     dist_target_approach_s: float = 1.0
@@ -240,6 +258,8 @@ class AcpReferenceContacts(AcpCommandBase):
         dist_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
         dist_valid_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, dtype=torch.bool)
         point_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
+        hold_valid_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, dtype=torch.bool)
+        hold_pos_tab = torch.zeros(num_motions, max_frames, NUM_CONTACT_BODIES, 3)
         for i, (flag, pos) in enumerate(loaded):
             T = flag.shape[0]
             horizon = int(self.cfg.lookahead_s * float(fps[i]) + 1e-6)
@@ -256,6 +276,12 @@ class AcpReferenceContacts(AcpCommandBase):
             dist_tab[i, :T], dist_valid_tab[i, :T] = self._link_targets(i, flag, next_onset, valid, float(fps[i]), self.cfg.dist_target_approach_s)
             # the labelled terrain contact points of the same schedule ("point" / "surface" targets): the current one during a contact, else the next onset's
             point_tab[i, :T] = torch.where(flag.unsqueeze(-1), pos, pos_tab[i, :T])
+            # persistent-contact fallback (``hold_fallback``): during a contact segment, its onset point; the target picks it only without a usable next onset
+            # (a segment already in contact at the first frame starts there: unlike ``onset``, which is not a new contact, it has an onset point to hold)
+            seg_first = flag & ~torch.cat((torch.zeros_like(flag[:1]), flag[:-1]), dim=0)
+            seg_start = torch.cummax(torch.where(seg_first, frames, torch.full_like(frames, -1)), dim=0).values
+            hold_valid_tab[i, :T] = flag & (seg_start >= 0)
+            hold_pos_tab[i, :T] = torch.gather(pos, 0, seg_start.clamp(min=0).unsqueeze(-1).expand(-1, -1, 3))
         self.table_fps = fps.to(self.device)
         self.table_num_frames = num_frames.to(self.device)
         self.table_flag = flag_tab.to(self.device)
@@ -265,6 +291,9 @@ class AcpReferenceContacts(AcpCommandBase):
         self.table_age = age_tab
         self.table_valid = valid_tab.to(self.device)
         self.table_pos_w = pos_tab.to(self.device)
+        self.table_hold_valid = (hold_valid_tab & self.cfg.hold_fallback).to(self.device)  # all False without the fallback
+        self.table_hold_pos_w = hold_pos_tab.to(self.device)
+        self.footprint = (footprint_interval(self.cfg.footprint_x), footprint_interval(self.cfg.footprint_y))
         self.table_link_target = link_tab.to(self.device)  # motion-local, add the reference origin
         self.table_link_target_valid = link_valid_tab.to(self.device)
         self.table_point_target = point_tab.to(self.device)  # motion-local
@@ -359,22 +388,35 @@ class AcpReferenceContacts(AcpCommandBase):
         """Reference ``link_pos_w`` / ``link_quat_w`` / ``link_lin_vel_w`` / ``link_ang_vel_w`` of the 14 tracked bodies, (N, 14, ...)."""
         return getattr(self.motion_reference.reference_frame, name)[:, 0]
 
-    def targets(self, estimated: bool) -> tuple[torch.Tensor, torch.Tensor]:
-        """Contact targets in the pelvis yaw frame, (N, 9, 3) with invalid entries zeroed, and the valid mask (N, 9).
-
-        With ``estimated`` the pelvis pose is the delayed and drifted odometry pose (what the policy observes), else the
-        true pose."""
+    def select_targets(self, estimated: bool) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """The contact target of every body: the next onset within the window if inside the footprint, else (``hold_fallback``) the onset point of the
+        current reference contact segment if inside the footprint, else none. Returns world positions (N, 9, 3), pelvis-yaw-frame positions (N, 9, 3)
+        (both zeroed where invalid) and the valid mask (N, 9). ``estimated``: the footprint / frame of the odometry pose (what the policy observes), else
+        the true pose."""
         if estimated:
             base_pos, base_quat = self.odometry_sensor.estimated_pos_w, self.odometry_sensor.estimated_quat_w
         else:
             base_pos, base_quat = self.base_pos_w, self.base_quat_w
-        pos_b = to_base_yaw_frame(self.ref_target_pos_w, base_pos, base_quat)
-        valid = (
-            self.ref_target_exists
-            & (pos_b[..., 0].abs() <= self.cfg.footprint_x)
-            & (pos_b[..., 1].abs() <= self.cfg.footprint_y)
-        )
-        return pos_b * valid.unsqueeze(-1), valid
+        idx = (self.motion_ids, self.frame_index)
+        origin = reference_origin(self.motion_reference).unsqueeze(1)
+        next_w = self.table_pos_w[idx] + origin
+        next_b = to_base_yaw_frame(next_w, base_pos, base_quat)
+        use_next = self.table_valid[idx] & in_footprint(next_b, *self.footprint)
+        hold_w = self.table_hold_pos_w[idx] + origin
+        hold_b = to_base_yaw_frame(hold_w, base_pos, base_quat)
+        use_hold = ~use_next & self.table_hold_valid[idx] & in_footprint(hold_b, *self.footprint)
+        valid = use_next | use_hold
+        pos_w = torch.where(use_next.unsqueeze(-1), next_w, hold_w) * valid.unsqueeze(-1)
+        pos_b = torch.where(use_next.unsqueeze(-1), next_b, hold_b) * valid.unsqueeze(-1)
+        return pos_w, pos_b, valid
+
+    def targets(self, estimated: bool) -> tuple[torch.Tensor, torch.Tensor]:
+        """Contact targets in the pelvis yaw frame, (N, 9, 3) with invalid entries zeroed, and the valid mask (N, 9) (``select_targets``).
+
+        With ``estimated`` the pelvis pose is the delayed and drifted odometry pose (what the policy observes), else the
+        true pose."""
+        _, pos_b, valid = self.select_targets(estimated)
+        return pos_b, valid
 
     @property
     def command(self) -> torch.Tensor:

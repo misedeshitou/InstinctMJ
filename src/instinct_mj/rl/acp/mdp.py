@@ -376,14 +376,31 @@ class ACPMDP:
     def add_noise(self, o: torch.Tensor) -> torch.Tensor:
         return o + (2 * torch.rand_like(o) - 1) * self.proprio_noise
 
-    def targets(self, base_p, base_R, f, phase, origin) -> tuple[torch.Tensor, torch.Tensor]:
-        """Reference next-onset contact targets of frame ``f`` in the pelvis yaw frame (B, 9, 3), zero where invalid, and the valid
-        mask (B, 9) (``AcpReferenceContacts.targets`` of the true pose)."""
+    def select_targets(self, base_p, base_R, f, phase, origin) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Reference contact targets of frame ``f`` at the pelvis pose (base_p, base_R) (``AcpReferenceContacts.select_targets``): the next onset in the
+        window if inside the footprint, else the onset point of the current reference contact segment (persistent-contact fallback; the motion's hold
+        tables are all False without it) if inside the footprint. World (B, 9, 3) and pelvis-yaw-frame (B, 9, 3) positions, zero where invalid, and
+        the valid mask (B, 9)."""
         m = self.motion
-        pos_w = m.next_pos(f, phase) + origin.unsqueeze(1)
-        pos_b = mv(yaw_mat(base_R).transpose(-1, -2).unsqueeze(1), pos_w - base_p.unsqueeze(1))
-        valid = m.next_valid(f, phase) & (pos_b[..., 0].abs() <= self.footprint[0]) & (pos_b[..., 1].abs() <= self.footprint[1])
-        return pos_b * valid.unsqueeze(-1), valid
+        Rt = yaw_mat(base_R).transpose(-1, -2).unsqueeze(1)
+        (x0, x1), (y0, y1) = self.footprint
+        inside = lambda pb: (pb[..., 0] >= x0) & (pb[..., 0] <= x1) & (pb[..., 1] >= y0) & (pb[..., 1] <= y1)  # noqa: E731
+        next_w = m.next_pos(f, phase) + origin.unsqueeze(1)
+        next_b = mv(Rt, next_w - base_p.unsqueeze(1))
+        use_next = m.next_valid(f, phase) & inside(next_b)
+        hold_w = m.hold_pos(f, phase) + origin.unsqueeze(1)
+        hold_b = mv(Rt, hold_w - base_p.unsqueeze(1))
+        use_hold = ~use_next & m.hold_valid(f, phase) & inside(hold_b)
+        valid = use_next | use_hold
+        pos_w = torch.where(use_next.unsqueeze(-1), next_w, hold_w) * valid.unsqueeze(-1)
+        pos_b = torch.where(use_next.unsqueeze(-1), next_b, hold_b) * valid.unsqueeze(-1)
+        return pos_w, pos_b, valid
+
+    def targets(self, base_p, base_R, f, phase, origin) -> tuple[torch.Tensor, torch.Tensor]:
+        """Reference contact targets of frame ``f`` in the pelvis yaw frame (B, 9, 3), zero where invalid, and the valid
+        mask (B, 9) (``AcpReferenceContacts.targets`` of the true pose; ``select_targets``)."""
+        _, pos_b, valid = self.select_targets(base_p, base_R, f, phase, origin)
+        return pos_b, valid
 
     def noisy_targets(self, pos_b: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
         """Uniform noise on the valid entries only (the env's ``contact_targets`` term), flattened (B, 27)."""
@@ -572,8 +589,7 @@ class ACPMDP:
         t["track_body_ang_vel"] = torch.exp(-((trk_w - tw) ** 2).sum(-1).mean(-1) / sq(P["track_body_ang_vel"]["sigma"]))
         frozen = None
         if planned is None:  # the reference targets (next onsets, true pelvis frame for the footprint test), as the env evaluates the term (no frozen targets here)
-            _, mask = self.targets(pel_p, pel_R, f, phase, origin)
-            tgt_w = m.next_pos(f, phase) + origin.unsqueeze(1)
+            tgt_w, _, mask = self.select_targets(pel_p, pel_R, f, phase, origin)
         else:  # planner targets: world points of the estimated frame they were generated in (+ the frozen landing targets of "surface": ``planned_targets``)
             tgt_w, mask = planned[:2]
             frozen = tuple(planned[2:4]) if len(planned) > 2 else None

@@ -47,10 +47,18 @@ GOAL_COMMAND = "acp_goal"
 CURRICULUM_NAME = "episode_start"
 
 
+def reference_contacts_cfg(**kwargs) -> acp_mdp.AcpReferenceContactsCfg:
+    """The reference contact command with the plan-B footprint / persistent-contact switches of this process (``tasks/acp/planb.py``)."""
+    from instinct_mj.tasks.acp import planb
+
+    (fx, fy) = planb.footprint()
+    return acp_mdp.AcpReferenceContactsCfg(footprint_x=fx, footprint_y=fy, hold_fallback=planb.contact_hold(), **kwargs)
+
+
 def make_commands(*, require_full_clip: bool = True) -> dict:
     """Reference contacts (Stage 1 contact targets, reference labels) and the goal command. ``require_full_clip``: the episode cap must fit the longest clip."""
     return {
-        CONTACTS_COMMAND: acp_mdp.AcpReferenceContactsCfg(require_full_clip=require_full_clip),
+        CONTACTS_COMMAND: reference_contacts_cfg(require_full_clip=require_full_clip),
         GOAL_COMMAND: acp_mdp.AcpGoalCommandCfg(),
     }
 
