@@ -172,27 +172,6 @@ def to_host(groups: dict[str, dict[str, list]]) -> dict[str, dict[str, list[floa
     return {g: {k: [next(host) if torch.is_tensor(v) else float(v) for v in xs] for k, xs in lists.items()} for g, lists in groups.items()}
 
 
-def pad_state_dict(state: dict, current: dict, pad: int, what: str) -> dict:
-    """``state`` with every tensor that is ``pad`` shorter than the current one along one dimension (the policy input of a checkpoint from before
-    the finger-grasp observation, appended last) extended at the end: weights / means with 0, variances / standard deviations with 1."""
-    out, padded = {}, []
-    for k, v in state.items():
-        cur = current.get(k)
-        if torch.is_tensor(v) and cur is not None and v.dim() == cur.dim() and v.shape != cur.shape:
-            diff = [i for i in range(v.dim()) if v.shape[i] != cur.shape[i]]
-            if len(diff) == 1 and cur.shape[diff[0]] - v.shape[diff[0]] == pad:
-                new = torch.full_like(cur, 1.0 if ("var" in k.lower() or "std" in k.lower()) else 0.0)
-                idx = [slice(None)] * v.dim()
-                idx[diff[0]] = slice(0, v.shape[diff[0]])
-                new[tuple(idx)] = v.to(new)
-                v = new
-                padded.append(k)
-        out[k] = v
-    if padded:
-        print(f"[load] {what}: padded the finger-grasp observation entries ({pad}) of {padded}", flush=True)
-    return out
-
-
 class PlannerTargetVisualizer:
     """Debug-vis overlay of the Attention Contact Planner's predicted contact points, for visual comparison in ``instinct-play``
     videos (on by default for Stage 2/3 play; set ``ACP_SHOW_PLANNER_TARGETS=0`` to disable). Draws a sphere at every
@@ -333,8 +312,6 @@ class ACPRunner:
             armature = torch.as_tensor(self.unwrapped.sim.mj_model.dof_armature[dofs], dtype=torch.float32, device=device)
             alpha = torch.tensor([motor_action_scale(float(e), float(a)) for e, a in zip(self.mdp.effort_limit, armature)], device=device)[self.mdp.act_ids]
         self.action_noise_std = c["action_noise"] * alpha / self.mdp.act_scale_j[self.mdp.act_ids]  # in our action units (target = default + act_scale * a)
-        self.grip = None
-        self.mdp.grip = self.grip
         if c["geo_contact"]:
             self.mdp.geo = GeometricContact(self.scanner, self.unwrapped.scene["motion_reference"].cfg.robot_model_path, list(profile.contact_links), device,
                                             d0=c["geo_contact_d0"], tau=c["geo_contact_tau"])
@@ -389,8 +366,7 @@ class ACPRunner:
         wm_extra = wm_features.dim(self.wm_physics_inputs, num_j)
         if wm_extra:
             print(f"[world model] extra physics inputs {self.wm_physics_inputs} ({wm_extra} dims)", flush=True)
-        wm_extra += GRIP_CTX_DIM if self.grip is not None else 0  # policy grasp: the hold of the step (``GripModel.wm_context``)
-        wm_in = 1 + self.mdp.critic_scan_dim + act_dim + wm_extra  # context: pelvis height + scan + previous action (+ physics inputs, + the hold)
+        wm_in = 1 + self.mdp.critic_scan_dim + act_dim + wm_extra  # context: pelvis height + scan + previous action (+ physics inputs)
         if self.wm_contact_spec:
             self.wm = ContactInputWorldModel(wm_in, NUM_CONTACT, self.mdp.xi_dim, spec=self.wm_contact_spec, num_joints=num_j, act=nn.GELU).to(device)
         else:
@@ -463,17 +439,6 @@ class ACPRunner:
             self.buffer.data["frz_w"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, 3, device=device)  # of the start state s of every transition
             self.buffer.data["frz_m"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, dtype=torch.bool, device=device)
             self.buffer.start_keys += ("frz_w", "frz_m")
-        if self.grip is not None:  # policy grasp: the hold the step used (world-model context of the windows) and the hold before it (imagination starts)
-            T_, N_ = c["buffer_steps"], self.N
-            data = self.buffer.data
-            data["grip_held"] = torch.zeros(T_, N_, 2, dtype=torch.bool, device=device)
-            data["grip_anchor"] = torch.zeros(T_, N_, 2, 3, device=device)
-            data["grip_held0"] = torch.zeros(T_, N_, 2, dtype=torch.bool, device=device)
-            data["grip_anchor0"] = torch.zeros(T_, N_, 2, 3, device=device)
-            data["grip_bar0"] = torch.full((T_, N_, 2), -1, dtype=torch.long, device=device)
-            data["grip_cool0"] = torch.zeros(T_, N_, 2, dtype=torch.long, device=device)
-            self.buffer.window_keys += ("grip_held", "grip_anchor")
-            self.buffer.start_keys += ("grip_held0", "grip_anchor0", "grip_bar0", "grip_cool0")
         self.buffer.clip_table = self.motion.clip_id  # global frame -> clip (clip-balanced window sampling)
         self.obs, extras = env.get_observations()
         self.planner_obs = extras["observations"]["planner"]
@@ -706,36 +671,28 @@ class ACPRunner:
         mdp, wm, kin = self.mdp, self.wm, self.kin
         k = self.cfg["wm_window"]
         extra = wm_features.dim(self.wm_physics_inputs, self.dims.num_j)  # 0 unless ``wm_physics_inputs`` is set
-        grip_model = self.grip
 
-        def _ctx(S, a, a_prev, xi_n, cmd=None, contact0=None, fk=None, grip=None):
+        def _ctx(S, a, a_prev, xi_n, cmd=None, contact0=None, fk=None):
             """World-model context: the pelvis height (the root height of supermimic_vibed's invariant features), the true pelvis scan, the previous action and the optional
-            physics inputs (``wm_physics_inputs``); with the policy grasp the hold of the step (``grip`` = (held, anchor), ``GripModel.wm_context``; None: nothing held).
-            ``fk``: ``kin.forward_all(*S)`` when the caller has it already (else computed here)."""
+            physics inputs (``wm_physics_inputs``). ``fk``: ``kin.forward_all(*S)`` when the caller has it already (else computed here)."""
             fk = kin.forward(*S) if fk is None else tuple(x[:, :NUM_CONTACT] for x in fk)
             ctx = [fk[0][:, PELVIS, 2:3], mdp.critic_scan(fk[0][:, PELVIS], fk[1][:, PELVIS]), a_prev]
             if extra:  # the torque of the command applied at this step (a / a_prev by the delay) and the clearance of the contact links
                 xi = mdp.xi_mean + xi_n * mdp.xi_scale  # inverse of mdp.normalize_xi: the raw per-episode DR context (bias, kp / kd, lag)
                 ctx.append(wm_features.features(mdp, S, a, a_prev, xi, fk, self.wm_physics_inputs))
-            if grip_model is not None:
-                if grip is None:
-                    ctx.append(torch.zeros(fk[0].shape[0], GRIP_CTX_DIM, device=fk[0].device, dtype=fk[0].dtype))
-                else:
-                    ctx.append(grip_model.wm_context(grip[0], grip[1], fk, a[:, self.dims.grip]))
             if self.wm_contact_spec:
                 ctx.append(self.wm_contact_inputs.features(S, a, a_prev, xi_n, contact0, cmd))
             return torch.cat(ctx, -1)
 
-        def _wm_rollout(s, a, a_prev, xi_n, cmd=None, contact0=None, grip=None):
-            """k-step rollout from the real state: states and contact logits (B, k, ...). ``grip``: (held (B, k, 2), anchor (B, k, 2, 3)) the holds the real steps used."""
+        def _wm_rollout(s, a, a_prev, xi_n, cmd=None, contact0=None):
+            """k-step rollout from the real state: states and contact logits (B, k, ...)."""
             S = unflatten_state(s[:, 0])
             preds, logits = [], []
             for j in range(a.shape[1]):
-                g = None if grip is None else (grip[0][:, j], grip[1][:, j])
                 if self.wm_contact_spec:
-                    ctx = _ctx(S, a[:, j], a_prev[:, j], xi_n, cmd[:, j] if cmd is not None else None, contact0, grip=g)
+                    ctx = _ctx(S, a[:, j], a_prev[:, j], xi_n, cmd[:, j] if cmd is not None else None, contact0)
                 else:
-                    ctx = _ctx(S, a[:, j], a_prev[:, j], xi_n, grip=g)
+                    ctx = _ctx(S, a[:, j], a_prev[:, j], xi_n)
                 S, lg, _ = wm.step(S, mdp.pad(a[:, j]), xi_n, ctx)
                 if self.wm_contact_feedback:
                     contact0 = torch.sigmoid(lg)  # full BPTT through contact feedback, as in e5b
@@ -751,10 +708,10 @@ class ACPRunner:
             bce = F.binary_cross_entropy_with_logits(logits, contact, reduction="none").sum(-1) if self.wm_contact_loss else torch.zeros_like(e)  # (sdf mode: the contact is computed from the predicted state, no head loss)
             return ((e + CONTACT_LOSS_WEIGHT * bce) * mask).sum() / mask.sum().clamp(min=1.0), (e[:, -1], (bce * mask).sum() / s1.shape[0])
 
-        def _reward_term(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, logits, lp_hist, ep0, planned, eta_rew, H, fk=None, held=None):
-            """``fk``: ``kin.forward_all(*S)`` when the caller has it already (the imagination does). ``held``: the hold flags of the policy grasp at ``S``."""
+        def _reward_term(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, logits, lp_hist, ep0, planned, eta_rew, H, fk=None):
+            """``fk``: ``kin.forward_all(*S)`` when the caller has it already (the imagination does)."""
             r, terms = mdp.reward(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, torch.sigmoid(logits), lp_hist, ep0, H, planned, eta_rew, terms=True,
-                                  use_geo_contact=mdp.geo is not None, fk=fk, held=held)
+                                  use_geo_contact=mdp.geo is not None, fk=fk)
             return r, mdp.soft_termination(S, f, origin, phase, fk=fk), terms
 
         def _critic_input(S, f, phase, origin, xi_n, gpos, gyaw, fk=None):
@@ -779,17 +736,17 @@ class ACPRunner:
             bp, bR, _, bw = mdp.base_of(fk)
             return torch.cat((o_hist[:, 1:], mdp.add_noise(mdp.proprio(bR, bw, S[4], S[5], a_prev, xi)).unsqueeze(1)), 1)
 
-        def _assemble(o_hist, pscan, tgt, valid, goal_noisy, use_planner_tgt, grasp=None):
+        def _assemble(o_hist, pscan, tgt, valid, goal_noisy, use_planner_tgt):
             """``pscan``: the tracker scan (``mdp.pi_scan``, the last output of ``_observe``), not the planner scan."""
             t27 = mdp.noisy_targets(tgt, valid)
             if use_planner_tgt is not None:  # per env: the planner's targets (no noise) or the reference ones
                 t27 = torch.where(use_planner_tgt[0].unsqueeze(-1), use_planner_tgt[1].flatten(1), t27)
-            return mdp.policy_obs(o_hist, mdp.noisy_tracker_scan(pscan), t27, goal_noisy, grasp)
+            return mdp.policy_obs(o_hist, mdp.noisy_tracker_scan(pscan), t27, goal_noisy)
 
-        def _step_wm(S, fk, a, a_prev, xi_n, cmd=None, contact0=None, grip=None):
+        def _step_wm(S, fk, a, a_prev, xi_n, cmd=None, contact0=None):
             """One world-model step from ``S`` (``fk``: its ``kin.forward_all``) on the raw policy action. Returns the action, the predicted state, ITS ``kin.forward_all``
-            (the next step's ``fk``; the sdf contact needs it anyway), the contact logits and the hard joint-limit violation. ``grip``: the hold of the step (policy grasp)."""
-            ctx = _ctx(S, a, a_prev, xi_n, cmd, contact0, fk, grip=grip) if self.wm_contact_spec else _ctx(S, a, a_prev, xi_n, fk=fk, grip=grip)
+            (the next step's ``fk``; the sdf contact needs it anyway), the contact logits and the hard joint-limit violation."""
+            ctx = _ctx(S, a, a_prev, xi_n, cmd, contact0, fk) if self.wm_contact_spec else _ctx(S, a, a_prev, xi_n, fk=fk)
             S1, logits, _ = wm.step(S, mdp.pad(a), xi_n, ctx)
             hard = mdp.joint_violation(S1[4])[1]  # fraction of the predicted joint positions beyond the hard range
             fk1 = kin.forward_all(*S1)
@@ -801,8 +758,8 @@ class ACPRunner:
             """``kin.forward_all`` of a state: the FK the imagination passes on to its consumers (the start state's; the later ones come from ``step_wm``)."""
             return kin.forward_all(*S)
 
-        def _sim_stats(S, a, a_prev, xi_n, cmd=None, contact0=None, grip=None):
-            ctx = _ctx(S, a, a_prev, xi_n, cmd, contact0, grip=grip) if self.wm_contact_spec else _ctx(S, a, a_prev, xi_n, grip=grip)
+        def _sim_stats(S, a, a_prev, xi_n, cmd=None, contact0=None):
+            ctx = _ctx(S, a, a_prev, xi_n, cmd, contact0) if self.wm_contact_spec else _ctx(S, a, a_prev, xi_n)
             return wm.inputs(S, mdp.pad(a), xi_n, ctx)
 
         # The captured world-model update (``cuda_graph_wm``) records the rollout and the loss inside its own CUDA graph: with ``compile`` they are compiled in the default mode first
@@ -838,21 +795,6 @@ class ACPRunner:
     def xi_of(self, env_idx: torch.Tensor, dyn: torch.Tensor) -> torch.Tensor:
         return self.dims.make_xi(self.static[env_idx], dyn)
 
-    def grip_state_now(self) -> tuple[torch.Tensor, ...]:
-        """Policy grasp: the hold of every env now (held, anchor, bar, cooldown; ``PolicyGrasp.core``), zeros without a live policy grasp."""
-        g = getattr(self.unwrapped, "grasp", None)
-        if not self.grip.active or g is None:
-            return self.grip.zero_state(self.N)
-        core = g.core
-        return core.held.clone(), core.anchor.clone(), core.bar.clone(), core.cooldown.clone()
-
-    def grip_step_now(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Policy grasp: the hold the last env step used (held, anchor after ``PolicyGrasp.prepare``), zeros without a live policy grasp."""
-        g = getattr(self.unwrapped, "grasp", None)
-        if not self.grip.active or g is None:
-            return self.grip.zero_state(self.N)[:2]
-        return g.step_held.clone(), g.step_anchor.clone()
-
     # ------------------------------------------------------------------------------------------------
     @torch.no_grad()
     def collect(self, n_steps: int, stats: dict):
@@ -877,7 +819,6 @@ class ACPRunner:
             ep_step = self.unwrapped.episode_length_buf.clone() if self.hist_age is None else self.hist_age.clone()
             xi_dyn, goal = reader.dynamic_context(), reader.goal(fps)
             odo_drift, odo_delay = reader.odometry()
-            grip_pre = self.grip_state_now() if self.grip is not None else None  # the hold before the step (imagination starts)
             ctx = self.step_context()
             fk = self.kin.forward(*S)
             lp0 = fk[0]
@@ -905,7 +846,6 @@ class ACPRunner:
                 t_c1 = time.perf_counter()
             # ---- pre-reset data of this transition ----
             a = am.action.clone()
-            grip_step = self.grip_step_now() if self.grip is not None else None  # the hold the step used (world-model context)
             done = dones.bool()
             terminated = self.unwrapped.reset_terminated.clone()
             time_out = self.unwrapped.reset_time_outs.bool().clone()  # the episode cap, the clip end (dataset_exhausted), the reset guard
@@ -979,8 +919,6 @@ class ACPRunner:
                 **self.buffer_fields(ctx),
                 **({"wm_contact0": wm_contact0} if self.wm_contact_feedback else {}),
                 **({"wm_cmd": wm_cmd} if self.wm_ref_contacts else {}),
-                **({"grip_held": grip_step[0], "grip_anchor": grip_step[1], "grip_held0": grip_pre[0], "grip_anchor0": grip_pre[1], "grip_bar0": grip_pre[2],
-                    "grip_cool0": grip_pre[3]} if self.grip is not None else {}),
             })  # fmt: skip
             if prof:
                 torch.cuda.synchronize()
@@ -989,9 +927,9 @@ class ACPRunner:
             xi = self.xi_of(torch.arange(self.N, device=self.device), xi_dyn)
             xi_n = mdp.normalize_xi(xi)
             if self.wm_contact_spec:
-                wm_in = self.sim_stats(S, a, a_prev, xi_n, wm_cmd, wm_contact0, grip_step)
+                wm_in = self.sim_stats(S, a, a_prev, xi_n, wm_cmd, wm_contact0)
             else:
-                wm_in = self.sim_stats(S, a, a_prev, xi_n, grip=grip_step)
+                wm_in = self.sim_stats(S, a, a_prev, xi_n)
             if defer_norm:
                 pending_norm.append((obs_in.detach().clone(), wm_in.detach().clone()))
             else:
@@ -1078,8 +1016,6 @@ class ACPRunner:
         # post-injection frame (the other envs keep their timelines) and the finite-difference state of ``contact_acc`` restarts. The commands
         # (contact targets, goal) are functions of the reference time and the current pose, so there is nothing to resample.
         self.unwrapped.reward_manager.get_term_cfg("contact_acc").func.reset(ids)
-        if getattr(self.unwrapped, "grasp", None) is not None:  # a teleported hand holds nothing
-            self.unwrapped.grasp.release(ids)
         self.unwrapped.observation_manager.reset(ids)
         self.unwrapped.observation_manager.compute(update_history=True, env_ids=ids)  # fills the cache ``env.get_observations()`` returns
 
@@ -1130,8 +1066,6 @@ class ACPRunner:
         xi_n = self.mdp.normalize_xi(self.xi_of(w["env"], w["xi_dyn"][:, 0]))
         if c["cuda_graph_wm"]:
             x_g = {"s": w["s"], "a": w["a"], "a_prev": w["a_prev"], "xi_n": xi_n, "s1": w["s1"], "contact": w["contact"], "mask": w["mask"]}
-            if self.grip is not None:
-                x_g.update(grip_held=w["grip_held"], grip_anchor=w["grip_anchor"])
             out_g = self._captured_wm(x_g)
             return {"wm": out_g["loss"].clone(), "wm8": out_g["e_last"].mean(), "bce": out_g["bce"].detach().clone()}
         S_hat, logits = self._rollout_windows(w, xi_n)
@@ -1159,14 +1093,13 @@ class ACPRunner:
 
     def _rollout_windows(self, w: dict, xi_n: torch.Tensor):
         """Autoregressive k-step rollout of the world model from the first state of every window: predicted states and contact logits (B, k, ...)."""
-        grip = (w["grip_held"], w["grip_anchor"]) if self.grip is not None else None
         if self.wm_contact_spec:
-            return self.wm_rollout(w["s"], w["a"], w["a_prev"], xi_n, w.get("wm_cmd"), w["wm_contact0"][:, 0] if self.wm_contact_feedback else None, grip)
-        return self.wm_rollout(w["s"], w["a"], w["a_prev"], xi_n, grip=grip)
+            return self.wm_rollout(w["s"], w["a"], w["a_prev"], xi_n, w.get("wm_cmd"), w["wm_contact0"][:, 0] if self.wm_contact_feedback else None)
+        return self.wm_rollout(w["s"], w["a"], w["a_prev"], xi_n)
 
     def _wm_graph_step(self, x: dict) -> dict:
         """The capture-safe world-model gradient step of ``cuda_graph_wm`` (official ``WorldModelLearner._update_from``): eager rollout, loss, backward, clip, step."""
-        S_hat, logits = self._wm_rollout_eager(x["s"], x["a"], x["a_prev"], x["xi_n"], grip=(x["grip_held"], x["grip_anchor"]) if "grip_held" in x else None)
+        S_hat, logits = self._wm_rollout_eager(x["s"], x["a"], x["a_prev"], x["xi_n"])
         loss, (e_last, bce) = self._wm_err_eager(S_hat, logits, x["s1"], x["contact"], x["mask"])
         self.opt_wm.zero_grad(set_to_none=False)
         loss.backward()
@@ -1276,10 +1209,6 @@ class ACPRunner:
         ep0 = s["ep_step"].float()
         S0, f0 = S, f
         wm_contact0 = s["wm_contact0"] if self.wm_contact_feedback else None
-        grip, Held = self.grip, []  # policy grasp: the hold state of the imagined envs (``GripModel``), the hold flags of the states 1 .. H
-        if grip is not None:
-            gs = (s["grip_held0"], s["grip_anchor0"], s["grip_bar0"], s["grip_cool0"])
-            g_cand = grip.candidates_ref(f0, self.motion.clip_id)
         eps_rep = c["imagine_ref_replay_eps"]
         Su, Reps = [], []  # the states continued from (the reference where the deviation exceeded ``eps_rep``) and where that happened
         clip_end = self.motion.clip_end[self.motion.clip_id[f0]]  # last frame of the clip of every start
@@ -1300,27 +1229,17 @@ class ACPRunner:
                 ptgt, pvalid, use = self._plan(o_hist, scan, goal_noisy, eta_obs, observation_only=not plan_rew and graph_eta is None)  # (the captured path: always the full batch)
                 Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
                 choice = (use, ptgt)
-            if grip is None:
-                grasp_obs = mdp.grasp_obs(f, phase)
-            else:  # the policy grasp's ``grip_state`` of the imagined state (bar vectors in the estimated pelvis yaw frame)
-                grasp_obs = grip.observation(gs[0], fk, g_cand, origin, mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift)[1])
-            obs = self.assemble(o_hist, pscan, tgt, valid, goal_noisy, choice, grasp_obs)
+            obs = self.assemble(o_hist, pscan, tgt, valid, goal_noisy, choice)
             a = self.ac.actor(self.pol_norm(obs))
             if c["imagine_action_noise"] > 0:
                 a = a + c["imagine_action_noise"] * torch.randn_like(a)
             step_args = (S, fk, a, a_prev, xi_n)
             if self.wm_contact_spec:
                 step_args += (obs[:, self.targets_slice].detach() if self.wm_ref_contacts else None, wm_contact0)
-            if grip is not None:  # the hold of the step: engage / release by the grip actions on the state the step starts from (the simulation's rule)
-                gs = grip.engage(gs, a[:, self.dims.grip], fk, g_cand, origin)
-                step_args = step_args + (None, None)[: 7 - len(step_args)] + ((gs[0], gs[1]),)
             if c["checkpoint_imagination"] and torch.is_grad_enabled():
                 a, S, fk, logits, hard = torch.utils.checkpoint.checkpoint(self.step_wm, *step_args, use_reentrant=False)
             else:
                 a, S, fk, logits, hard = self.step_wm(*step_args)
-            if grip is not None:  # a hand pulled off its anchor slips (tested on the end state); the hold m = held x g of the end state (differentiable in g)
-                gs = grip.slip(gs, fk)
-                Held.append(grip.hold(gs[0], a[:, self.dims.grip]))
             if self.wm_contact_feedback:
                 wm_contact0 = torch.sigmoid(logits)
             a_prev2, a_prev = a_prev, a
@@ -1331,8 +1250,6 @@ class ACPRunner:
                 ref = mdp.reference_state(f, origin)
                 S = tuple(torch.where(replaced.view(-1, *[1] * (x.dim() - 1)), r_.detach(), x) for x, r_ in zip(S, ref))
                 fk = self.fk_all(S)  # the continued state differs from the predicted one
-                if grip is not None:  # a teleported hand holds nothing (as the injection of the real env)
-                    gs = (gs[0] & ~replaced.unsqueeze(-1), gs[1], torch.where(replaced.unsqueeze(-1), torch.full_like(gs[2], -1), gs[2]), gs[3])
                 Reps.append(replaced)
             Su.append(S), Fkc.append(fk)
         # goal at the last imagined state (its observation is not built); planner targets of that state for the planned-contact reward
@@ -1346,7 +1263,7 @@ class ACPRunner:
         return {"S0": S0, "f0": f0, "S": S, "f": f, "phase": phase, "origin": origin, "xi": xi, "xi_n": xi_n, "Ss": Ss, "As": As,
                 "Aps": Aps, "Aps2": Aps2, "Fs": Fs, "Ls": Ls, "Gs": Gs, "Ptgt": Ptgt, "Hard": Hard, "lp_hist": lp_hist, "ep0": ep0, "eta_rew": eta_rew, "plan_rew": plan_rew,
                 "frz0": (s["frz_w"], s["frz_m"]) if "frz_w" in s else None,
-                "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc, "Held": Held}  # fmt: skip
+                "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc}  # fmt: skip
 
     def _wmres_cut(self, im: dict):
         """wmres: the truncation of the imagination BPTT (``research/glm_proposal.md`` §3 / §5, AHAC-style).
@@ -1486,9 +1403,8 @@ class ACPRunner:
             planned = mdp.planned_targets(im["Ptgt"][1:], torch.sigmoid(torch.stack(Ls)), im["frz0"])
         eta_rew = (im["eta_rew"] if torch.is_tensor(im["eta_rew"]) else torch.tensor(im["eta_rew"], device=dev)) if im["plan_rew"] else None
         qd_start = torch.cat((S0[5].unsqueeze(0), torch.stack([St[5] for St in Sc[:-1]])), 0).flatten(0, 1)  # joint velocities at the transition starts
-        held = flat(im["Held"]) if im.get("Held") else None  # policy grasp: the holds m = held x g of the states 1 .. H (``track_grasp``, ``grip_effort``)
         r, d, terms = self.reward_term(S_all, qd_start, flat(Fs), rep(phase), rep(origin), flat(As), flat(Aps), flat(Aps2), rep(xi), flat(Ls),
-                                       im["lp_hist"], im["ep0"], planned, eta_rew, HZ, fk_all, held)  # fmt: skip
+                                       im["lp_hist"], im["ep0"], planned, eta_rew, HZ, fk_all)  # fmt: skip
         if replay:
             d = mdp.soft_termination(S_cont, flat(Fs), rep(origin), rep(phase), fk=fk_cont)
         if c["imagine_link_hazard_eps"] > 0:  # leaving the reference by more than eps is a failure in the imagination too (as the injection of the real env)
@@ -1711,9 +1627,6 @@ class ACPRunner:
                             row[f"sim/term/{term_name}/{name}"] = fam_terms[j][i] / fam_ep[0][i]
                 self._family_terms.zero_()
                 self._family_episodes.zero_()
-                grasp = getattr(self.unwrapped, "grasp", None)
-                if grasp is not None:  # hand grasp of the ladder clips (tasks/acp/grasp.py), means since the last log
-                    row.update({f"grasp/{k[len('grasp_'):]}": float(v) for k, v in grasp.pop_step_stats().items()})
                 planner_msg = ""
                 if self.planner_trainer is not None:
                     row.update({f"planner/{k}": mean(v) for k, v in planner_h.items()})
@@ -1738,10 +1651,8 @@ class ACPRunner:
                       f"eta {row['stage2/eta_obs']:.2f}/{row['stage2/eta_rew']:.2f} {pen_msg}{planner_msg}| {ips:.2f} it/s mem {row['perf/max_mem_gb']:.1f}G res {row['perf/reserved_gb']:.1f}G"
                       + (f" | skipped {self.num_skipped_iterations}" if self.num_skipped_iterations else ""), flush=True)  # fmt: skip
                 lad = [v for k, v in row.items() if k.startswith("sim/terminated_fraction/") and "ladder" in k]
-                if "grasp/held_of_eligible" in row or lad:  # the ladder clips: failure share of their ended episodes (mean over the ladder families) and the grasp
-                    print(f"  ladder it {self.it}" + (f" term {sum(lad) / len(lad):.3f}" if lad else "") + (
-                        f" | grasp eligible {row['grasp/eligible_frac']:.3f} held_of_eligible {row['grasp/held_of_eligible']:.3f} force {row['grasp/force_mean_N']:.0f} N "
-                        f"at_cap {row['grasp/at_cap_frac']:.3f} slips/held {row['grasp/slips_per_held']:.4f}" if "grasp/held_of_eligible" in row else ""), flush=True)
+                if lad:  # the ladder clips: failure share of their ended episodes (mean over the ladder families)
+                    print(f"  ladder it {self.it} term {sum(lad) / len(lad):.3f}", flush=True)
                 if self.term_head is not None:
                     print(f"  term_head it {self.it} bce {row['term/bce_train']:.6f} positive {row['term/positive_share_in_batch']:.6f} "
                           f"term_learned_mean {row.get('imagination/termination/term_learned_mean', float('nan')):.6f} "
@@ -1812,17 +1723,6 @@ class ACPRunner:
         """Load the policy (actor-critic, its optimizer, the normalizers, the iteration): all that play needs. The sidecar is read by
         ``setup_training`` (``learn``)."""
         loaded_dict = torch.load(path, weights_only=True)
-        if self.dims.grip_dims:  # the policy grasp: a checkpoint of the 24-action policy (or of another observation) does not load
-            cur = self.ac.state_dict()
-            bad = [k for k, v in loaded_dict["model_state_dict"].items() if k in cur and torch.is_tensor(v) and v.shape != cur[k].shape]
-            if bad:
-                raise RuntimeError(f"{path}: the checkpoint's actor-critic does not match the policy grasp (ACP_GRASP=policy: {self.dims.act_dim} actions, "
-                                   f"{self.dims.policy_obs_dim} observations); mismatched {bad[:4]}. A checkpoint of the 24-action policy loads with ACP_GRASP=1.")
-        elif self.dims.grasp_dims:  # a checkpoint of the observation without the finger-grasp entries (appended last): their input weights / statistics are padded
-            loaded_dict["model_state_dict"] = pad_state_dict(loaded_dict["model_state_dict"], self.ac.state_dict(), self.dims.grasp_dims, "actor-critic")
-            key = "policy_normalizer_state_dict"
-            if key in loaded_dict:
-                loaded_dict[key] = pad_state_dict(loaded_dict[key], self.normalizers["policy"].state_dict(), self.dims.grasp_dims, "policy normalizer")
         self.ac.load_state_dict(loaded_dict["model_state_dict"])
         opt_state = loaded_dict["optimizer_state_dict"]
         if opt_state.get("muon_adam", False):
@@ -2030,7 +1930,7 @@ class ACPRunner:
                 occupancy = torch.sigmoid(out["occ_logit"])
                 target = target * (occupancy > 0.5).unsqueeze(-1).to(target.dtype)
                 scan = points[:, :, 2].reshape(-1, SCAN_NY, SCAN_NX)[:, TRACKER_Y, TRACKER_X].flatten(1)  # central 9 x 7 block (z channel)
-                obs = torch.cat((proprio, scan, target.flatten(1), goal[:, :3], goal[:, 3:]), -1)  # (goal: the goal command, then the grasp observation if any)
+                obs = torch.cat((proprio, scan, target.flatten(1), goal), -1)
                 return self.actor(self.normalizer(obs))[:, idx_out], target, occupancy.unsqueeze(-1)
 
         return PolicyGraph()
@@ -2041,7 +1941,7 @@ class ACPRunner:
         deploy_order = self.cfg["onnx_deploy_joint_order"]
         graph = self.policy_graph(deploy_order).eval()
         planner_obs = self.env.get_observations()[1]["observations"]["planner"][:1]
-        example = torch.cat((obs[:1, :self.planner_proprio], planner_obs, obs[:1, self.goal_slice], obs[:1, self.goal_slice.stop:]), -1)  # (+ the grasp observation)
+        example = torch.cat((obs[:1, :self.planner_proprio], planner_obs, obs[:1, self.goal_slice]), -1)
         if deploy_order:
             example = torch.cat((example[:, :self.planner_proprio][:, torch.argsort(self.deploy_permutations()[0][:self.planner_proprio])], example[:, self.planner_proprio:]), -1)
         with torch.no_grad():

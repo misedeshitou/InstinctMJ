@@ -214,11 +214,11 @@ class ACPStage3MDP(ACPMDP):
 
     def reward_mixed(
         self, S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, contact_prev, lp_hist, ep0, H: int, is_goal: torch.Tensor,
-        goal_pos, goal_yaw, tile, planned=None, eta_rew=None, hard: bool = False, stumbling=None, fk=None, held=None, progress_prev=None,
+        goal_pos, goal_yaw, tile, planned=None, eta_rew=None, hard: bool = False, stumbling=None, fk=None, progress_prev=None,
     ):  # fmt: skip
         """Per-step reward (weights and ``dt`` applied) of the Stage 3 task for a batch of mixed rows: the tracking terms on the reference
         rows, the goal terms on the goal rows, the regularizers on all (``ACPMDP.reward`` + ``goal_terms``). Returns (reward, terms). ``fk``: ``kin.forward_all(*S)`` when the caller has it already."""
-        _, t = super().reward(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H, planned, eta_rew, terms=True, fk=fk, held=held)
+        _, t = super().reward(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H, planned, eta_rew, terms=True, fk=fk)
         ref, gol = (~is_goal).float(), is_goal.float()
         # ``track_planned_contact`` applies to all envs with the planner targets (``planned``); the env itself only knows the reference targets
         # (``planned is None``): there it is evaluated on the reference envs only
