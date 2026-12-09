@@ -142,7 +142,7 @@ def main() -> None:
     def act(obs: torch.Tensor, planner_obs: torch.Tensor, kind: str):
         """Action under the intervention ``kind``; also the planner's original targets (N, 9, 3) and validity."""
         points = planner_obs.view(-1, SCAN_DIM, 3)
-        tgt, valid = AttentionContactPlanner.decode(runner.planner(obs[:, : runner.planner_proprio], obs[:, runner.goal_slice], points), points)
+        tgt, valid = AttentionContactPlanner.decode(runner.planner(obs[:, : runner.planner_proprio], obs[:, runner.goal_slice], points), points, occ_threshold=runner.planner_occ_threshold)
         cmd = tgt.clone()
         x = obs.clone()
         for part in kind.split("+"):

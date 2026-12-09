@@ -63,7 +63,7 @@ from dataclasses import dataclass
 import torch
 
 from .hindsight import LABEL_HORIZON, LABEL_MIN_SEGMENT, HindsightReplay, episode_success_goal, episode_success_reference, label_episode
-from .planner import NUM_BODIES, NUM_POINTS, PROPRIO_DIM, AttentionContactPlanner, GOAL_DIM, planner_loss
+from .planner import HANDS, NUM_BODIES, NUM_POINTS, PROPRIO_DIM, AttentionContactPlanner, GOAL_DIM, planner_loss
 
 # Table S5 / S4 constants
 MAX_EPISODE_STEPS = 500  # the paper's record length (10 s), the default of ``EpisodeRecorder``; the runner passes its own
@@ -431,21 +431,21 @@ class PartitionedReplay:
 
     def _sample_reference(self, n: int) -> dict[str, torch.Tensor]:
         """Terrain type uniform, then tile uniform among the tiles of the type, then a stored sample of the tile uniformly (the plain ring of
-        the samples added without identity is one more stratum)."""
-        strata = [[r for r in d.values() if len(r) > 0] for d in self.ref_tiles.values()]
-        strata = [rings for rings in strata if rings]
+        the samples added without identity is one more stratum). Every sample carries ``ref_type``: its terrain type (-1: the plain ring)."""
+        strata = [(tt, [r for r in d.values() if len(r) > 0]) for tt, d in self.ref_tiles.items()]
+        strata = [(tt, rings) for tt, rings in strata if rings]
         if len(self.ref) > 0:
-            strata.append([self.ref])
+            strata.append((-1, [self.ref]))
         type_pick = torch.randint(0, len(strata), (n,))
         out: list[dict[str, torch.Tensor]] = []
-        for i, rings in enumerate(strata):
+        for i, (tt, rings) in enumerate(strata):
             m = int((type_pick == i).sum())
             if m == 0:
                 continue
             counts = torch.bincount(torch.randint(0, len(rings), (m,)), minlength=len(rings)).tolist()
             for r, c in zip(rings, counts):
                 if c > 0:
-                    out.append(r.sample(c))
+                    out.append({**r.sample(c), "ref_type": torch.full((c,), int(tt), dtype=torch.long, device=self.device)})
         return {k: torch.cat([o[k] for o in out]) for k in out[0]}
 
     def _sample_goal(self, n: int) -> dict[str, torch.Tensor]:
@@ -461,7 +461,7 @@ class PartitionedReplay:
             for t, c in zip(tiles, counts):
                 if c > 0:
                     idx = torch.randint(0, t.total, (c,), device=self.device)
-                    out.append({k: v[idx] for k, v in t.data.items()})
+                    out.append({**{k: v[idx] for k, v in t.data.items()}, "ref_type": torch.full((c,), -1, dtype=torch.long, device=self.device)})  # (goal samples: no reference type)
         return {k: torch.cat([o[k] for o in out]) for k in out[0]}
 
 
@@ -480,6 +480,7 @@ class PlannerTrainer:
         batch_size: int = 4096,
         sub_batches: int = 8,
         min_entries: int = 1000,
+        hand_pos_weight: torch.Tensor | None = None,
     ):
         if batch_size % sub_batches != 0:
             raise ValueError("batch_size must be a multiple of sub_batches")
@@ -487,7 +488,20 @@ class PlannerTrainer:
         self.planner = (planner if planner is not None else AttentionContactPlanner()).to(device)
         self.opt = torch.optim.Adam(self.planner.parameters(), lr=lr, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0)
         self.updates_per_iter, self.batch_size, self.sub_batches, self.min_entries = updates_per_iter, batch_size, sub_batches, min_entries
+        self.hand_pos_weight = None if hand_pos_weight is None else hand_pos_weight.to(device, torch.float32)
+        """(reference terrain types,) BCE weight of the hands' positive occupancy labels per reference terrain type (``ref_type`` of the
+        replay samples; samples without a type, -1, and the other bodies: 1). None: plain BCE."""
         self.num_updates = 0
+
+    def pos_weight(self, batch: dict[str, torch.Tensor]) -> torch.Tensor | None:
+        """(B, 9) occupancy pos_weight of a replay batch (``hand_pos_weight`` of the sample's reference terrain type on the hands, else 1)."""
+        if self.hand_pos_weight is None or "ref_type" not in batch:
+            return None
+        rt = batch["ref_type"].to(self.device)
+        w = torch.where(rt >= 0, self.hand_pos_weight[rt.clamp_min(0)], torch.ones_like(rt, dtype=torch.float32))
+        pw = torch.ones(rt.shape[0], NUM_BODIES, device=self.device)
+        pw[:, list(HANDS)] = w[:, None]
+        return pw
 
     def update(self, replay: HindsightReplay | PartitionedReplay) -> dict[str, float] | None:
         """One planner iteration: ``updates_per_iter`` optimizer steps, each on ``batch_size`` samples accumulated over ``sub_batches``.
@@ -500,12 +514,14 @@ class PlannerTrainer:
             batch = replay.sample(self.batch_size)
             self.opt.zero_grad(set_to_none=True)
             valid_batch = batch["target_flag"].to(self.device).sum()  # Eq. 2 normalizes by the valid targets of the whole batch
+            pw = self.pos_weight(batch)
             for sub in range(self.sub_batches):
                 sl = slice(sub * self.batch_size // self.sub_batches, (sub + 1) * self.batch_size // self.sub_batches)
                 proprio, goal, points = (batch[k][sl].to(self.device, torch.float32) for k in ("proprio", "goal", "points"))
                 tpos, tflag = batch["target_pos"][sl].to(self.device, torch.float32), batch["target_flag"][sl].to(self.device)
                 loss, parts = planner_loss(
-                    self.planner(proprio, goal, points), points, tpos, tflag, affordance_norm=valid_batch, occupancy_weight=1.0 / self.sub_batches
+                    self.planner(proprio, goal, points), points, tpos, tflag, affordance_norm=valid_batch, occupancy_weight=1.0 / self.sub_batches,
+                    pos_weight=None if pw is None else pw[sl],
                 )  # the sub-batch losses sum to the loss of the whole batch
                 loss.backward()
                 for k, v in parts.items():

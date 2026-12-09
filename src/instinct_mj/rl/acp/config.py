@@ -245,6 +245,16 @@ class ACPRunnerCfg:
     are dropped (``stage2.Episode.truncated``)."""
     planner_record_budget_gb: float = 6.0
     """GPU memory bound [GiB] of the recorder (~2 KB per env and step: 2048 envs x 1000 steps = 3.9 GiB); a longer record is cut to it."""
+    planner_hand_occ_threshold: float = 0.5
+    """Occupancy threshold of the two hands when the planner's targets are decoded (collection, imagination, the planned-contact reward,
+    play): a hand target is valid when sigmoid(occ_logit) > this; the other bodies keep 0.5. One value on every terrain (the planner does
+    not know the terrain type). Default 0.5 (all bodies alike, the paper)."""
+    planner_hand_pos_weight: float = 1.0
+    """BCE ``pos_weight`` of the hands' occupancy labels of the reference samples of the clips in ``planner_hand_pos_weight_groups`` (the
+    other clips, the other bodies and the goal partition keep 1). Default 1 = plain BCE (the paper)."""
+    planner_hand_pos_weight_groups: str = "ladder_climbing,climbing"
+    """Comma-separated clip groups that get ``planner_hand_pos_weight`` (and the per-group planner log): a name matches a metadata ``group``
+    (the replay's terrain type) or the ``dataset`` of its clips (G1 v7: ladder_climbing = 爬梯, climbing = 攀爬); each must match one."""
     planner_success_only: bool = True
     """Keep only successful episodes for the planner (paper filter). False: label every episode, a test switch for runs whose tracker
     does not finish clips yet (default True)."""

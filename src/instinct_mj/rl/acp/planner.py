@@ -29,6 +29,17 @@ PROPRIO_DIM = 5 * (3 + 3 + 23 + 23 + 23)  # five-step history of the G1 (``AcpDi
 GOAL_DIM = 3
 
 
+HANDS = (CONTACT_BODIES.index("left_hand"), CONTACT_BODIES.index("right_hand"))
+"""Indices of the hands in the contact bodies (their occupancy threshold / positive weight can differ from the other bodies)."""
+
+
+def occ_thresholds(hand: float = 0.5, device: torch.device | str = "cpu") -> torch.Tensor:
+    """(9,) occupancy thresholds of ``AttentionContactPlanner.decode``: ``hand`` for the two hands, 0.5 for the other bodies."""
+    th = torch.full((NUM_BODIES,), 0.5, device=device)
+    th[list(HANDS)] = hand
+    return th
+
+
 def points_physical(points: torch.Tensor) -> torch.Tensor:
     """Encoded scan points (x, y, z_enc) -> physical points with z = hit_z - pelvis_z = -z_enc - 0.5."""
     return torch.cat([points[..., :2], -points[..., 2:] - 0.5], dim=-1)
@@ -102,9 +113,10 @@ class AttentionContactPlanner(nn.Module):
 
     @staticmethod
     @torch.no_grad()
-    def decode(out: dict[str, torch.Tensor], points: torch.Tensor, k: int = 1, temperature: float = 1.0, occ_threshold: float = 0.5) -> tuple[torch.Tensor, torch.Tensor]:
+    def decode(out: dict[str, torch.Tensor], points: torch.Tensor, k: int = 1, temperature: float = 1.0, occ_threshold: float | torch.Tensor = 0.5) -> tuple[torch.Tensor, torch.Tensor]:
         """Contact targets (B, 9, 3) and validity (B, 9). ``points`` are the encoded scan points; targets are physical
-        (base-yaw frame, z relative to pelvis). Invalid targets (occupancy <= threshold) are zero vectors."""
+        (base-yaw frame, z relative to pelvis). Invalid targets (occupancy <= threshold) are zero vectors. ``occ_threshold``: one value
+        for all bodies or a (9,) tensor per body (``occ_thresholds``)."""
         points = points_physical(points)
         top_a, top_i = out["alpha"].topk(k, dim=-1)  # (B, 9, k)
         w = torch.softmax(torch.log(top_a.clamp_min(1e-12)) / temperature, dim=-1)
@@ -114,7 +126,7 @@ class AttentionContactPlanner(nn.Module):
         return targets * valid[..., None], valid
 
     @torch.no_grad()
-    def selected_targets(self, proprio: torch.Tensor, goal: torch.Tensor, points: torch.Tensor, use: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def selected_targets(self, proprio: torch.Tensor, goal: torch.Tensor, points: torch.Tensor, use: torch.Tensor, occ_threshold: float | torch.Tensor = 0.5) -> tuple[torch.Tensor, torch.Tensor]:
         """Skip unused observation rows when a smaller padded batch is available.
 
         Layers do not mix samples (no batch normalization or dropout). Pad with dummy rows to
@@ -131,26 +143,27 @@ class AttentionContactPlanner(nn.Module):
             return targets, valid
         padded = max(1024, ((selected + 127) // 128) * 128)
         if padded >= B:
-            return self.decode(self(proprio, goal, points), points)
+            return self.decode(self(proprio, goal, points), points, occ_threshold=occ_threshold)
         inputs = []
         for x in (proprio, goal, points):
             rows = x.index_select(0, ids)
             inputs.append(torch.cat((rows, rows.new_zeros(padded - selected, *rows.shape[1:])), dim=0))
         out = {key: value[:selected] for key, value in self(*inputs).items()}
-        tgt, ok = self.decode(out, inputs[2][:selected])
+        tgt, ok = self.decode(out, inputs[2][:selected], occ_threshold=occ_threshold)
         targets.index_copy_(0, ids, tgt)
         valid.index_copy_(0, ids, ok)
         return targets, valid
 
 
-def planner_loss(out: dict[str, torch.Tensor], points: torch.Tensor, target_pos: torch.Tensor, target_flag: torch.Tensor, sigma: float = 0.1, affordance_norm: torch.Tensor | None = None, occupancy_weight: float = 1.0) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+def planner_loss(out: dict[str, torch.Tensor], points: torch.Tensor, target_pos: torch.Tensor, target_flag: torch.Tensor, sigma: float = 0.1, affordance_norm: torch.Tensor | None = None, occupancy_weight: float = 1.0, pos_weight: torch.Tensor | None = None) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     """Eq. (1)-(2): soft-target cross-entropy on alpha (valid targets only) + occupancy BCE.
 
     points (N, 187, 3) encoded scan points, target_pos (N, 9, 3) physical (z = hit_z - pelvis_z), target_flag (N, 9) bool.
 
     The affordance term is normalized by the number of valid targets (``affordance_norm``, default: those of this batch). A batch accumulated
     over sub-batches passes the valid count of the WHOLE batch to every sub-batch (and ``occupancy_weight`` = 1 / sub-batches), so that the
-    sum of the sub-batch losses is the loss of the whole batch."""
+    sum of the sub-batch losses is the loss of the whole batch. ``pos_weight`` (N, 9) or None: weight of the positive occupancy labels in the
+    BCE (``F.binary_cross_entropy_with_logits``'s ``pos_weight``; None = 1, the paper)."""
     points = points_physical(points)
     alpha, logit = out["alpha"], out["occ_logit"]
     flag = target_flag.float()
@@ -158,7 +171,7 @@ def planner_loss(out: dict[str, torch.Tensor], points: torch.Tensor, target_pos:
     p_star = torch.softmax(-d2 / (2 * sigma**2), dim=-1)
     ce = -(p_star * torch.log(alpha.clamp_min(1e-8))).sum(-1)  # (N, 9)
     affordance = (flag * ce).sum() / (flag.sum() if affordance_norm is None else affordance_norm).clamp_min(1.0)
-    occupancy = F.binary_cross_entropy_with_logits(logit, flag)
+    occupancy = F.binary_cross_entropy_with_logits(logit, flag, pos_weight=pos_weight)
     loss = 1.0 * affordance + occupancy_weight * occupancy
     with torch.no_grad():
         acc = ((logit > 0) == target_flag).float().mean()

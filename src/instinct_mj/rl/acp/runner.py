@@ -55,7 +55,7 @@ from .motion import NUM_CONTACT, PELVIS
 from .rays import ScanFloorRunningNorm
 from .robot_profile import G1, env_profile
 from .term_head import TerminationHead
-from .planner import AttentionContactPlanner, points_physical
+from .planner import HANDS, AttentionContactPlanner, occ_thresholds, points_physical
 from .hindsight import LABEL_HORIZON, LABEL_MIN_SEGMENT, HindsightReplay
 from .stage2 import EpisodeRecorder, PartitionedReplay, PlannerTrainer, add_episodes, eta as eta_schedule, label_episode_samples, mix_contacts
 from .sim import ACPSimReader, build_mdp, dr_range_xi_stats
@@ -262,6 +262,7 @@ class ACPRunner:
             self.planner = AttentionContactPlanner(proprio_dim=self.planner_proprio).to(device).eval()
             if c["planner_checkpoint"]:
                 self.planner.load_state_dict(torch.load(c["planner_checkpoint"], map_location=device, weights_only=True))
+        self.planner_occ_threshold = occ_thresholds(c.get("planner_hand_occ_threshold", 0.5), device)  # (9,) decode thresholds (hands: planner_hand_occ_threshold)
         assert get_subobs_size(obs_format["policy"]) == self.dims.policy_obs_dim and env.num_actions == self.dims.act_dim
         self.N = env.num_envs
         self.it = 0
@@ -419,16 +420,20 @@ class ACPRunner:
         # planner (Stage 2): one module for the trainer, the real collection and the (no-grad) imagination
         self.planner_trainer = self.recorder = self.replay = None
         if c["train_planner"]:
+            motion_files = next(iter(self.unwrapped.scene["motion_reference"].motion_buffers.values())).yaml_data["motion_files"]
+            groups = [e.get("group", "") for e in motion_files]
+            self.group_names = sorted(set(groups))
+            self.group_datasets = {g: {e.get("dataset", "") for e in motion_files if e.get("group", "") == g} for g in self.group_names}  # metadata ``dataset`` names of a group's clips
+            self.clip_group = torch.tensor([self.group_names.index(g) for g in groups], device=device)  # terrain type of a clip (no groups: one type)
             self.planner_trainer = PlannerTrainer(
                 device, lr=c["planner_lr"], planner=self.planner, updates_per_iter=c["planner_updates_per_iter"],
                 batch_size=c["planner_batch"], sub_batches=c["planner_sub_batches"], min_entries=c["planner_min_entries"],
+                hand_pos_weight=self.hand_pos_weight_table(),
             )  # fmt: skip
             self.recorder = EpisodeRecorder(self.N, device, max_steps=self.planner_record_steps(), proprio_dim=self.planner_proprio)
             points_sensor = self.unwrapped.scene["acp_contact_points"]
             self.contact_point_ids = [points_sensor.primary_names.index(name) for name in profile.contact_links]
             self.last_contact_pos = torch.zeros(self.N, NUM_CONTACT, 3, device=device)
-            groups = [e.get("group", "") for e in next(iter(self.unwrapped.scene["motion_reference"].motion_buffers.values())).yaml_data["motion_files"]]
-            self.clip_group = torch.tensor([sorted(set(groups)).index(g) for g in groups], device=device)  # terrain type of a clip (no groups: one type)
             self.replay = self.make_replay()
             assert self.replay.ref_tile_capacity == c["planner_ref_tile_capacity"], "make_replay must pass planner_ref_tile_capacity"
             ref_tiles_max = len(self.clip_group)  # one reference tile per clip
@@ -550,6 +555,54 @@ class ACPRunner:
         c = self.cfg
         return ACPReplayBuffer(c["buffer_steps"], self.N, self.device, self.dims)
 
+    def hand_weight_types(self) -> list[int]:
+        """Reference terrain types (clip groups) named by ``planner_hand_pos_weight_groups``: a name matches a metadata ``group`` or the
+        ``dataset`` of the group's clips (G1 v7: "ladder_climbing" = 爬梯, "climbing" = 攀爬). Raises when a name matches nothing."""
+        names = [g.strip() for g in self.cfg.get("planner_hand_pos_weight_groups", "").split(",") if g.strip()]
+        missing = [n for n in names if not any(n == g or n in self.group_datasets[g] for g in self.group_names)]
+        if missing or not names:
+            raise ValueError(f"planner_hand_pos_weight_groups {names}: {missing} match no group {self.group_names} nor dataset {sorted(set().union(*self.group_datasets.values()))}")
+        return [i for i, g in enumerate(self.group_names) if any(n == g or n in self.group_datasets[g] for n in names)]
+
+    def hand_pos_weight_table(self) -> torch.Tensor | None:
+        """(reference terrain types,) hands' BCE pos_weight per clip group (``planner_hand_pos_weight`` on ``planner_hand_pos_weight_groups``, else 1);
+        None with the default weight 1 (plain BCE)."""
+        c = self.cfg
+        w = float(c.get("planner_hand_pos_weight", 1.0))
+        if w == 1.0:
+            return None
+        types = self.hand_weight_types()
+        table = torch.tensor([w if i in types else 1.0 for i in range(len(self.group_names))])
+        print(f"[planner] hands' BCE pos_weight {w} on the groups {[self.group_names[i] for i in types]} (1 elsewhere)", flush=True)
+        return table
+
+    @torch.no_grad()
+    def planner_group_stats(self, n: int = 2048) -> dict[str, float]:
+        """Per reference clip group of the planner replay (the weighted groups and the rest as "other"): the hands' label rate (either hand),
+        the planner's mean hand occupancy and, at the decode thresholds, its hand recall and false-positive rate (per hand)."""
+        out: dict[str, float] = {}
+        types = self.hand_weight_types()
+        buckets = {"/".join(sorted(self.group_datasets[self.group_names[i]])) or self.group_names[i]: [i] for i in types}
+        buckets["other"] = [i for i in range(len(self.group_names)) if i not in types]
+        hands = list(HANDS)
+        th = self.planner_occ_threshold[hands]
+        for name, types in buckets.items():
+            rings = [r for tt in types for r in self.replay.ref_tiles.get(tt, {}).values() if len(r) > 0]
+            if not rings:
+                continue
+            counts = torch.bincount(torch.randint(0, len(rings), (n,)), minlength=len(rings)).tolist()
+            b = [r.sample(c_) for r, c_ in zip(rings, counts) if c_ > 0]
+            b = {k: torch.cat([x[k] for x in b]) for k in b[0]}
+            out_ = self.planner(*(b[k].to(self.device, torch.float32) for k in ("proprio", "goal", "points")))
+            p = torch.sigmoid(out_["occ_logit"][:, hands])
+            lab = b["target_flag"][:, hands].to(self.device)
+            pred = p > th
+            out[f"planner_group/{name}/hand_label_rate"] = float(lab.any(-1).float().mean())
+            out[f"planner_group/{name}/hand_occ_mean"] = float(p.mean())
+            out[f"planner_group/{name}/hand_recall"] = float((pred & lab).sum() / lab.sum().clamp_min(1))
+            out[f"planner_group/{name}/hand_false_pos"] = float((pred & ~lab).sum() / (~lab).sum().clamp_min(1))
+        return out
+
     def make_replay(self) -> PartitionedReplay:
         c = self.cfg
         return PartitionedReplay(c["planner_replay_capacity"], c["planner_replay_capacity"], self.device, c["planner_ref_tile_capacity"], self.planner_proprio)
@@ -595,7 +648,7 @@ class ACPRunner:
         planner targets of the envs that got the command to ``env.planner_target_mask`` (N, 9) for the env reward (``goal.arm_posture``:
         an arm with a planner target on its elbow or hand is free)."""
         points = planner_obs.view(-1, SCAN_DIM, 3)
-        tgt, valid = AttentionContactPlanner.decode(self.planner(obs[:, :self.planner_proprio], obs[:, self.goal_slice], points), points)
+        tgt, valid = AttentionContactPlanner.decode(self.planner(obs[:, :self.planner_proprio], obs[:, self.goal_slice], points), points, occ_threshold=self.planner_occ_threshold)
         mixed, use = mix_contacts(obs[:, self.targets_slice], tgt.flatten(1), eta_obs)
         obs = obs.clone()
         obs[:, self.targets_slice] = mixed
@@ -968,7 +1021,7 @@ class ACPRunner:
         """World targets (N, 9, 3) and validity (N, 9) of the planner on the observation ``obs1`` / ``planner_obs1`` (the pre-reset observation of the step's end
         state), in the frame of the estimated pelvis pose of that state. Non-finite targets (a blown-up env) are zeroed and invalid."""
         points = planner_obs1.view(-1, SCAN_DIM, 3)
-        tgt, valid = AttentionContactPlanner.decode(self.planner(obs1[:, :self.planner_proprio], obs1[:, self.goal_slice], points), points)
+        tgt, valid = AttentionContactPlanner.decode(self.planner(obs1[:, :self.planner_proprio], obs1[:, self.goal_slice], points), points, occ_threshold=self.planner_occ_threshold)
         sensor = self.unwrapped.scene["height_scanner"]
         tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt)
         finite = torch.isfinite(tgt_w).all(-1)
@@ -1183,9 +1236,9 @@ class ACPRunner:
             # The planner has no random operations. Keep full-batch point noise before this
             # draw, then omit unused rows only if the reward does not need their targets.
             if observation_only and self.cfg.get("planner_imagination_subset", True) and scan.shape[0] > 1024 and eta_obs < 1:
-                tgt, valid = self.planner.selected_targets(proprio, goal_noisy, pts, use)
+                tgt, valid = self.planner.selected_targets(proprio, goal_noisy, pts, use, occ_threshold=self.planner_occ_threshold)
             else:
-                tgt, valid = AttentionContactPlanner.decode(self.planner(proprio, goal_noisy, pts), pts)
+                tgt, valid = AttentionContactPlanner.decode(self.planner(proprio, goal_noisy, pts), pts, occ_threshold=self.planner_occ_threshold)
         return tgt, valid, use
 
     def _imagine(self, s: dict, h: dict, graph_eta: tuple | None = None) -> dict:
@@ -1670,6 +1723,7 @@ class ACPRunner:
                     row["planner/recorded_samples"] = float(sum(stats_h["rec_samples"]))
                     if len(self.replay) > 0:
                         row["planner/replay_positive_rate"] = float(self.replay.sample(4096)["target_flag"].float().mean())  # share of (step, body) labels with a target
+                        row.update(self.planner_group_stats())
                     planner_msg = (f"| planner replay {len(self.replay)} ep {int(sum(stats_h['rec_episodes']))} loss_aff {row.get('planner/affordance', float('nan')):.3f} "
                                    f"occ {row.get('planner/occupancy', float('nan')):.3f} acc {row.get('planner/occ_acc', float('nan')):.3f} ")
                 if self.writer is not None:
@@ -1878,7 +1932,7 @@ class ACPRunner:
         def policy(x):
             planner_obs = self.env.get_observations()[1]["observations"]["planner"]
             points = planner_obs.view(-1, SCAN_DIM, 3)
-            tgt, valid = AttentionContactPlanner.decode(self.planner(x[:, :self.planner_proprio], x[:, self.goal_slice], points), points)
+            tgt, valid = AttentionContactPlanner.decode(self.planner(x[:, :self.planner_proprio], x[:, self.goal_slice], points), points, occ_threshold=self.planner_occ_threshold)
             mixed, _ = mix_contacts(x[:, self.targets_slice], tgt.flatten(1), 1.0)
             x = x.clone()
             x[:, self.targets_slice] = mixed
