@@ -534,6 +534,7 @@ class ACPStage3Runner(ACPRunner):
         c, dev = self.cfg, self.device
         warm = self.it < c["vfs_warmup_iters"]
         eta_obs, eta_rew = self.eta()  # 1 / 1 (contact_source "planner")
+        self.mdp.commanded_planner_only = float(eta_rew) >= 1.0  # plan B: no reference side of the commanded-contact terms (weight 1 - eta_rew = 0)
         self.update_value_bound(eta_rew)  # Vm: the tracking terms of the reference starts
         first = self.v_max_goal is None
         # Vfs: the per-step terms of the goal starts (goal terms, regularizers, planned contact) / (1 - gamma) + the episode bound of goal_progress

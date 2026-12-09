@@ -313,6 +313,7 @@ class ACPMDP:
 
         self.commanded = "commanded_contact_label" in self.p
         # (the env's value when it registers the commanded-contact terms: recorded in params/env.yaml)
+        self.commanded_planner_only = False  # Stage 3 (eta_rew = 1): the reference side of the commanded-contact terms has weight 0 and is skipped
         self.frozen_memory = int(self.p["commanded_contact_label"].get("memory", planb.frozen_memory())) if self.commanded else planb.frozen_memory()
         if self.commanded and self.planned_form != "surface":
             raise ValueError("the commanded-contact terms need the surface form of track_planned_contact (ACP_PLANNED_CONTACT=surface)")
@@ -711,7 +712,8 @@ class ACPMDP:
                                                                    c["sigma"], c["radius"], c["clip"])
             mix = planned is not None and len(planned) > 2 and eta_rew is not None
             vals = None
-            if not (mix and not torch.is_tensor(eta_rew) and float(eta_rew) >= 1.0):  # (eta_rew = 1, e.g. Stage 3: no reference side)
+            # (eta_rew = 1: no reference side. Stage 3 passes eta_rew as a tensor and sets ``commanded_planner_only`` instead of a host sync here)
+            if not (mix and (self.commanded_planner_only or (not torch.is_tensor(eta_rew) and float(eta_rew) >= 1.0))):
                 vals = cmd(*self.commanded_reference(pel_p, pel_R, f, phase, origin, contact, H, cmd_ref0))
             if mix:
                 pv = cmd(*planned[:4])
