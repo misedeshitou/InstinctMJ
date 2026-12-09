@@ -935,8 +935,13 @@ class ACPRunner:
                         dm = (env_frz[1] != self.frzr[1]).float().mean().item()
                         dw = ((env_frz[0] - self.frzr[0]).abs() * self.frzr[1].unsqueeze(-1)).max().item()
                         stats.setdefault("planb_check_mask", []).append(torch.tensor(dm, device=self.device)), stats.setdefault("planb_check_pos", []).append(torch.tensor(dw, device=self.device))
+                        # the observed targets (perturbed) against the unperturbed targets of the CURRENT estimated pose: equal except where perturbed
+                        cmd_term = self.unwrapped.command_manager.get_term("acp_reference_contacts")
+                        po, vo = cmd_term.observed_targets()
+                        pt, vt = cmd_term.targets(estimated=True)
+                        agree = ((vo == vt) & ((po - pt).abs().amax(-1) < 1e-5)).float().mean().item()
                         if self.sim_steps % (self.N * 50) == 0:
-                            print(f"[planb check] frozen mask mismatch {dm:.4f}, max pos diff {dw:.2e}", flush=True)
+                            print(f"[planb check] frozen mask mismatch {dm:.4f}, max pos diff {dw:.2e}, observed = current-pose targets {agree:.4f}", flush=True)
             planned1 = None  # the planner's world targets at the end state S1: the frozen landing targets and the reward sync read them
             # (with the hysteresis at every step: it advances there, and the replay's hysteresis field must follow the real rollout)
             if self.planner is not None and (self.frozen_surface or self.hyst is not None or (self.env_reward and self.eta()[1] > 0)):
