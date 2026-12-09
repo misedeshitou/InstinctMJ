@@ -37,7 +37,7 @@ from instinct_mj.rl.supermimic.networks import Critic, RunningNorm, mlp, run_mlp
 from instinct_mj.tasks.acp.mdp import goal as goal_mdp
 
 from .buffer import ACPReplayBuffer
-from .mdp import G1_DIMS, ODO_HIST, SCAN_NX, SCAN_NY, AcpDims, targets_to_world
+from .mdp import COMMANDED_TERMS, G1_DIMS, ODO_HIST, SCAN_NX, SCAN_NY, AcpDims, targets_to_world
 from .motion import NUM_CONTACT, PELVIS
 from .optim import MuonAdam, graph_state, step_if_finite
 from .rays import ScanFloorRunningNorm
@@ -342,7 +342,7 @@ class ACPStage3Runner(ACPRunner):
         return {"S0": unflatten_state(s["s"]), "S": S, "Ss": Ss, "As": As, "Aps": Aps, "Aps2": Aps2, "Ls": Ls, "Pw": Pw, "Pb": Pb, "Hard": Hard, "Fks": Fks,
                 "lp_hist": lp_hist, "ep0": s["ep_step"].float(), "xi": xi, "xi_n": xi_n, "gpos": gpos, "gyaw": gyaw, "tile": s["tile"],
                 "f0": s["f"], "phase": s["phase"], "origin": s["origin"], "contact_prev0": s["contact_prev"],
-                "frz0": (s["frz_w"], s["frz_m"]) if "frz_w" in s else None}  # fmt: skip
+                "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ())) if "frz_w" in s else None}  # fmt: skip
 
     # ------------------------------------------------------------------------------------------------
     def _fit_critic(self, critic, opt, X: torch.Tensor, targets: torch.Tensor, graph: bool = False) -> torch.Tensor:
@@ -451,7 +451,7 @@ class ACPStage3Runner(ACPRunner):
             Pb_t = torch.stack([p[0] for p in im["Pb"]]).flatten(0, 1), torch.stack([p[1] for p in im["Pb"]]).flatten(0, 1)
             rep1 = lambda x: x.unsqueeze(0).expand(HZ + 1, *x.shape).flatten(0, 1)  # noqa: E731
             X = features(S_c, rep1(im["gpos"]), rep1(im["gyaw"]), t_steps.flatten(), Pb_t, rep1(im["xi_n"]), fk_c).view(HZ + 1, B, -1)
-        terms = {f"goal/{k}": v.detach().view(HZ, B).mean() for k, v in terms.items() if k in (*GOAL_TERMS, "track_planned_contact")}
+        terms = {f"goal/{k}": v.detach().view(HZ, B).mean() for k, v in terms.items() if k in (*GOAL_TERMS, "track_planned_contact", *COMMANDED_TERMS)}
         return {"J": J, "X": X, "rews": r.detach(), "dones": d.detach(), "survival": alive[-1].mean().detach(), "terms": terms,
                 "reward": (c_t * r).detach().sum(0).mean() / HZ / mdp.dt, "hard": torch.stack(im["Hard"]).mean()}  # fmt: skip
 

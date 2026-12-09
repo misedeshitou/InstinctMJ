@@ -315,6 +315,15 @@ def make_rewards() -> dict[str, RewTermCfg]:
     dist = contact_dist_cfg()  # (ACP_CONTACT_DIST, on by default, a penalty)
     if dist is not None:
         rewards["contact_target_dist"] = dist
+    from instinct_mj.tasks.acp import planb
+
+    if planb.contact_terms() == "commanded":  # plan B: the three commanded-contact terms replace the reference / planned contact-target terms in every stage
+        del rewards["track_contact_target"]
+        rewards.pop("contact_target_dist", None)
+        # (kept registered at weight 0: the runner reads its form / sigma; ``ACPMDP.weights`` keeps it at 0 in Stages 2 / 3)
+        rewards["track_planned_contact"].weight = 0.0
+        for name, weight in planb.COMMANDED_WEIGHTS.items():
+            rewards[name] = RewTermCfg(func=getattr(acp_mdp, name), weight=weight, params={**command, **planb.COMMANDED_PARAMS})
     return rewards
 
 

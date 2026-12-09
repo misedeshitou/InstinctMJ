@@ -219,6 +219,75 @@ def freeze_targets(frozen, targets_w, mask, kappa) -> tuple[torch.Tensor, torch.
     return torch.where(free.unsqueeze(-1), targets_w, frozen[0]), torch.where(free, mask.bool(), frozen[1])
 
 
+NO_TARGET_AGE = 10**6
+"""``last_age`` of a body that never had a valid target."""
+
+
+def frozen_init(n: int, device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Empty frozen-target state of ``advance_frozen``: (cbar (n, 9, 3), mbar (n, 9) bool, last_w (n, 9, 3), last_age (n, 9) long)."""
+    return (torch.zeros(n, NUM_CONTACT, 3, device=device), torch.zeros(n, NUM_CONTACT, dtype=torch.bool, device=device),
+            torch.zeros(n, NUM_CONTACT, 3, device=device), torch.full((n, NUM_CONTACT), NO_TARGET_AGE, dtype=torch.long, device=device))
+
+
+def frozen_clear(state: tuple, ended: torch.Tensor) -> tuple:
+    """``state`` with the envs ``ended`` (B,) bool (a new episode, a teleport) reset to no frozen target and no memory."""
+    e = ended.view(-1, 1)
+    return (torch.where(e.unsqueeze(-1), torch.zeros_like(state[0]), state[0]), state[1] & ~e,
+            torch.where(e.unsqueeze(-1), torch.zeros_like(state[2]), state[2]), torch.where(e, torch.full_like(state[3], NO_TARGET_AGE), state[3]))
+
+
+def advance_frozen(state, targets_w, mask, kappa, memory: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """One step of the frozen landing targets with the last-valid-target memory (plan B, ``ACP_FROZEN_MEMORY``): ``freeze_targets``, except that a free body
+    whose target is invalid THIS step freezes its last valid target if that is at most ``memory`` steps old (a one- to few-step flicker of the planner
+    at the landing must not turn a planned landing into an unplanned one). ``state`` = (cbar, mbar, last_w, last_age) (``frozen_init``) or None;
+    ``targets_w`` (B, 9, 3) / ``mask`` (B, 9) the targets of the step, ``kappa`` (B, 9) the contact (< 0.5 free; a switch only)."""
+    if state is None:
+        state = frozen_init(mask.shape[0], mask.device)
+    cbar, mbar, last_w, last_age = state
+    m = mask.bool()
+    last_w = torch.where(m.unsqueeze(-1), targets_w, last_w)
+    last_age = torch.where(m, torch.zeros_like(last_age), last_age + 1)
+    recall = ~m & (last_age <= memory)
+    cand_w = torch.where(m.unsqueeze(-1), targets_w, last_w)
+    cand_m = m | recall
+    free = kappa < 0.5
+    return torch.where(free.unsqueeze(-1), cand_w, cbar), torch.where(free, cand_m, mbar), last_w, last_age
+
+
+def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_switch, kappa_label, surface, sigma: float, radius: float, clip: float):
+    """Values (B,) of the three commanded-contact terms (plan B, ``ACP_CONTACT_TERMS=commanded``; ``docs/plans/stage2_fix_12_9_plan.md`` 4.4) of the
+    nine contact links at world poses ``body_pos_w`` (B, 9, 3) / ``body_R`` (B, 9, 3, 3) for the commanded targets ``targets_w`` (B, 9, 3) / ``mask`` (B, 9)
+    (the reference contact targets in Stage 1, the planner's in Stages 2 / 3) and their frozen landing targets ``frozen`` = (cbar, mbar, ...)
+    (``advance_frozen`` up to and including this state). d(x) = distance of the point x to the collision surface of the link (``LinkSurface``).
+
+    - ``commanded_contact_label``: mean over the bodies of kappa_label_b * s_b, s_b = +1 at the frozen target (d(cbar) <= radius) while the command still
+      points there (|c - cbar| <= radius), 0 at the frozen target after the command moved on, -1 otherwise (no frozen target or away from it).
+    - ``track_commanded_contact``: 1 - sum_b w_b (1 - exp(-d_b^2 / sigma^2)) / max(1, sum_b w_b), a free body (weight (1 - k_b) m_b) to its target, a body in
+      contact (k_b mbar_b) to its frozen target (= ``planned_contact_reward`` "surface").
+    - ``commanded_contact_dist``: sum_b w_b min(d_b, clip) / max(1, sum_b w_b), same weights and targets (a penalty: negative weight).
+
+    ``kappa_switch`` (B, 9): the contact as a switch (detached by the caller); ``kappa_label`` (B, 9): the contact as the factor of the label term (the
+    measured flags in the env, the world model's contact probability in the imagination, with its gradient as ``track_contact_label``)."""
+    cbar, mbar = frozen[0], frozen[1].float()
+    R_T = body_R.transpose(-1, -2)
+    d_cur = surface.distance_local(mv(R_T, targets_w - body_pos_w))
+    d_frz = surface.distance_local(mv(R_T, cbar - body_pos_w))
+    k = kappa_switch.float()
+    m = mask.float()
+    w_cur, w_frz = (1.0 - k) * m, k * mbar
+    den = (w_cur + w_frz).sum(-1).clamp(min=1.0)
+    track = 1.0 - (w_cur * (1.0 - torch.exp(-d_cur**2 / sigma**2)) + w_frz * (1.0 - torch.exp(-d_frz**2 / sigma**2))).sum(-1) / den
+    dist = (w_cur * d_cur.clamp(max=clip) + w_frz * d_frz.clamp(max=clip)).sum(-1) / den
+    at_frozen = (mbar > 0) & (d_frz <= radius)
+    still = mask.bool() & ((targets_w - cbar).norm(dim=-1) <= radius)
+    s = torch.where(at_frozen, still.float(), -torch.ones_like(d_frz))
+    label = (kappa_label * s.detach()).mean(-1)
+    return label, track, dist
+
+
+COMMANDED_TERMS = ("commanded_contact_label", "track_commanded_contact", "commanded_contact_dist")
+
+
 def heading(R: torch.Tensor) -> torch.Tensor:
     """Yaw of a rotation matrix from its projected x axis (``yaw_of_quat``)."""
     return torch.atan2(R[..., 1, 0], R[..., 0, 0])
@@ -239,6 +308,13 @@ class ACPMDP:
         self.violation_sdf = get_violation_sdf(env)  # exact torso-terrain distance of the contact_violation termination
         profile = env_profile(env)
         self.planned_form = self.p["track_planned_contact"].get("form", "legacy")  # (tasks built before 2026-12-01: legacy)
+        # plan B: the commanded-contact terms (registered in the env by ``ACP_CONTACT_TERMS=commanded``) and the frozen-target memory (``ACP_FROZEN_MEMORY``)
+        from instinct_mj.tasks.acp import planb
+
+        self.commanded = "commanded_contact_label" in self.p
+        self.frozen_memory = planb.frozen_memory()
+        if self.commanded and self.planned_form != "surface":
+            raise ValueError("the commanded-contact terms need the surface form of track_planned_contact (ACP_PLANNED_CONTACT=surface)")
         if self.p.get("track_contact_target", {}).get("target") == "surface" or self.planned_form == "surface":  # the collision surface of the contact links (``link_surface.py``)
             from .link_surface import link_surface
 
@@ -541,9 +617,25 @@ class ACPMDP:
         contact = contact.detach()
         frozen, F, M = frozen0, [], []
         for t in range(tw.shape[0]):
-            frozen = freeze_targets(frozen, tw[t], tv[t], contact[t])
+            if self.frozen_memory > 0 or self.commanded:  # plan B: with the last-valid-target memory, ``frozen0`` = (cbar, mbar, last_w, last_age)
+                frozen = advance_frozen(frozen, tw[t], tv[t], contact[t], self.frozen_memory)
+            else:
+                frozen = freeze_targets(frozen, tw[t], tv[t], contact[t])
             F.append(frozen[0]), M.append(frozen[1])
         return tw.flatten(0, 1), tv.flatten(0, 1), torch.stack(F).flatten(0, 1), torch.stack(M).flatten(0, 1)
+
+    def commanded_reference(self, pel_p, pel_R, f, phase, origin, contact, H: int, frozen0=None) -> tuple:
+        """The reference side of the commanded-contact terms for (H * B) step-major rows: the reference contact targets of every row (``select_targets``,
+        true pelvis pose) and their frozen landing targets advanced over the H steps from ``frozen0`` (the runner's state of the start, None: none) with the
+        contact ``contact`` (H * B, 9) as the switch. Returns (targets_w, mask, cbar, mbar), each (H * B, ...)."""
+        tw, _, tv = self.select_targets(pel_p, pel_R, f, phase, origin)
+        B = tw.shape[0] // H
+        tw_, tv_, k_ = tw.view(H, B, NUM_CONTACT, 3), tv.view(H, B, NUM_CONTACT), contact.detach().view(H, B, NUM_CONTACT)
+        frozen, F, M = frozen0, [], []
+        for t in range(H):
+            frozen = advance_frozen(frozen, tw_[t], tv_[t], k_[t], self.frozen_memory)
+            F.append(frozen[0]), M.append(frozen[1])
+        return tw, tv, torch.stack(F).flatten(0, 1), torch.stack(M).flatten(0, 1)
 
     def weights(self, eta_rew: torch.Tensor) -> dict[str, torch.Tensor | float]:
         """Reward weights of the env; with the Stage 2 reward schedule the three reference-contact terms of Table 3 are multiplied by
@@ -554,10 +646,13 @@ class ACPMDP:
         for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor", "track_contact_target", "contact_target_dist"):
             if n in w:  # (track_contact_target: tasks built before 2026-12-01 do not have it)
                 w[n] = w[n] * (1 - eta_rew)
-        w["track_planned_contact"] = 1.5 * eta_rew
+        # plan B (``ACP_CONTACT_TERMS=commanded``): the commanded-contact terms keep their weights (their TARGETS move from the reference to the planner,
+        # ``reward``); the planned-contact term is replaced by them
+        w["track_planned_contact"] = 0.0 * eta_rew if self.commanded else 1.5 * eta_rew
         return w
 
-    def reward(self, S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H: int, planned=None, eta_rew=None, terms: bool = False, use_geo_contact: bool = False, fk=None):
+    def reward(self, S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H: int, planned=None, eta_rew=None, terms: bool = False, use_geo_contact: bool = False, fk=None,
+               cmd_ref0=None):
         """Per-step reward (weights and ``dt`` applied) of the task for the transitions ending in ``S``. The batch is (H * B) laid out
         step-major (``stack(xs).flatten(0, 1)``). ``contact``: c_meas (B*H, 9) (probabilities in imagination), ``lp_hist`` (2, B, 9, 3): world
         positions (velocities with ``contact_acc`` mode vel1) of the contact links at the two states before the start (for ``contact_acc``), ``ep0`` (B,): episode step of the start
@@ -609,6 +704,19 @@ class ACPMDP:
             frozen = tuple(planned[2:4]) if len(planned) > 2 else None
         t["track_planned_contact"] = planned_contact_reward(bp, bR, pel_R, tgt_w, mask, P["track_planned_contact"]["sigma"], self.planned_form,
                                                             getattr(self, "link_surface", None), frozen, contact.detach() if self.planned_form == "surface" else None)
+        if self.commanded:  # plan B: (1 - eta_rew) x the terms of the reference targets + eta_rew x those of the planner targets (the reference only: eta_rew None / no planner)
+            c = P["commanded_contact_label"]
+            cmd = lambda tw_, tv_, F_, M_: commanded_contact_terms(bp, bR, tw_, tv_, (F_, M_), contact.detach(), contact, self.link_surface,  # noqa: E731
+                                                                   c["sigma"], c["radius"], c["clip"])
+            mix = planned is not None and len(planned) > 2 and eta_rew is not None
+            vals = None
+            if not (mix and not torch.is_tensor(eta_rew) and float(eta_rew) >= 1.0):  # (eta_rew = 1, e.g. Stage 3: no reference side)
+                vals = cmd(*self.commanded_reference(pel_p, pel_R, f, phase, origin, contact, H, cmd_ref0))
+            if mix:
+                pv = cmd(*planned[:4])
+                vals = pv if vals is None else tuple((1 - eta_rew) * r_ + eta_rew * p_ for r_, p_ in zip(vals, pv))
+            for n, v_ in zip(COMMANDED_TERMS, vals):
+                t[n] = v_
         if "track_contact_target" in P:  # per-body pull to the current / imminent contact (``rewards.track_contact_target``; target mode link / point / surface)
             mode = P["track_contact_target"].get("target", "link")
             tgt, tv = m.link_target(f, phase, mode)

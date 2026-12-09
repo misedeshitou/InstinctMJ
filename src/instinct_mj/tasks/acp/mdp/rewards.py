@@ -211,6 +211,56 @@ def track_planned_contact(env: ManagerBasedRlEnv, command_name: str, sigma: floa
     return torch.exp(-err / (sigma**2 * mask.sum(-1).clamp(min=1.0)))
 
 
+def _commanded_values(env: ManagerBasedRlEnv, command_name: str, sigma: float, radius: float, clip: float) -> tuple[torch.Tensor, ...]:
+    """The three commanded-contact terms (plan B; ``rl/acp/mdp.commanded_contact_terms``) of the env against the REFERENCE contact targets (true pose,
+    unperturbed; ``select_targets``), evaluated once per env step (the three reward terms share it) with frozen landing targets and last-valid-target
+    memory (``advance_frozen``, ``ACP_FROZEN_MEMORY``) kept on the command term; an env whose episode length did not grow starts without them. Stages 2 / 3:
+    the runner's reward sync blends them with the planner's (``ACPRunner.sync_env_reward``)."""
+    term: AcpReferenceContacts = env.command_manager.get_term(command_name)
+    step = int(env.common_step_counter)
+    cache = getattr(term, "_cmd_cache", None)
+    if cache is not None and cache[0] == step:
+        return cache[1]
+    from mjlab.utils.lab_api.math import matrix_from_quat
+
+    from instinct_mj.rl.acp.link_surface import link_surface
+    from instinct_mj.rl.acp.mdp import advance_frozen, commanded_contact_terms, frozen_clear
+    from instinct_mj.rl.acp.robot_profile import env_profile
+    from instinct_mj.tasks.acp import planb
+
+    robot: Entity = term.robot
+    surf = link_surface(env_profile(env), env.device, bool(getattr(env.cfg, "simplified_collision", True)))
+    tgt_w, _, mask = term.select_targets(estimated=False)
+    threshold = env.reward_manager.get_term_cfg("track_contact_label").params.get("force_threshold", 1.0)
+    kappa = measured_contact_flags(env, command_name, threshold).float()
+    length = env.episode_length_buf
+    frozen = getattr(term, "_cmd_frozen", None)
+    if frozen is not None:
+        frozen = frozen_clear(frozen, length <= term._cmd_length)
+    term._cmd_frozen = frozen = advance_frozen(frozen, tgt_w, mask, kappa, planb.frozen_memory())
+    term._cmd_length = length.clone()
+    ids = term.contact_body_ids
+    body_R = matrix_from_quat(robot.data.body_link_quat_w[:, ids])
+    values = commanded_contact_terms(robot.data.body_link_pos_w[:, ids], body_R, tgt_w, mask, frozen, kappa, kappa, surf, sigma, radius, clip)
+    term._cmd_cache = (step, values)
+    return values
+
+
+def commanded_contact_label(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5) -> torch.Tensor:
+    """Plan B: contact at the commanded landing point +1 (0 once the command moved on), unplanned contact -1, mean over the nine bodies (``_commanded_values``)."""
+    return _commanded_values(env, command_name, sigma, radius, clip)[0]
+
+
+def track_commanded_contact(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5) -> torch.Tensor:
+    """Plan B: per-body kernel of the distance of the commanded target (in contact: the frozen landing target) to the link surface (``_commanded_values``)."""
+    return _commanded_values(env, command_name, sigma, radius, clip)[1]
+
+
+def commanded_contact_dist(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5) -> torch.Tensor:
+    """Plan B: capped distance of the commanded target (in contact: the frozen landing target) to the link surface, a penalty (``_commanded_values``)."""
+    return _commanded_values(env, command_name, sigma, radius, clip)[2]
+
+
 def track_contact_target(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, target: str = "link") -> torch.Tensor:
     """1 - sum_b m_b (1 - exp(-e_b^2 / sigma^2)) / max(1, sum_b m_b): every contact body with a target (``AcpReferenceContacts.link_targets``: its current
     contact, or its next onset within ``link_target_approach_s``) is pulled to it with its own kernel (one far body does not zero the others' gradient);

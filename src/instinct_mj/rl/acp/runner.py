@@ -50,7 +50,11 @@ from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
 from .buffer import ACPReplayBuffer
 from .geo_contact import GeometricContact
 from .sdf_contact import get_sdf_contact
-from .mdp import ODO_HIST, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, AcpDims, acp_dims, freeze_targets, planned_contact_reward, targets_to_world
+from .mdp import (COMMANDED_TERMS, NO_TARGET_AGE, ODO_HIST, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, AcpDims, acp_dims, advance_frozen, commanded_contact_terms,
+                  freeze_targets, frozen_clear, frozen_init, planned_contact_reward, targets_to_world)
+
+FRZR_KEYS = ("frzr_w", "frzr_m", "frzr_lw", "frzr_la")
+"""Replay start-state fields of the reference frozen targets of the commanded-contact terms (plan B)."""
 from .motion import NUM_CONTACT, PELVIS
 from .rays import ScanFloorRunningNorm
 from .robot_profile import G1, env_profile
@@ -439,6 +443,23 @@ class ACPRunner:
             self.buffer.data["frz_w"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, 3, device=device)  # of the start state s of every transition
             self.buffer.data["frz_m"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, dtype=torch.bool, device=device)
             self.buffer.start_keys += ("frz_w", "frz_m")
+        # plan B: the last-valid-target memory of the planner's frozen targets (``advance_frozen``) and the frozen targets of the REFERENCE targets of the
+        # commanded-contact terms; both are start-state fields of the replay (the imagination continues them)
+        self.frozen_mem = self.frozen_surface and (self.mdp.frozen_memory > 0 or self.mdp.commanded)
+        if self.frozen_mem:
+            self.frz_lw = torch.zeros(self.N, NUM_CONTACT, 3, device=device)
+            self.frz_la = torch.full((self.N, NUM_CONTACT), NO_TARGET_AGE, dtype=torch.long, device=device)
+            self.buffer.data["frz_lw"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, 3, device=device)
+            self.buffer.data["frz_la"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, dtype=torch.long, device=device)
+            self.buffer.start_keys += ("frz_lw", "frz_la")
+        if self.mdp.commanded:
+            self.frzr = frozen_init(self.N, device)
+            for k, x in zip(FRZR_KEYS, self.frzr):
+                self.buffer.data[k] = torch.zeros(c["buffer_steps"], *x.shape, dtype=x.dtype, device=device)
+            self.buffer.start_keys += FRZR_KEYS
+        from instinct_mj.tasks.acp import planb
+
+        print(planb.summary(), flush=True)
         self.buffer.clip_table = self.motion.clip_id  # global frame -> clip (clip-balanced window sampling)
         self.obs, extras = env.get_observations()
         self.planner_obs = extras["observations"]["planner"]
@@ -708,9 +729,10 @@ class ACPRunner:
             bce = F.binary_cross_entropy_with_logits(logits, contact, reduction="none").sum(-1) if self.wm_contact_loss else torch.zeros_like(e)  # (sdf mode: the contact is computed from the predicted state, no head loss)
             return ((e + CONTACT_LOSS_WEIGHT * bce) * mask).sum() / mask.sum().clamp(min=1.0), (e[:, -1], (bce * mask).sum() / s1.shape[0])
 
-        def _reward_term(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, logits, lp_hist, ep0, planned, eta_rew, H, fk=None):
-            """``fk``: ``kin.forward_all(*S)`` when the caller has it already (the imagination does)."""
-            r, terms = mdp.reward(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, torch.sigmoid(logits), lp_hist, ep0, H, planned, eta_rew, terms=True,
+        def _reward_term(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, logits, lp_hist, ep0, planned, eta_rew, H, fk=None, cmd_ref0=None):
+            """``fk``: ``kin.forward_all(*S)`` when the caller has it already (the imagination does). ``cmd_ref0``: the reference frozen targets of the
+            commanded-contact terms at the start (plan B)."""
+            r, terms = mdp.reward(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, torch.sigmoid(logits), lp_hist, ep0, H, planned, eta_rew, terms=True, cmd_ref0=cmd_ref0,
                                   use_geo_contact=mdp.geo is not None, fk=fk)
             return r, mdp.soft_termination(S, f, origin, phase, fk=fk), terms
 
@@ -863,12 +885,22 @@ class ACPRunner:
             goal1 = reader.goal(fps)
             r_sim = rew.sum(-1).clone()
             frz0 = (self.frz_w.clone(), self.frz_m.clone()) if self.frozen_surface else None  # the frozen targets of the start state s (the replay's imagination starts)
+            if self.frozen_mem:
+                frz0 = frz0 + (self.frz_lw.clone(), self.frz_la.clone())
+            frzr0 = tuple(x.clone() for x in self.frzr) if self.mdp.commanded else None
+            if self.mdp.commanded:  # plan B: the reference side of the commanded-contact terms at S1 (true pose, pre-reset; = the env's own state)
+                ref_w, _, ref_m = self.unwrapped.command_manager.get_term("acp_reference_contacts").select_targets(estimated=False)
+                self.frzr = advance_frozen(self.frzr, ref_w, ref_m, contact, self.mdp.frozen_memory)
             planned1 = None  # the planner's world targets at the end state S1: the frozen landing targets and the reward sync read them
             if self.planner is not None and (self.frozen_surface or (self.env_reward and self.eta()[1] > 0)):
                 planned1 = self.planner_targets_world(obs1, extras1["observations"]["planner"])
             if self.frozen_surface and planned1 is not None:  # advanced at every step of every stage with a planner (until 2026-12-02 only inside the reward sync,
                 # which Stage 3 never runs: its buffer held no frozen targets)
-                self.frz_w, self.frz_m = freeze_targets((self.frz_w, self.frz_m), planned1[0], planned1[1], contact)
+                if self.frozen_mem:
+                    self.frz_w, self.frz_m, self.frz_lw, self.frz_la = advance_frozen((self.frz_w, self.frz_m, self.frz_lw, self.frz_la), planned1[0], planned1[1], contact,
+                                                                                        self.mdp.frozen_memory)
+                else:
+                    self.frz_w, self.frz_m = freeze_targets((self.frz_w, self.frz_m), planned1[0], planned1[1], contact)
             if self.planner is not None and self.env_reward:  # Stages 2 / 3: the env reward of the stage's own weights (eta_rew) and of the planner's targets, as the imagination (bins)
                 r_sim = self.sync_env_reward(obs1, extras1["observations"]["planner"], S1, contact, planned1)
             if any_bad:
@@ -910,8 +942,14 @@ class ACPRunner:
             if self.frozen_surface:  # a new episode (or a teleport) starts without frozen targets
                 self.frz_m = self.frz_m & ~(done | inj).unsqueeze(-1)
                 self.frz_w = torch.where((done | inj).view(-1, 1, 1), torch.zeros_like(self.frz_w), self.frz_w)
+            if self.frozen_mem:
+                _, _, self.frz_lw, self.frz_la = frozen_clear((self.frz_w, self.frz_m, self.frz_lw, self.frz_la), done | inj)
+            if self.mdp.commanded:
+                self.frzr = frozen_clear(self.frzr, done | inj)
             self.buffer.add({
                 **({"frz_w": frz0[0], "frz_m": frz0[1]} if self.frozen_surface else {}),
+                **({"frz_lw": frz0[2], "frz_la": frz0[3]} if self.frozen_mem else {}),
+                **(dict(zip(FRZR_KEYS, frzr0)) if self.mdp.commanded else {}),
                 "s": flatten_state(S), "s1": flatten_state(S1), "a": a, "a_prev": a_prev, "a_prev2": a_prev2, "contact": contact,
                 "origin": origin, "r": r_sim, "f": f, "phase": phase, "ep_step": ep_step.int(), "done": done | inj,
                 "f1": f1, "phase1": phase1, "origin1": origin1, "terminated": terminated,
@@ -979,8 +1017,19 @@ class ACPRunner:
         r = torch.zeros(self.N, device=self.device)
         if self.reset_bins is not None:  # G_max of the bins: the largest attainable discounted return of the CURRENT objective
             self.reset_bins.max_return = sum(max(float(w_), 0.0) for w_ in w_img.values()) * mdp.dt / (1 - self.cfg["gamma"])
+        commanded = {}
+        if mdp.commanded and eta > 0:  # plan B: the planner side of the commanded-contact terms (the env evaluated the reference side)
+            tgt_w, valid = self.planner_targets_world(obs1, planner_obs1) if planned1 is None else planned1
+            bp, bR = self.kin.forward(*S1)[:2]
+            kappa = (self.no_contact if contact is None else contact).float()
+            pc = mdp.p["commanded_contact_label"]
+            vals = commanded_contact_terms(bp, bR, tgt_w, valid, (self.frz_w, self.frz_m), kappa, kappa, mdp.link_surface, pc["sigma"], pc["radius"], pc["clip"])
+            commanded = dict(zip(COMMANDED_TERMS, vals))
         for n, v in terms.items():
             if n == "track_planned_contact":
+                continue
+            if n in commanded:  # (1 - eta_rew) x reference (the env's weighted value) + eta_rew x planner
+                r = r + mdp.dt * ((1 - eta) * v + eta * float(w_img[n]) * commanded[n])
                 continue
             w_env, w_new = float(mdp.w[n]), float(w_img[n])
             if w_env != 0.0:
@@ -1265,7 +1314,8 @@ class ACPRunner:
             Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
         return {"S0": S0, "f0": f0, "S": S, "f": f, "phase": phase, "origin": origin, "xi": xi, "xi_n": xi_n, "Ss": Ss, "As": As,
                 "Aps": Aps, "Aps2": Aps2, "Fs": Fs, "Ls": Ls, "Gs": Gs, "Ptgt": Ptgt, "Hard": Hard, "lp_hist": lp_hist, "ep0": ep0, "eta_rew": eta_rew, "plan_rew": plan_rew,
-                "frz0": (s["frz_w"], s["frz_m"]) if "frz_w" in s else None,
+                "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ())) if "frz_w" in s else None,
+                "frzr0": tuple(s[k] for k in FRZR_KEYS) if FRZR_KEYS[0] in s else None,
                 "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc}  # fmt: skip
 
     def _wmres_cut(self, im: dict):
@@ -1407,7 +1457,7 @@ class ACPRunner:
         eta_rew = (im["eta_rew"] if torch.is_tensor(im["eta_rew"]) else torch.tensor(im["eta_rew"], device=dev)) if im["plan_rew"] else None
         qd_start = torch.cat((S0[5].unsqueeze(0), torch.stack([St[5] for St in Sc[:-1]])), 0).flatten(0, 1)  # joint velocities at the transition starts
         r, d, terms = self.reward_term(S_all, qd_start, flat(Fs), rep(phase), rep(origin), flat(As), flat(Aps), flat(Aps2), rep(xi), flat(Ls),
-                                       im["lp_hist"], im["ep0"], planned, eta_rew, HZ, fk_all)  # fmt: skip
+                                       im["lp_hist"], im["ep0"], planned, eta_rew, HZ, fk_all, im["frzr0"])  # fmt: skip
         if replay:
             d = mdp.soft_termination(S_cont, flat(Fs), rep(origin), rep(phase), fk=fk_cont)
         if c["imagine_link_hazard_eps"] > 0:  # leaving the reference by more than eps is a failure in the imagination too (as the injection of the real env)
