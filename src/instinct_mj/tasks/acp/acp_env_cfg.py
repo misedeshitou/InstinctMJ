@@ -323,7 +323,8 @@ def make_rewards() -> dict[str, RewTermCfg]:
         # (kept registered at weight 0: the runner reads its form / sigma; ``ACPMDP.weights`` keeps it at 0 in Stages 2 / 3)
         rewards["track_planned_contact"].weight = 0.0
         for name, weight in planb.COMMANDED_WEIGHTS.items():
-            rewards[name] = RewTermCfg(func=getattr(acp_mdp, name), weight=weight, params={**command, **planb.COMMANDED_PARAMS})
+            rewards[name] = RewTermCfg(func=getattr(acp_mdp, name), weight=weight,
+                                       params={**command, **planb.COMMANDED_PARAMS, "memory": planb.frozen_memory()})  # (memory: recorded in params/env.yaml)
     return rewards
 
 

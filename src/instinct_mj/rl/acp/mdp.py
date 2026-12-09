@@ -312,7 +312,8 @@ class ACPMDP:
         from instinct_mj.tasks.acp import planb
 
         self.commanded = "commanded_contact_label" in self.p
-        self.frozen_memory = planb.frozen_memory()
+        # (the env's value when it registers the commanded-contact terms: recorded in params/env.yaml)
+        self.frozen_memory = int(self.p["commanded_contact_label"].get("memory", planb.frozen_memory())) if self.commanded else planb.frozen_memory()
         if self.commanded and self.planned_form != "surface":
             raise ValueError("the commanded-contact terms need the surface form of track_planned_contact (ACP_PLANNED_CONTACT=surface)")
         if self.p.get("track_contact_target", {}).get("target") == "surface" or self.planned_form == "surface":  # the collision surface of the contact links (``link_surface.py``)

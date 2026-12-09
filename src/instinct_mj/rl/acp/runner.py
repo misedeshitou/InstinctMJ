@@ -913,7 +913,8 @@ class ACPRunner:
             if self.mdp.commanded:  # plan B: the reference side of the commanded-contact terms at S1 (true pose, pre-reset; = the env's own state)
                 ref_w, _, ref_m = self.unwrapped.command_manager.get_term("acp_reference_contacts").select_targets(estimated=False)
                 self.frzr = advance_frozen(self.frzr, ref_w, ref_m, contact, self.mdp.frozen_memory)
-                if os.environ.get("ACP_PLANB_CHECK") == "1":  # debug: the runner's reference frozen targets = the env's (``rewards._commanded_values``)
+                if os.environ.get("ACP_PLANB_CHECK") == "1" and self.env_reward:  # debug: the runner's reference frozen targets = the env's
+                    # (``rewards._commanded_values``; only where the env reward is evaluated: Stage 3 without reset bins never advances the env's copy)
                     env_frz = getattr(self.unwrapped.command_manager.get_term("acp_reference_contacts"), "_cmd_frozen", None)
                     if env_frz is not None:
                         dm = (env_frz[1] != self.frzr[1]).float().mean().item()
@@ -1110,6 +1111,10 @@ class ACPRunner:
         self.unwrapped.reward_manager.get_term_cfg("contact_acc").func.reset(ids)
         # plan B: the perturbation of the observed reference targets restarts (no running dropout / fake, no remembered target from before the teleport)
         self.unwrapped.command_manager.get_term("acp_reference_contacts").restart_perturbation(ids)
+        if self.mdp.commanded:  # and the env's frozen landing targets of the commanded-contact terms, as ``frzr`` (cleared on done | inj in ``collect``)
+            from instinct_mj.tasks.acp.mdp.rewards import commanded_restart
+
+            commanded_restart(self.unwrapped, "acp_reference_contacts", ids)
         self.unwrapped.observation_manager.reset(ids)
         self.unwrapped.observation_manager.compute(update_history=True, env_ids=ids)  # fills the cache ``env.get_observations()`` returns
 
