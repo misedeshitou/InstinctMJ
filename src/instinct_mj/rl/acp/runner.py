@@ -1215,6 +1215,7 @@ class ACPRunner:
         Ss, As, Aps, Aps2, Fs, Ls, Gs, Ptgt, Hard = [], [], [], [], [], [], [], [], []
         fk = fk0 = self.fk_all(S)  # forward kinematics of the current state, computed once: the new state's comes out of ``step_wm`` (or ``fk_all`` of the replaced state)
         Fk, Fkc = [], []  # ``fk`` of the predicted states (Ss) and of the states continued from (Su)
+        pert = None if mdp.perturb is None else mdp.perturb.init(B, self.device)  # plan B: the observed reference targets' dropouts / fakes (from none at the start)
         for t in range(HZ):
             if t > 0:
                 o_hist = self.push(o_hist, S, fk, a_prev, xi)
@@ -1222,6 +1223,8 @@ class ACPRunner:
             bp, bR, bw, scan, tgt, valid, goal, gpos, gyaw, gt, pelvis_hist, pscan = self.observe(
                 fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, t > 0
             )
+            if pert is not None:
+                tgt, valid, pert = mdp.perturb.step(pert, tgt, valid)
             Gs.append(torch.cat((gpos, gyaw.unsqueeze(-1), gt.unsqueeze(-1)), -1))
             choice = None
             goal_noisy = mdp.noisy_goal(goal)  # one noise sample per imagined state: the observation and the planner see the same goal

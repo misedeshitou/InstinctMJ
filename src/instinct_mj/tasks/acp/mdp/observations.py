@@ -146,9 +146,10 @@ def planner_height_scan(
 
 
 def contact_targets(env: ManagerBasedRlEnv, command_name: str, noise: float = 0.1) -> torch.Tensor:
-    """Contact targets in the pelvis yaw frame (estimated pose) (N, 27), uniform +-noise on the valid entries only."""
+    """Contact targets in the pelvis yaw frame (estimated pose) (N, 27), uniform +-noise on the valid entries only. With ``ACP_CMD_PERTURB`` (plan B)
+    the targets of the step's perturbation (``AcpReferenceContacts.observed_targets``: dropouts / short fake targets)."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
-    pos_b, valid = term.targets(estimated=True)
+    pos_b, valid = term.observed_targets()
     pos_b = pos_b + noise * (2.0 * torch.rand_like(pos_b) - 1.0) * valid.unsqueeze(-1)
     return pos_b.flatten(1)
 
