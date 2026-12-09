@@ -31,6 +31,15 @@
 
 ## 一、改动记录
 
+### 2026-12-09
+
+#### 删掉 rl/acp 里残留的抓握代码（3644071）
+- 改动：`9a83d05` 删了抓握功能本身，但 `rl/acp` 里按 `self.grip` / `dims.grasp_dims` / `dims.grip_dims` 分支的代码留着，这些条件永远为假（其中两处还引用已经不存在的 `GRIP_CTX_DIM`）。删掉：`AcpDims.grasp_dims` / `grip_dims` / `grip`、`GRIP_OBS_DIM`、`ACPMDP.grasp_obs` 和 `policy_obs` 的 grasp 参数、`ACPMDP.reward` / `Stage3MDP.reward_mixed` 的 `held` 参数；runner 的 grip buffer、世界模型 context、想象里的抓握状态、grasp 日志、`pad_state_dict` 和 `load` 里的抓握检查、ONNX 图里观测末尾的抓握段。
+- 原因：用户要求清掉残留（代码里还写着 `ACP_GRASP=policy`，容易被当成现役开关）。
+- 开关 / 默认：无。数据脚本里的 grip / grasp（梯子数据处理里手握横杆的含义）和 DH116S 资源文件不动。
+- 验证：pyflakes 没有新问题（原来的两处 `GRIP_CTX_DIM` 未定义消失）。5090D-17 GPU0、g1_main/v7、256 env：Stage 2 从 ACP-Restruct-G1 S1 model_30000 + planner_w2（eta_obs 从 0、eta_rew 从 1 开始）跑 4 次迭代，经过 policy graph 模式 1 和 2；Stage 3 从它跑 3 次迭代；都正常存盘。
+- 实验效果：不改变任何数值。
+
 ### 2026-12-08（G1 数据集 v3–v7；Stage 3 梁宽、梯子坡度）
 - 数据集（都在 5090D-17 `datasets/instinctmj/sets/g1_main/`，构建脚本在 `scripts/acp/builds/g1_main/vN/`，用户在对话中逐版确认）：
   - v3：清空 `stairs` 45 段（BEI / DB / stairs__stairs_up）的膝盖接触标签（法向 97 % 水平，膝盖撞台阶立面）。构建脚本在 `acp_origin_reconstruct`（93c81be）。已退役。
