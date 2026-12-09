@@ -913,6 +913,14 @@ class ACPRunner:
             if self.mdp.commanded:  # plan B: the reference side of the commanded-contact terms at S1 (true pose, pre-reset; = the env's own state)
                 ref_w, _, ref_m = self.unwrapped.command_manager.get_term("acp_reference_contacts").select_targets(estimated=False)
                 self.frzr = advance_frozen(self.frzr, ref_w, ref_m, contact, self.mdp.frozen_memory)
+                if os.environ.get("ACP_PLANB_CHECK") == "1":  # debug: the runner's reference frozen targets = the env's (``rewards._commanded_values``)
+                    env_frz = getattr(self.unwrapped.command_manager.get_term("acp_reference_contacts"), "_cmd_frozen", None)
+                    if env_frz is not None:
+                        dm = (env_frz[1] != self.frzr[1]).float().mean().item()
+                        dw = ((env_frz[0] - self.frzr[0]).abs() * self.frzr[1].unsqueeze(-1)).max().item()
+                        stats.setdefault("planb_check_mask", []).append(torch.tensor(dm)), stats.setdefault("planb_check_pos", []).append(torch.tensor(dw))
+                        if self.sim_steps % (self.N * 50) == 0:
+                            print(f"[planb check] frozen mask mismatch {dm:.4f}, max pos diff {dw:.2e}", flush=True)
             planned1 = None  # the planner's world targets at the end state S1: the frozen landing targets and the reward sync read them
             if self.planner is not None and (self.frozen_surface or (self.env_reward and self.eta()[1] > 0)):
                 planned1 = self.planner_targets_world(obs1, extras1["observations"]["planner"])
