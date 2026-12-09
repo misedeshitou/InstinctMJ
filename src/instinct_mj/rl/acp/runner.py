@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import json
 import math
 import os
 import time
@@ -245,6 +246,14 @@ class ACPRunner:
             self.planner = AttentionContactPlanner(proprio_dim=self.planner_proprio).to(device).eval()
             if c["planner_checkpoint"]:
                 self.planner.load_state_dict(torch.load(c["planner_checkpoint"], map_location=device, weights_only=True))
+                from instinct_mj.tasks.acp import planb
+
+                side = os.path.splitext(c["planner_checkpoint"])[0] + ".planb.json"  # (written by pretrain_planner.py train)
+                if os.path.exists(side):
+                    with open(side) as fh:
+                        planb.check_planner(json.load(fh), c["planner_checkpoint"])
+                else:
+                    planb.check_planner(None, c["planner_checkpoint"])
         self.planner_occ_threshold = occ_thresholds(c.get("planner_hand_occ_threshold", 0.5), device)  # (9,) decode thresholds (hands: planner_hand_occ_threshold)
         assert get_subobs_size(obs_format["policy"]) == self.dims.policy_obs_dim and env.num_actions == self.dims.act_dim
         self.N = env.num_envs
@@ -1816,6 +1825,9 @@ class ACPRunner:
         run_state_dict.update({"iter": self.it, "infos": infos, "has_planner": self.planner_trainer is not None})
         if self.planner is not None:
             run_state_dict["planner_state_dict"] = self.planner.state_dict()  # play needs the planner of a Stage 2 policy
+        from instinct_mj.tasks.acp import planb
+
+        run_state_dict["planb"] = planb.config()  # the plan-B switches of this run (``load`` compares them)
         torch.save(run_state_dict, path)
         torch.save({
             "wm": self.wm.state_dict(), "critic": self.critic.state_dict(),
@@ -1847,7 +1859,15 @@ class ACPRunner:
             print("[load] actor optimizer state not loaded: the checkpoint has a plain Adam state (this runner: Muon + fused Adam)", flush=True)
         for group_name, normalizer in self.normalizers.items():
             normalizer.load_state_dict(loaded_dict[f"{group_name}_normalizer_state_dict"])
+        from instinct_mj.tasks.acp import planb
+
+        if "planb" in loaded_dict and loaded_dict["planb"] != planb.config():  # (a deliberate change between stages is allowed: a warning)
+            cur = planb.config()
+            diff = {k: (loaded_dict["planb"].get(k), v) for k, v in cur.items() if loaded_dict["planb"].get(k) != v}
+            print(f"[load] WARNING: plan-B switches differ from the checkpoint's, (checkpoint, now): {diff}", flush=True)
         if self.planner is not None and "planner_state_dict" in loaded_dict:  # a Stage 1 checkpoint has no planner
+            if "planb" in loaded_dict:
+                planb.check_planner(loaded_dict["planb"], f"the planner of {path}")
             self.planner.load_state_dict(loaded_dict["planner_state_dict"])
         self.checkpoint_it = loaded_dict["iter"]
         # a new stage counts its iterations (lr, eta schedules) from 0: only when the checkpoint is of the previous stage (it has no trained

@@ -95,6 +95,29 @@ def frozen_memory() -> int:
     return int(v)
 
 
+def config() -> dict:
+    """The switches of this process as a plain dict (lists, numbers, None): recorded in the runner checkpoints and the planner pretraining outputs."""
+    return {"contact_hold": contact_hold(), "footprint": [list(b) for b in footprint()], "planner_scan_wide": planner_scan_wide(),
+            "cmd_perturb": cmd_perturb(), "contact_terms": contact_terms(), "hysteresis": planner_hysteresis(), "frozen_memory": frozen_memory()}
+
+
+PLANNER_KEYS = ("planner_scan_wide", "footprint", "contact_hold")
+"""The switches a trained planner depends on: its input scan and the footprint / fallback of the hindsight labels it was trained on."""
+
+
+def check_planner(recorded: dict | None, what: str) -> None:
+    """Raise if the planner ``what`` was trained under other ``PLANNER_KEYS`` than this process uses (same tensor shapes: it would load silently);
+    ``recorded`` None (trained before 2026-12-10): a notice only."""
+    if recorded is None:
+        print(f"[planb] {what}: no recorded plan-B switches (trained before 2026-12-10); assuming they match {summary()}", flush=True)
+        return
+    cur = config()
+    diff = {k: (recorded.get(k), cur[k]) for k in PLANNER_KEYS if recorded.get(k) != cur[k]}
+    if diff:
+        raise ValueError(f"{what}: trained with other plan-B switches than this process, (recorded, now): {diff}. Set ACP_PLANB / ACP_PLANNER_SCAN / "
+                         "ACP_FOOTPRINT / ACP_CONTACT_HOLD as for its training, or retrain the planner.")
+
+
 def summary() -> str:
     return (f"[planb] contact_hold={contact_hold()} footprint={footprint()} planner_scan_wide={planner_scan_wide()} cmd_perturb={cmd_perturb()} "
             f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()}")

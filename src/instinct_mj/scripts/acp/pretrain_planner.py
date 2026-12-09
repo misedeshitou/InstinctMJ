@@ -91,7 +91,11 @@ def collect(args) -> None:
     clip_names = [os.path.splitext(os.path.basename(e.get("motion_file", e.get("file", str(i)))))[0] for i, e in enumerate(motion_files)]
     print(f"[collect] {args.task} from {args.checkpoint}: {runner.N} envs, eta_obs {eta_obs} eta_rew {eta_rew}, groups {runner.group_names}, "
           f"ring capacity {runner.replay.ref_tile_capacity}", flush=True)
-    summary = dict(checkpoint=args.checkpoint, task=args.task, num_envs=runner.N, ring_capacity=runner.replay.ref_tile_capacity, dataset=os.environ.get("ACP_DATASET", ""))
+    from instinct_mj.tasks.acp import planb
+
+    # planb: the switches of the labels (footprint, persistent-contact fallback) and of the stored planner scan (``train`` copies them next to the planner)
+    summary = dict(checkpoint=args.checkpoint, task=args.task, num_envs=runner.N, ring_capacity=runner.replay.ref_tile_capacity, dataset=os.environ.get("ACP_DATASET", ""),
+                   planb=planb.config())
     for split, steps in (("train", args.train_steps), ("val", args.val_steps)):
         if split == "val":  # a fresh replay: the held-out episodes end after the training ones (the recorder keeps the running episodes)
             runner.replay = runner.make_replay()
@@ -117,6 +121,8 @@ def collect(args) -> None:
 # ----------------------------------------------------------------------------------------------------------------------
 def load_replay(path: str, device: str) -> tuple[PartitionedReplay, dict]:
     saved = torch.load(path, map_location="cpu", weights_only=False)
+    if not saved["rings"]:
+        raise SystemExit(f"{path}: no samples (the collection recorded no successful episode; a Stage 1 checkpoint that does not yet finish clips?)")
     cap = max(r["data"]["proprio"].shape[0] for r in saved["rings"])
     proprio_dim = saved["rings"][0]["data"]["proprio"].shape[1]
     replay = PartitionedReplay(cap, cap, device, cap, proprio_dim)
@@ -208,6 +214,13 @@ def train(args) -> None:
             print(f"[train {args.tag}] step {step} {time.time() - t0:.0f} s | train occ {losses['occupancy']:.4f} aff {losses['affordance']:.3f} | "
                   f"{summary_line(m, 0.5)}", flush=True)
     torch.save(planner.state_dict(), os.path.join(args.out, f"planner_{args.tag}.pt"))
+    collect_json = os.path.join(args.out, "collect.json")
+    recorded = json.load(open(collect_json)).get("planb") if os.path.exists(collect_json) else None
+    if recorded is not None:  # the runner checks them when it loads the planner (``planb.check_planner``)
+        with open(os.path.join(args.out, f"planner_{args.tag}.planb.json"), "w") as f:
+            json.dump(recorded, f, indent=1)
+    else:
+        print(f"[train {args.tag}] {collect_json} records no plan-B switches (collected before 2026-12-10): no planner_{args.tag}.planb.json", flush=True)
     with open(os.path.join(args.out, f"metrics_{args.tag}.json"), "w") as f:
         json.dump(dict(args=vars(args), groups=groups, history=history), f, indent=1)
     print(f"[train {args.tag}] saved {os.path.join(args.out, f'planner_{args.tag}.pt')}", flush=True)
