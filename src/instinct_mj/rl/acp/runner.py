@@ -1226,7 +1226,7 @@ class ACPRunner:
             choice = None
             goal_noisy = mdp.noisy_goal(goal)  # one noise sample per imagined state: the observation and the planner see the same goal
             if use_planner:
-                ptgt, pvalid, use = self._plan(o_hist, scan, goal_noisy, eta_obs, observation_only=not plan_rew and graph_eta is None)  # (the captured path: always the full batch)
+                ptgt, pvalid, use = self._plan(o_hist, mdp.planner_scan(scan, pscan), goal_noisy, eta_obs, observation_only=not plan_rew and graph_eta is None)  # (the captured path: always the full batch)
                 Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
                 choice = (use, ptgt)
             obs = self.assemble(o_hist, pscan, tgt, valid, goal_noisy, choice)
@@ -1257,8 +1257,8 @@ class ACPRunner:
         Gs.append(torch.cat((gpos, gyaw.unsqueeze(-1), gt.unsqueeze(-1)), -1))
         if use_planner and plan_rew:
             o_hist = self.push(o_hist, S, fk, a_prev, xi)
-            bp, bR, bw, scan, tgt, valid, goal, _, _, _, pelvis_hist, _ = self.observe(fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, True)
-            ptgt, pvalid, _ = self._plan(o_hist, scan, mdp.noisy_goal(goal), eta_obs)
+            bp, bR, bw, scan, tgt, valid, goal, _, _, _, pelvis_hist, pscan = self.observe(fk, f, phase, origin, gpos, gyaw, gt, pelvis_hist, odo_delay, odo_drift, True)
+            ptgt, pvalid, _ = self._plan(o_hist, mdp.planner_scan(scan, pscan), mdp.noisy_goal(goal), eta_obs)
             Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
         return {"S0": S0, "f0": f0, "S": S, "f": f, "phase": phase, "origin": origin, "xi": xi, "xi_n": xi_n, "Ss": Ss, "As": As,
                 "Aps": Aps, "Aps2": Aps2, "Fs": Fs, "Ls": Ls, "Gs": Gs, "Ptgt": Ptgt, "Hard": Hard, "lp_hist": lp_hist, "ep0": ep0, "eta_rew": eta_rew, "plan_rew": plan_rew,

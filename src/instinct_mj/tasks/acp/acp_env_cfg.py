@@ -128,11 +128,15 @@ def make_observations() -> dict[str, ObsGroupCfg]:
     }
 
     # The planner additionally reads the proprioception history and the goal from the policy group.
+    from instinct_mj.tasks.acp import planb
+
+    if planb.planner_scan_wide() and acp_mdp.pi_scan_mode() != "wide":
+        raise ValueError("ACP_PLANNER_SCAN=wide reads the wide tracker scanner (PI_SCANNER): it needs ACP_PI_SCAN=wide")
     planner_terms = {
-        # noise on the z channel inside the term (Gaussian, sigma 0.03)
+        # noise on the z channel inside the term (Gaussian, sigma 0.03). ACP_PLANNER_SCAN=wide (plan B): the wide tracker scan (x in [-0.4, 1.2]), same 17 x 11
         "planner_height_scan": ObsTermCfg(
             func=acp_mdp.planner_height_scan,
-            params={"sensor_name": "height_scanner", "offset": 0.5, "z_noise_std": 0.03},
+            params={"sensor_name": acp_mdp.PI_SCANNER if planb.planner_scan_wide() else "height_scanner", "offset": 0.5, "z_noise_std": 0.03},
         ),
     }
 

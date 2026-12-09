@@ -321,7 +321,7 @@ class ACPStage3Runner(ACPRunner):
             Fks.append(fk)
             scan, goal, pelvis_hist, pscan = observe(fk, pelvis_hist, t > 0)
             goal_noisy = mdp.noisy_goal(goal)  # one noise sample per imagined state: the observation and the planner see the same goal
-            ptgt, pvalid, _ = self._plan(o_hist, scan, goal_noisy, 1.0)
+            ptgt, pvalid, _ = self._plan(o_hist, mdp.planner_scan(scan, pscan), goal_noisy, 1.0)
             Pw.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid)), Pb.append((ptgt, pvalid))
             if t == HZ:  # the observation of the last state is not built: only its planned contacts (reward / critic of that state)
                 break

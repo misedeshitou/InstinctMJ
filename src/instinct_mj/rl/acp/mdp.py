@@ -29,7 +29,7 @@ from .kinematics import ACPKinematics
 from .motion import NUM_CONTACT, PELVIS, ACPMotion
 from .robot_profile import FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
-from instinct_mj.tasks.acp.mdp.observations import PI_WIDE_SHAPE, WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, pi_scan_dim, pi_wide_offsets, wide_scan_offsets
+from instinct_mj.tasks.acp.mdp.observations import PI_SCANNER, PI_WIDE_SHAPE, WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, pi_scan_dim, pi_wide_offsets, wide_scan_offsets
 from instinct_mj.tasks.acp.mdp import failure
 from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance
 
@@ -289,6 +289,10 @@ class ACPMDP:
         self.pi_offsets = pi_wide_offsets(device)
         self.target_noise = float(terms["contact_targets"].params["noise"])
         self.planner_z_noise = float(env.cfg.observations["planner"].terms["planner_height_scan"].params["z_noise_std"])
+        # plan B (ACP_PLANNER_SCAN=wide): the planner reads the wide tracker scan (PI_SCANNER, x in [-0.4, 1.2]) instead of the centred planner scan
+        self.planner_wide = env.cfg.observations["planner"].terms["planner_height_scan"].params["sensor_name"] == PI_SCANNER
+        if self.planner_wide and self.pi_scan_grid != "wide":
+            raise ValueError("the wide planner scan needs the wide tracker scan (ACP_PI_SCAN=wide)")
         self.goal_noise = half("goal_command")
         goal_cfg = env.command_manager.get_term("acp_goal").cfg
         self.goal_min_distance = goal_cfg.min_distance
@@ -351,6 +355,10 @@ class ACPMDP:
     def tracker_scan(scan: torch.Tensor) -> torch.Tensor:
         """Central 9 x 7 block of the planner scan (B, 63, y-major)."""
         return scan.view(-1, SCAN_NY, SCAN_NX)[:, TRACKER_Y, TRACKER_X].flatten(1)
+
+    def planner_scan(self, scan: torch.Tensor, pscan: torch.Tensor) -> torch.Tensor:
+        """The planner's heights of an observation: the centred planner scan ``scan`` or (``planner_wide``) the wide tracker scan ``pscan`` (``pi_scan``)."""
+        return pscan if self.planner_wide else scan
 
     def pi_scan(self, base_p: torch.Tensor, base_R: torch.Tensor, scan: torch.Tensor) -> torch.Tensor:
         """The tracker scan of the policy observation (no noise) at the (estimated) pelvis pose whose planner scan is ``scan``: the 9 x 7 block of
@@ -489,7 +497,7 @@ class ACPMDP:
         the base-yaw frame (``AttentionContactPlanner`` converts to physical base-relative z itself). ``noisy``: Gaussian z noise with the
         ``z_noise_std`` of the env's ``planner_height_scan`` term (0.03)."""
         h = scan + self.planner_z_noise * torch.randn_like(scan) if noisy else scan
-        xy = self.scanner.offsets.unsqueeze(0).expand(scan.shape[0], -1, -1)
+        xy = (self.pi_offsets if self.planner_wide else self.scanner.offsets).unsqueeze(0).expand(scan.shape[0], -1, -1)
         return torch.cat((xy, h.unsqueeze(-1)), -1)
 
     # ---------------- reward / termination ----------------
