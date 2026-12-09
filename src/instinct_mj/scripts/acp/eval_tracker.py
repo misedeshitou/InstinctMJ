@@ -10,9 +10,9 @@ task built with ``ACP_EVAL_TERMS=0``): a fall, the pelvis further than 1.0 m hor
 horizontally / 0.25 m vertically at the clip end (``ACP_EVAL_Z=0``: without the two height terms, the set of the runs started before 2026-12-02). The thresholds are
 printed and written to the JSON (``failure``).
 
-Per episode: survive = the clip end is reached without a fall / non-finite state (the other failure terms do not count here); success = the clip end is reached
-without any failure termination (= not failed in training); paper mode: success = survive and the horizontal pelvis error at the end below ``--xy-end``, for the
-get_up clips INSTEAD the vertical error below ``--z-end`` (the ACP text; ``--get-up-xy``: both); strict success = success and the largest height deviation of the
+Per episode: survive = the clip end is reached without a fall / non-finite state (the other failure terms do not count here); success (both modes, the ACP
+paper criterion) = survive and the horizontal pelvis error at the end below ``--xy-end``, for the get_up clips INSTEAD the vertical error below ``--z-end``
+(the ACP text; ``--get-up-xy``: both); strict success = success and the largest height deviation of the
 nine contact links from the reference stays below ``--strict-eps``. Per clip and family: the pelvis height error at the end, the climb ratio (pelvis height gain of the
 robot over the episode / that of the reference, the episodes whose reference gains more than 0.3 m), the rates, the median (over episodes) of the largest horizontal
 pelvis error, the agreement of the measured contact with the reference flags and the position error of a contact link at the moment its measured contact starts
@@ -69,9 +69,9 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=8, help="cohort size: envs (episodes) per clip")
     parser.add_argument("--max-steps", type=int, default=1500, help="control steps per batch of clips (a cohort member that is not finished by then counts as a failure)")
     parser.add_argument("--strict-eps", type=float, default=0.35)
-    parser.add_argument("--xy-end", type=float, default=0.5, help="paper mode success: horizontal pelvis error at the episode end below this [m]")
-    parser.add_argument("--z-end", type=float, default=0.1, help="paper mode, get_up clips: success needs the pelvis height error at the episode end below this [m] (ACP: vertical error < 0.1 m)")
-    parser.add_argument("--get-up-xy", action="store_true", help="paper mode: the get_up clips also need the horizontal error below --xy-end (ACP: instead the vertical error below --z-end only)")
+    parser.add_argument("--xy-end", type=float, default=0.5, help="success: horizontal pelvis error at the episode end below this [m]")
+    parser.add_argument("--z-end", type=float, default=0.1, help="get_up clips: success needs the pelvis height error at the episode end below this [m] (ACP: vertical error < 0.1 m)")
+    parser.add_argument("--get-up-xy", action="store_true", help="the get_up clips also need the horizontal error below --xy-end (ACP: instead the vertical error below --z-end only)")
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0.1 in robust mode, 0 in paper mode)")
     parser.add_argument("--clip-regex", default=".*", help="only the clips whose name matches")
     parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
@@ -201,15 +201,14 @@ def main() -> None:
                 ids = done.nonzero().squeeze(-1)
                 first_ids = ids[active[ids]]  # only the first completion of an env counts
                 if len(first_ids) > 0:
-                    _, ok = failure.episode_outcome(env, first_ids, bad)  # the clip end reached without a failure termination = not failed in training
                     fell = tm.get_term("pelvis_fall")[first_ids] | bad[first_ids]
                     at_end = (f1 >= motion.clip_end[motion.clip_id[f1]])[first_ids] | tm.get_term("dataset_exhausted")[first_ids] | tm.get_term("time_out")[first_ids]
                     reached = at_end & ~fell  # survive: the clip end reached without a fall (also when a clip-end failure term fired there)
                     clip = env_clip[first_ids]
-                    if paper:  # the ACP paper criterion: no fall and within --xy-end horizontally at the end (get-up / sit / stand: within --z-end vertically instead)
-                        z_ok = pelvis_err[first_ids, 2].abs() < args.z_end
-                        xy_ok = xy[first_ids] < args.xy_end
-                        ok = reached & (torch.where(get_up[clip], z_ok & xy_ok, xy_ok) if args.get_up_xy else torch.where(get_up[clip], z_ok, xy_ok))
+                    # success, both modes (the ACP paper criterion): no fall and within --xy-end horizontally at the end (get-up / sit / stand: within --z-end vertically instead)
+                    z_ok = pelvis_err[first_ids, 2].abs() < args.z_end
+                    xy_ok = xy[first_ids] < args.xy_end
+                    ok = reached & (torch.where(get_up[clip], z_ok & xy_ok, xy_ok) if args.get_up_xy else torch.where(get_up[clip], z_ok, xy_ok))
                     count.index_add_(0, clip, torch.ones(len(first_ids), device=device))
                     survive.index_add_(0, clip, reached.float())
                     succ.index_add_(0, clip, ok.float())
