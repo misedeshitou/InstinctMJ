@@ -652,7 +652,13 @@ class ACPRunner:
                 tgt_all, _ = AttentionContactPlanner.decode(out, points, occ_threshold=-1.0)
                 valid = torch.where(self.hy_fresh.unsqueeze(-1), torch.sigmoid(out["occ_logit"]) > h["on"], self.hy_valid)
                 tgt = tgt_all * valid.unsqueeze(-1)
-            else:  # (evaluation scripts: no collection loop advances it)
+            else:  # (evaluation scripts: no collection loop advances it; an env whose episode restarted since the last call starts with every body closed)
+                length = self.unwrapped.episode_length_buf
+                last = getattr(self, "_hy_eval_len", None)
+                if last is not None:
+                    e = (length < last).unsqueeze(-1)
+                    self.hy_state = (self.hy_state[0] & ~e, self.hy_state[1] * ~e)
+                self._hy_eval_len = length.clone()
                 tgt, valid, self.hy_state = AttentionContactPlanner.decode_hysteresis(out, points, self.hy_state, h["on"], h["off"], h["k"])
         else:
             tgt, valid = AttentionContactPlanner.decode(out, points, occ_threshold=self.planner_occ_threshold)
@@ -923,7 +929,8 @@ class ACPRunner:
                         if self.sim_steps % (self.N * 50) == 0:
                             print(f"[planb check] frozen mask mismatch {dm:.4f}, max pos diff {dw:.2e}", flush=True)
             planned1 = None  # the planner's world targets at the end state S1: the frozen landing targets and the reward sync read them
-            if self.planner is not None and (self.frozen_surface or (self.env_reward and self.eta()[1] > 0)):
+            # (with the hysteresis at every step: it advances there, and the replay's hysteresis field must follow the real rollout)
+            if self.planner is not None and (self.frozen_surface or self.hyst is not None or (self.env_reward and self.eta()[1] > 0)):
                 planned1 = self.planner_targets_world(obs1, extras1["observations"]["planner"])
             if self.frozen_surface and planned1 is not None:  # advanced at every step of every stage with a planner (until 2026-12-02 only inside the reward sync,
                 # which Stage 3 never runs: its buffer held no frozen targets)
