@@ -918,7 +918,7 @@ class ACPRunner:
                     if env_frz is not None:
                         dm = (env_frz[1] != self.frzr[1]).float().mean().item()
                         dw = ((env_frz[0] - self.frzr[0]).abs() * self.frzr[1].unsqueeze(-1)).max().item()
-                        stats.setdefault("planb_check_mask", []).append(torch.tensor(dm)), stats.setdefault("planb_check_pos", []).append(torch.tensor(dw))
+                        stats.setdefault("planb_check_mask", []).append(torch.tensor(dm, device=self.device)), stats.setdefault("planb_check_pos", []).append(torch.tensor(dw, device=self.device))
                         if self.sim_steps % (self.N * 50) == 0:
                             print(f"[planb check] frozen mask mismatch {dm:.4f}, max pos diff {dw:.2e}", flush=True)
             planned1 = None  # the planner's world targets at the end state S1: the frozen landing targets and the reward sync read them
