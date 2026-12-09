@@ -1,6 +1,6 @@
 # 第一、二阶段奖励：现状和"指令版接触三项"对齐方案（2026-12-09）
 
-状态：**提议，待用户确认**。属于方案乙（`stage2_fix_12_9_plan.md`）第 5 节的替代写法。
+状态：**已确认（12-09）：采用对齐方案；commanded_contact_label 权重 2.5（三个阶段相同）；第一阶段 track_contact_target、contact_target_dist 删去。** 实现计划见 `stage2_fix_12_9_plan.md`，二者有出入时以它为准。
 数据来源：`rp1AcpStage2V1_PlannerPretrain-G1-C` 的 `params/env.yaml`。第一、二阶段的环境配置相同，第二阶段的退火权重由 runner 的 `ACPMDP.weights(eta_rew)` 施加。
 
 记号：
