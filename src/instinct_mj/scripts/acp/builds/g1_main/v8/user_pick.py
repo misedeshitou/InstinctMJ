@@ -7,6 +7,8 @@ What (``dataset`` field of metadata.yaml; KEEP lists the clips kept, a dataset n
   kept terrain entry uses them); terrain_id values are unchanged.
 - In each changed dataset the kept clip weights are scaled by (seconds before) / (seconds after, trims included), so the dataset keeps its
   time share, as in v5 / v7.
+- Then SHARE_MOVE moves SHARE_MOVE[2] of the total time share (sum of weight x seconds) from dataset SHARE_MOVE[0] to SHARE_MOVE[1]
+  (ladder_climbing -> stairs, 4 points; user, 2026-12-10); the total is unchanged.
 
     bash: python -m instinct_mj.scripts.acp.builds.g1_main.v8.user_pick
 """
@@ -34,6 +36,7 @@ KEEP = {
 }  # fmt: skip
 TRIM = ("climb_76_00", "climb_94_00")
 TRIM_SECONDS = 6.0
+SHARE_MOVE = ("ladder_climbing", "stairs", 0.04)
 
 
 def _stem(e) -> str:
@@ -91,6 +94,16 @@ def main() -> None:
             e["weight"] = float(e["weight"]) * scale
         n0 = sum(e["dataset"] == ds for e in motions)
         lines.append(f"- {ds}: {n0} -> {len(after)} clips ({before[ds]:.1f} s -> {sa:.1f} s), kept weight x{scale:.4f}")
+    src, dst, d = SHARE_MOVE
+    ws = {e["motion_file"]: float(e["weight"]) * _seconds(root, e["motion_file"]) for e in keep}
+    total = sum(ws.values())
+    share = {ds: sum(ws[e["motion_file"]] for e in keep if e["dataset"] == ds) / total for ds in (src, dst)}
+    if share[src] <= d:
+        raise SystemExit(f"{src} share {share[src]:.4f} <= {d}")
+    for e in keep:
+        if e["dataset"] in (src, dst):
+            e["weight"] = float(e["weight"]) * ((share[src] - d) / share[src] if e["dataset"] == src else (share[dst] + d) / share[dst])
+    lines.append(f"- time share {src} {share[src]:.4f} -> {share[src] - d:.4f}, {dst} {share[dst]:.4f} -> {share[dst] + d:.4f}")
     removed = []
     for e in drop:
         for suf in (".npz", ".contacts.npz"):
