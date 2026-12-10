@@ -35,7 +35,7 @@ KEEP = {
                         "posts_stretch_14_26_44_26_14cm"),
 }  # fmt: skip
 TRIM = ("climb_76_00", "climb_94_00")
-TRIM_SECONDS = 6.0
+TRIM_SECONDS = 7.0
 SHARE_MOVE = ("ladder_climbing", "stairs", 0.04)
 
 
