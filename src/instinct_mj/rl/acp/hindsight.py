@@ -6,9 +6,12 @@ import math
 
 import torch
 
+from .robot_profile import CONTACT_BODIES
+
 
 LABEL_MIN_SEGMENT = 10
-"""Contact segments shorter than this many steps are dropped (Table S5)."""
+"""Contact segments shorter than this many steps are dropped (Table S5); the feet use ``planb.hs_foot_min()`` (``ACP_HS_FOOT_MIN``, default the same 10)."""
+FOOT_BODIES = tuple(i for i, n in enumerate(CONTACT_BODIES) if n.endswith("_foot"))
 LABEL_HORIZON = 75
 """Lookahead [steps] of the next contact onset (Table S5: 1.5 s)."""
 
@@ -23,6 +26,7 @@ def label_episode(
     horizon: int = LABEL_HORIZON,
     footprint: tuple[tuple[float, float], tuple[float, float]] | None = None,
     hold_fallback: bool | None = None,
+    foot_min_segment: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """contact_force_z (T, 9), body_pos_w (T, 9, 3), base_pos_w (T, 3), base_yaw (T,), all at 50 Hz. ``contact_force_z`` is the vertical contact force [N] (paper: Fz > 1 N);
     with ``contact_detect = "sdf"`` the runner passes 2 x the contact indicator ``d_b < d_on_b`` of the same signed-distance function the env rewards use, which exceeds the
@@ -31,21 +35,27 @@ def label_episode(
     Returns target_pos (T, 9, 3) in the gravity-aligned, yaw-rotated, base-centered frame of each step and
     target_flag (T, 9). The target of step t is the position at the first contact onset in (t, t + horizon] if inside the footprint; else, with
     ``hold_fallback`` (plan B, ``ACP_CONTACT_HOLD``), the position at the onset of the kept contact segment the body is in at t, if inside the
-    footprint. ``footprint`` / ``hold_fallback`` None: the switches of this process (``tasks/acp/planb.py``)."""
+    footprint. A contact segment counts if it lasts ``min_segment`` steps, ``foot_min_segment`` for the feet (``ACP_HS_FOOT_MIN``).
+    ``footprint`` / ``hold_fallback`` / ``foot_min_segment`` None: the switches of this process (``tasks/acp/planb.py``)."""
     from instinct_mj.tasks.acp import planb
 
     if footprint is None:
         footprint = planb.footprint()
     if hold_fallback is None:
         hold_fallback = planb.contact_hold()
+    if foot_min_segment is None:
+        foot_min_segment = planb.hs_foot_min()
     T, nb = contact_force_z.shape
     dev = contact_force_z.device
     contact = contact_force_z.abs() > force_threshold
-    # drop contact segments shorter than ``min_segment`` steps
+    # drop contact segments shorter than ``min_segment`` steps (``foot_min_segment`` for the feet)
+    min_len = torch.full((nb,), min_segment, dtype=torch.long, device=dev)
+    if nb == len(CONTACT_BODIES):
+        min_len[list(FOOT_BODIES)] = foot_min_segment
     prev = torch.cat([torch.zeros_like(contact[:1]), contact[:-1]])
     run_id = torch.cumsum((contact & ~prev).long(), dim=0) * contact  # 0 = no contact
     counts = torch.zeros(T + 1, nb, dtype=torch.long, device=dev).scatter_add_(0, run_id, torch.ones_like(run_id))
-    keep = contact & (counts.gather(0, run_id) >= min_segment)
+    keep = contact & (counts.gather(0, run_id) >= min_len)
     onset = keep & ~torch.cat([torch.zeros_like(keep[:1]), keep[:-1]])
     # next onset strictly after t: reverse cumulative min over the onset indices
     idx = torch.arange(T, device=dev)[:, None].expand(T, nb)

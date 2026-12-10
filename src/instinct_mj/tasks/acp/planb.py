@@ -95,14 +95,26 @@ def frozen_memory() -> int:
     return int(v)
 
 
+def hs_foot_min() -> int:
+    """``ACP_HS_FOOT_MIN``: shortest contact segment [steps] of the FEET that counts in the hindsight labels (``rl/acp/hindsight.py``); the knees,
+    pelvis, elbows and hands keep ``LABEL_MIN_SEGMENT`` = 10 (paper Table S5). Unset = 10 (paper); 4 = the foot minimum of the dataset labels
+    (``label_contacts.MIN_DURATION_FOOT`` = 0.08 s), so that the short stair footfalls of the S1 targets are not dropped (user 2026-12-10).
+    Independent of ``ACP_PLANB``."""
+    v = os.environ.get("ACP_HS_FOOT_MIN")
+    return 10 if v is None or not v.strip() else int(v)
+
+
 def config() -> dict:
     """The switches of this process as a plain dict (lists, numbers, None): recorded in the runner checkpoints and the planner pretraining outputs."""
     return {"contact_hold": contact_hold(), "footprint": [list(b) for b in footprint()], "planner_scan_wide": planner_scan_wide(),
-            "cmd_perturb": cmd_perturb(), "contact_terms": contact_terms(), "hysteresis": planner_hysteresis(), "frozen_memory": frozen_memory()}
+            "cmd_perturb": cmd_perturb(), "contact_terms": contact_terms(), "hysteresis": planner_hysteresis(), "frozen_memory": frozen_memory(),
+            "hs_foot_min": hs_foot_min()}
 
 
-PLANNER_KEYS = ("planner_scan_wide", "footprint", "contact_hold")
-"""The switches a trained planner depends on: its input scan and the footprint / fallback of the hindsight labels it was trained on."""
+PLANNER_KEYS = ("planner_scan_wide", "footprint", "contact_hold", "hs_foot_min")
+"""The switches a trained planner depends on: its input scan and the footprint / fallback / foot minimum of the hindsight labels it was trained on."""
+RECORDED_DEFAULTS = {"hs_foot_min": 10}
+"""The value of a switch that a recording made before the switch existed does not hold."""
 
 
 def check_planner(recorded: dict | None, what: str) -> None:
@@ -112,12 +124,13 @@ def check_planner(recorded: dict | None, what: str) -> None:
         print(f"[planb] {what}: no recorded plan-B switches (trained before 2026-12-10); assuming they match {summary()}", flush=True)
         return
     cur = config()
-    diff = {k: (recorded.get(k), cur[k]) for k in PLANNER_KEYS if recorded.get(k) != cur[k]}
+    rec = {k: recorded.get(k, RECORDED_DEFAULTS.get(k)) for k in PLANNER_KEYS}
+    diff = {k: (rec[k], cur[k]) for k in PLANNER_KEYS if rec[k] != cur[k]}
     if diff:
         raise ValueError(f"{what}: trained with other plan-B switches than this process, (recorded, now): {diff}. Set ACP_PLANB / ACP_PLANNER_SCAN / "
-                         "ACP_FOOTPRINT / ACP_CONTACT_HOLD as for its training, or retrain the planner.")
+                         "ACP_FOOTPRINT / ACP_CONTACT_HOLD / ACP_HS_FOOT_MIN as for its training, or retrain the planner.")
 
 
 def summary() -> str:
     return (f"[planb] contact_hold={contact_hold()} footprint={footprint()} planner_scan_wide={planner_scan_wide()} cmd_perturb={cmd_perturb()} "
-            f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()}")
+            f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()} hs_foot_min={hs_foot_min()}")
