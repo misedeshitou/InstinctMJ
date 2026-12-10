@@ -3,6 +3,11 @@
 What (``dataset`` field of metadata.yaml; KEEP lists the clips kept, a dataset not in KEEP is unchanged):
 - ladder_climbing, balance_beams, climbing, stairs, ground_recovery, stepping_stones: keep only the clips in KEEP; gaps unchanged.
 - climb_76_00 and climb_94_00 keep only their first TRIM_SECONDS seconds (motion and contacts sliced along the frame axis).
+- balance_beams: the clips stand still on the beam for 2.9 - 3.8 s before walking; the head is cut so that BEAM_LEAD_SECONDS remain before
+  the pelvis starts to move (horizontal pelvis speed, 5-frame mean, above BEAM_MOVE_SPEED).
+- Missing contact labels at the start: in a clip whose frame 0 has no contact at all, every body whose first contact starts within
+  FILL_MAX_FRAMES frames gets the values of that first labelled frame (flag, position, normal, onset, segment id) copied back to frame 0
+  (49 clips of v7 lose the first 1 - 3 frames this way although the feet are on the ground).
 - Removed motions lose their ``<stem>.npz`` / ``<stem>.contacts.npz``; terrains no motion uses any more are removed (files deleted unless a
   kept terrain entry uses them); terrain_id values are unchanged.
 - In each changed dataset the kept clip weights are scaled by (seconds before) / (seconds after, trims included), so the dataset keeps its
@@ -36,6 +41,9 @@ KEEP = {
 }  # fmt: skip
 TRIM = ("climb_76_00", "climb_94_00")
 TRIM_SECONDS = 7.0
+BEAM_LEAD_SECONDS = 0.5
+BEAM_MOVE_SPEED = 0.2
+FILL_MAX_FRAMES = 5
 SHARE_MOVE = ("ladder_climbing", "stairs", 0.04)
 
 
@@ -52,16 +60,50 @@ def _seconds(root: str, motion_file: str) -> float:
         return len(z["joint_pos"]) / float(z["framerate"])
 
 
-def _trim(path: str, frames: int) -> int:
+def _trim(path: str, frames: int, start: int = 0) -> int:
+    """Keep frames [start, frames) of every per-frame array; returns the frame count before."""
     with np.load(path, allow_pickle=False) as z:
         d = {k: z[k] for k in z.files}
     t = len(d["joint_pos"] if "joint_pos" in d else d["contact_flag"])
-    if frames >= t:
-        raise SystemExit(f"{path}: {t} frames, nothing to trim to {frames}")
-    d = {k: (v[:frames] if v.ndim and len(v) == t else v) for k, v in d.items()}
+    if frames > t or (start == 0 and frames >= t) or start >= frames:
+        raise SystemExit(f"{path}: {t} frames, cannot keep [{start}, {frames})")
+    d = {k: (v[start:frames] if v.ndim and len(v) == t else v) for k, v in d.items()}
     os.unlink(path)  # never write through a hard link shared with the parent
     np.savez(path, **d)
     return t
+
+
+def _beam_start(path: str) -> int:
+    with np.load(path, allow_pickle=False) as z:
+        fr, p = float(z["framerate"]), z["base_pos_w"]
+    v = np.r_[0.0, np.linalg.norm(np.diff(p[:, :2], axis=0), axis=1) * fr]
+    mv = np.where(np.convolve(v, np.ones(5) / 5, "same") > BEAM_MOVE_SPEED)[0]
+    if not len(mv):
+        raise SystemExit(f"{path}: the pelvis never moves")
+    return max(0, int(mv[0]) - int(round(BEAM_LEAD_SECONDS * fr)))
+
+
+def _fill_start_contacts(path: str) -> list[str]:
+    """Copy each body's first labelled contact frame back to frame 0 when frame 0 has no contact at all."""
+    with np.load(path, allow_pickle=False) as z:
+        d = {k: z[k] for k in z.files}
+    f = d["contact_flag"]
+    if f[0].any():
+        return []
+    done = []
+    for b in range(f.shape[1]):
+        if not f[:, b].any():
+            continue
+        k = int(np.argmax(f[:, b]))
+        if k > FILL_MAX_FRAMES:
+            continue
+        for key in ("contact_flag", "contact_pos_w", "contact_normal_w", "onset_pos_w", "contact_segment_id"):
+            d[key][:k, b] = d[key][k, b]
+        done.append(f"{d['body_names'][b]}:{k}")
+    if done:
+        os.unlink(path)
+        np.savez(path, **d)
+    return done
 
 
 def main() -> None:
@@ -86,6 +128,20 @@ def main() -> None:
             if tc != t:
                 raise SystemExit(f"{_stem(e)}: motion {t} frames, contacts {tc}")
             lines.append(f"- `{_stem(e)}`: first {frames} of {t} frames kept ({TRIM_SECONDS:.1f} s)")
+        if e["dataset"] == "balance_beams":
+            mp = os.path.join(root, e["motion_file"])
+            s0 = _beam_start(mp)
+            with np.load(mp, allow_pickle=False) as z:
+                t, fr = len(z["joint_pos"]), float(z["framerate"])
+            _trim(mp, t, s0)
+            _trim(mp[:-4] + ".contacts.npz", t, s0)
+            lines.append(f"- `{_stem(e)}`: first {s0} frames ({s0 / fr:.2f} s of standing) cut, {t - s0} frames kept")
+    filled = []
+    for e in keep:
+        got = _fill_start_contacts(os.path.join(root, e["motion_file"][:-4] + ".contacts.npz"))
+        if got:
+            filled.append(f"`{_stem(e)}` ({', '.join(got)})")
+    lines.append(f"- frame-0 contacts filled in {len(filled)} clips (body:first labelled frame): " + "; ".join(filled))
     for ds in KEEP:
         after = [e for e in keep if e["dataset"] == ds]
         sa = sum(_seconds(root, e["motion_file"]) for e in after)
