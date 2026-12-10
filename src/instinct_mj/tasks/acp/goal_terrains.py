@@ -622,6 +622,7 @@ def goal_v_max_override() -> float:
     raw = os.environ.get("ACP_S3_VMAX", "").strip().lower()
     return 0.0 if raw in ("", "0", "off", "false", "no") else float(raw)
 
+
 class GoalArenaTables:
     """Per-tile sampling data on the device: patches, headings and the style / termination masks."""
 
