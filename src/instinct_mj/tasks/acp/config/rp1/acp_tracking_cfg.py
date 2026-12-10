@@ -31,7 +31,9 @@ from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as
 # v8 (12-10) = v7 cut to the clips the user picked (ladder 4, beams 3 with 0.5 s of standing, climbing 5 with climb_76_00 / climb_94_00 at 7 s,
 # stairs 4, ground_recovery 3, stepping_stones 9, gaps 39) + walking (2 LAFAN1 stand-walk-stand clips on flat ground, 6 %), frame-0 contacts
 # filled; ladder -> stairs 4 points of time share (69 clips).
-MOTION_FOLDER = "~/Datasets/sets/g1_main/v8"
+# v9 (12-10) = v8 with the walking clips starting 0.5 s before the walk and climb_58_00 (1.7 s pause on the box) replaced by
+# climb_58_02 (69 clips).
+MOTION_FOLDER = "~/Datasets/sets/g1_main/v9"
 
 
 def motion_folder() -> str:
