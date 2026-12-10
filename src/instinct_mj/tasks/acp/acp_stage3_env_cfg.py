@@ -103,6 +103,12 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         "goal_progress": RewTermCfg(func=goal_mdp.goal_progress, weight=goal_mdp.progress_weight(),
                                     params={"command_name": acp_cfg.GOAL_COMMAND, "gamma": goal_mdp.progress_gamma()}),
     })  # fmt: skip
+    # 2026-12-10: dead-zone joint-speed penalty of the goal envs (yzq's ``--w_qdx``; ``ACP_S3_QDX=<weight>[,<qd_soft>]``, default off: no term)
+    qdx_w, qdx_soft = goal_mdp.qd_excess_cfg()
+    if qdx_w > 0:
+        rewards["qd_excess"] = RewTermCfg(func=goal_mdp.qd_excess, weight=-qdx_w, params={
+            "command_name": acp_cfg.GOAL_COMMAND, "qd_soft": qdx_soft, "knee": goal_mdp.QD_EXCESS_KNEE,
+            "asset_cfg": SceneEntityCfg("robot", joint_names=acp_cfg.ACTION_JOINT_NAMES)})
     return rewards
 
 

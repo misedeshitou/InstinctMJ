@@ -495,6 +495,40 @@ def progress_gamma() -> float:
     return g
 
 
+QD_EXCESS_SOFT = 8.0
+"""Default dead zone [rad/s] of ``qd_excess`` (``ACP_S3_QDX=<weight>,<qd_soft>``). G1 references (g1_main/v7, moving frames): knee p99 9.4,
+hip pitch 7.1 rad/s; at 8 rad/s the references pay 0.67 / step at weight 30 and the S3-s30 m10000 goal rollouts 14.3 (2026-12-10). The RP1
+value of yzq's PartyMimic (``--qd_soft``) is 5."""
+QD_EXCESS_KNEE = 5.0
+"""Excess [rad/s] beyond which ``qd_excess`` grows linearly (yzq's ``qd_excess(knee=5)``): a 40 rad/s spike keeps a gradient without swamping the return."""
+
+
+def qd_excess_cfg() -> tuple[float, float]:
+    """(weight, qd_soft) of ``qd_excess`` from ``ACP_S3_QDX=<weight>[,<qd_soft>]`` (unset / 0 / off: (0, default), the term is not added)."""
+    raw = os.environ.get("ACP_S3_QDX", "").strip().lower()
+    if raw in ("", "0", "off", "false", "no"):
+        return 0.0, QD_EXCESS_SOFT
+    w, *soft = raw.split(",")
+    w, soft = float(w), float(soft[0]) if soft else QD_EXCESS_SOFT
+    if w < 0 or soft < 0:
+        raise ValueError(f"ACP_S3_QDX: weight and qd_soft are magnitudes (got {raw!r}); the term enters with weight -<weight>")
+    return w, soft
+
+
+def huber_excess(x: torch.Tensor, knee: float) -> torch.Tensor:
+    """x^2 up to ``knee``, 2 knee x - knee^2 beyond (C1)."""
+    return torch.where(x <= knee, x.square(), 2.0 * knee * x - knee * knee)
+
+
+def qd_excess(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND, qd_soft: float = QD_EXCESS_SOFT, knee: float = QD_EXCESS_KNEE,
+              asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """Goal envs, every terrain (2026-12-10, yzq's PartyMimic ``--w_qdx``, ABLATIONS A.50-A.55): mean_j h(|qd_j| - qd_soft) over the action
+    joints, h = :func:`huber_excess`. A goal env has no reference to pace it: the Stage 3 policy moved its joints 2-5x faster than the references
+    (p99 of the moving frames) and 1 % of its steps were over the URDF limit, which ``dof_vel_limits`` (clamped at 1 per joint) does not resist."""
+    qd = env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids]
+    return huber_excess((qd.abs() - qd_soft).clamp(min=0.0), knee).mean(-1) * _goal_term(env, command_name).is_goal.float()
+
+
 def goal_progress(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND, gamma: float = PROGRESS_GAMMA) -> torch.Tensor:
     """Goal envs, every terrain: the progress ``gamma phi(s') - phi(s)`` of the 3D distance to the goal over the step,
     ``phi = clamp(1 - d3 / d_ref, 0, 1)`` (``d_ref``: the spawn -> goal distance of the env's tile, ``GoalArenaTables.progress_ref``).

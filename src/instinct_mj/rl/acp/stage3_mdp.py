@@ -42,7 +42,7 @@ REF_ONLY_TERMS = (
 )  # fmt: skip
 """Reward terms of the reference-following envs (masked off on the goal-reaching envs; the planned-contact term is on all envs when
 evaluated with the planner targets)."""
-GOAL_TERMS = ("move2goal", "standatgoal", "flat_orientation", "stumbling", "slippage", "ang_vel_xy", "arm_posture", "goal_progress")
+GOAL_TERMS = ("move2goal", "standatgoal", "flat_orientation", "stumbling", "slippage", "ang_vel_xy", "arm_posture", "goal_progress", "qd_excess")
 """Reward terms of the goal-reaching envs (masked off on the reference envs)."""
 
 
@@ -127,6 +127,8 @@ class ACPStage3MDP(ACPMDP):
         self.tau = dict(dist=cfg["goal_soft_tau_dist"], speed=cfg["goal_soft_tau_speed"], height=cfg["goal_soft_tau_height"], angle=cfg["goal_soft_tau_angle"])
         gw = env.reward_manager.get_term_cfg
         self.gp = {n: gw(n).params for n in ("move2goal", "standatgoal", "slippage", "goal_progress")}
+        if "qd_excess" in self.w:  # (``ACP_S3_QDX``; absent by default)
+            self.gp["qd_excess"] = gw("qd_excess").params
         self.arm_q = [torch.tensor(ids, device=device) for ids in arm_joint_ids(list(env.scene["robot"].joint_names), self.act_ids.tolist())]
         self.arm_links = [torch.tensor(links, device=device) for links in ARMS]
         self.feet = torch.tensor(list(FEET), device=device)  # (a device tensor: indexing with a Python list copies the indices from the host, not allowed inside a CUDA graph capture)
@@ -210,6 +212,11 @@ class ACPStage3MDP(ACPMDP):
             pp = pel_p if progress_prev is None else progress_prev
             phip = torch.clamp(1.0 - (goal_pos - pp).norm(dim=-1) / ref, 0.0, 1.0)
             t["goal_progress"] = self.gp["goal_progress"]["gamma"] * phi - phip
+        if "qd_excess" in w:  # 2026-12-10: ``goal_mdp.qd_excess`` (yzq's ``--w_qdx``): mean over the action joints of h(|qd| - qd_soft), C1 Huber
+            p = self.gp["qd_excess"]
+            x = (S[5][:, self.act_ids].abs() - p["qd_soft"]).clamp(min=0.0)
+            k = p["knee"]
+            t["qd_excess"] = torch.where(x <= k, x.square(), 2.0 * k * x - k * k).mean(-1)
         return {k: v * w[k] for k, v in t.items()}
 
     def reward_mixed(
