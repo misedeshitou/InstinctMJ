@@ -652,14 +652,33 @@ class PlannerTrainer:
         self.num_updates = state["num_updates"]
 
 
-def load_saved_replay(path: str, device: str, group_names: list[str] | None = None) -> tuple["PartitionedReplay", dict]:
+def load_saved_replay(path: str, device: str, group_names: list[str] | None = None, clip_names: list[str] | None = None,
+                      check_switches: bool = False) -> tuple["PartitionedReplay", dict]:
     """The reference replay saved by ``scripts/acp/pretrain_planner.py collect`` (rings per (group, clip)) as a ``PartitionedReplay`` on
-    ``device``, and the saved dict. ``group_names``: the runner's groups; the saved replay must have the same (its terrain types index them)."""
+    ``device``, and the saved dict. ``group_names`` / ``clip_names``: the runner's groups and clips; the saved replay must have the same
+    (same dataset version: its terrain types and tiles index them). ``check_switches``: its labels must be of this process's plan-B switches
+    (``planb.check_labels``; recorded in the replay since 2026-12-11, else in the ``collect.json`` next to it)."""
+    import json
+    import os
+
     saved = torch.load(path, map_location="cpu", weights_only=False)
     if not saved["rings"]:
         raise SystemExit(f"{path}: no samples (the collection recorded no successful episode; a Stage 1 checkpoint that does not yet finish clips?)")
     if group_names is not None and list(saved["group_names"]) != list(group_names):
         raise ValueError(f"{path}: saved groups {saved['group_names']} != the runner's {group_names} (another dataset?)")
+    if clip_names is not None and list(saved.get("clip_names", [])) != list(clip_names):
+        diff = sorted(set(saved.get("clip_names", [])) ^ set(clip_names))
+        raise ValueError(f"{path}: saved clips differ from the runner's dataset (another dataset version?): {diff[:10]}")
+    if check_switches:
+        from instinct_mj.tasks.acp import planb
+
+        rec = saved.get("planb")
+        side = os.path.join(os.path.dirname(path), "collect.json")
+        if rec is None and os.path.exists(side):
+            with open(side) as f:
+                rec = json.load(f).get("planb")
+        planb.check_labels(rec, path)
+        print(f"[planner] {path}: labels {saved.get('labels', '?')}, plan-B switches match", flush=True)
     cap = max(r["data"]["proprio"].shape[0] for r in saved["rings"])
     proprio_dim = saved["rings"][0]["data"]["proprio"].shape[1]
     replay = PartitionedReplay(cap, cap, device, cap, proprio_dim)

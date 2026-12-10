@@ -111,8 +111,11 @@ def config() -> dict:
             "hs_foot_min": hs_foot_min()}
 
 
-PLANNER_KEYS = ("planner_scan_wide", "footprint", "contact_hold", "hs_foot_min")
-"""The switches a trained planner depends on: its input scan and the footprint / fallback / foot minimum of the hindsight labels it was trained on."""
+PLANNER_KEYS = ("planner_scan_wide", "footprint", "contact_hold")
+"""The switches a trained planner depends on: its input scan and the footprint / fallback of the hindsight labels it was trained on."""
+LABEL_KEYS = ("hs_foot_min",)
+"""Switches that only shape the hindsight labels of new data: a planner loaded under another value works as it is and is trained further on
+the new labels, so ``check_planner`` only warns. Data labelled under another value must not be mixed in: ``check_labels`` (pretraining replay)."""
 RECORDED_DEFAULTS = {"hs_foot_min": 10}
 """The value of a switch that a recording made before the switch existed does not hold."""
 
@@ -124,11 +127,27 @@ def check_planner(recorded: dict | None, what: str) -> None:
         print(f"[planb] {what}: no recorded plan-B switches (trained before 2026-12-10); assuming they match {summary()}", flush=True)
         return
     cur = config()
-    rec = {k: recorded.get(k, RECORDED_DEFAULTS.get(k)) for k in PLANNER_KEYS}
+    rec = {k: recorded.get(k, RECORDED_DEFAULTS.get(k)) for k in PLANNER_KEYS + LABEL_KEYS}
     diff = {k: (rec[k], cur[k]) for k in PLANNER_KEYS if rec[k] != cur[k]}
     if diff:
         raise ValueError(f"{what}: trained with other plan-B switches than this process, (recorded, now): {diff}. Set ACP_PLANB / ACP_PLANNER_SCAN / "
-                         "ACP_FOOTPRINT / ACP_CONTACT_HOLD / ACP_HS_FOOT_MIN as for its training, or retrain the planner.")
+                         "ACP_FOOTPRINT / ACP_CONTACT_HOLD as for its training, or retrain the planner.")
+    ldiff = {k: (rec[k], cur[k]) for k in LABEL_KEYS if rec[k] != cur[k]}
+    if ldiff:
+        print(f"[planb] {what}: trained on labels of other switches, (recorded, now): {ldiff}; its new labels follow this process", flush=True)
+
+
+def check_labels(recorded: dict | None, what: str) -> None:
+    """Raise unless the data ``what`` (a pretraining replay) was labelled under the same label switches as this process (``PLANNER_KEYS`` +
+    ``LABEL_KEYS``): mixed into the replay, data of other switches would teach other labels. ``recorded`` None: raise (unknown)."""
+    if recorded is None:
+        raise ValueError(f"{what}: no recorded plan-B switches (collected before 2026-12-11): cannot check its labels, collect it again")
+    cur = config()
+    keys = PLANNER_KEYS + LABEL_KEYS
+    rec = {k: recorded.get(k, RECORDED_DEFAULTS.get(k)) for k in keys}
+    diff = {k: (rec[k], cur[k]) for k in keys if rec[k] != cur[k]}
+    if diff:
+        raise ValueError(f"{what}: labelled under other plan-B switches than this process, (recorded, now): {diff}")
 
 
 def summary() -> str:

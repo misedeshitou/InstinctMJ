@@ -47,14 +47,15 @@ assert all(CONTACT_BODIES[i].endswith(f) for f, ids in FAMILIES.items() for i in
 # ----------------------------------------------------------------------------------------------------------------------
 # collect
 # ----------------------------------------------------------------------------------------------------------------------
-def save_replay(replay: PartitionedReplay, group_names: list[str], group_datasets: dict, clip_names: list[str], path: str) -> dict:
+def save_replay(replay: PartitionedReplay, group_names: list[str], group_datasets: dict, clip_names: list[str], path: str, meta: dict | None = None) -> dict:
+    """``meta``: stored with the rings (``planb``: the label switches, ``labels``: the label source), checked when a run mixes the replay in."""
     rings = []
     for tt, d in replay.ref_tiles.items():
         for tile, r in d.items():
             if len(r) == 0:
                 continue
             rings.append(dict(type=int(tt), tile=int(tile), data={k: v[: len(r)].cpu() for k, v in r.data.items()}))
-    torch.save(dict(group_names=group_names, group_datasets={g: sorted(v) for g, v in group_datasets.items()}, clip_names=clip_names, rings=rings), path)
+    torch.save(dict(group_names=group_names, group_datasets={g: sorted(v) for g, v in group_datasets.items()}, clip_names=clip_names, rings=rings, **(meta or {})), path)
     per_group = {}
     for ring in rings:
         g = group_names[ring["type"]]
@@ -109,7 +110,8 @@ def collect(args) -> None:
             done += n
             print(f"[collect {split}] {done}/{steps} steps {time.time() - t0:.0f} s | successful episodes {int(sum(stats['rec_episodes']))} "
                   f"samples {int(sum(stats['rec_samples']))} replay {len(runner.replay)}", flush=True)
-        info = save_replay(runner.replay, runner.group_names, runner.group_datasets, clip_names, os.path.join(args.out, f"replay_{split}.pt"))
+        info = save_replay(runner.replay, runner.group_names, runner.group_datasets, clip_names, os.path.join(args.out, f"replay_{split}.pt"),
+                           meta=dict(planb=summary["planb"], labels=args.labels, checkpoint=args.checkpoint))
         info.update(steps=steps, episodes=int(sum(stats["rec_episodes"])), recorded_samples=int(sum(stats["rec_samples"])))
         summary[split] = info
         print(f"[collect {split}] saved {info}", flush=True)

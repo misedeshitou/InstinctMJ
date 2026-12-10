@@ -414,6 +414,7 @@ class ACPRunner:
             self.group_names = sorted(set(groups))
             self.group_datasets = {g: {e.get("dataset", "") for e in motion_files if e.get("group", "") == g} for g in self.group_names}  # metadata ``dataset`` names of a group's clips
             self.clip_group = torch.tensor([self.group_names.index(g) for g in groups], device=device)  # terrain type of a clip (no groups: one type)
+            self.clip_names = [os.path.splitext(os.path.basename(e.get("motion_file", e.get("file", str(i)))))[0] for i, e in enumerate(motion_files)]
             self.planner_trainer = PlannerTrainer(
                 device, lr=c["planner_lr"], planner=self.planner, updates_per_iter=c["planner_updates_per_iter"],
                 batch_size=c["planner_batch"], sub_batches=c["planner_sub_batches"], min_entries=c["planner_min_entries"],
@@ -622,7 +623,7 @@ class ACPRunner:
             return {}
         from .stage2 import load_saved_replay
 
-        replay, _ = load_saved_replay(os.path.expanduser(c["planner_pretrain_replay"]), self.device, self.group_names)
+        replay, _ = load_saved_replay(os.path.expanduser(c["planner_pretrain_replay"]), self.device, self.group_names, self.clip_names, check_switches=True)
         print(f"[planner] pretraining replay {c['planner_pretrain_replay']}: {len(replay)} samples, {c['planner_pretrain_frac']:.0%} of every batch, "
               f"{len(replay) * replay.sample_bytes / 2**30:.2f} GiB", flush=True)
         return dict(pretrain_replay=replay, pretrain_frac=c["planner_pretrain_frac"])
