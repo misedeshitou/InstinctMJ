@@ -15,6 +15,7 @@ and is marked ``# ACP-unspecified``.
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -614,6 +615,13 @@ class GoalArena:
         return GoalArenaTables(self, device)
 
 
+def goal_v_max_override() -> float:
+    """``ACP_S3_VMAX`` [m/s]: cap of the ``move2goal`` speed gate on every tile (unset / 0: the tiles' own caps, 2.0 m/s and 0.8 on stairs).
+    ``move2goal``'s full-pay speed is min(target_speed, cap), so it follows. yzq's PartyMimic A.40: at 2.0 m/s the policy jumps 85 cm boxes and bounds
+    up ladders; 0.8 caps every terrain at walking pace (alone it does not slow the box mounts: that is ``ACP_S3_QDX``)."""
+    raw = os.environ.get("ACP_S3_VMAX", "").strip().lower()
+    return 0.0 if raw in ("", "0", "off", "false", "no") else float(raw)
+
 class GoalArenaTables:
     """Per-tile sampling data on the device: patches, headings and the style / termination masks."""
 
@@ -644,6 +652,9 @@ class GoalArenaTables:
         self.face = col(lambda t: t.face).float()
         self.z_low = col(lambda t: t.z_low).float()
         self.v_max = col(lambda t: t.v_max).float()
+        cap = goal_v_max_override()
+        if cap > 0:  # ``ACP_S3_VMAX`` (2026-12-10, yzq's ``--goal_v_max``): walking pace on every tile (the stair tiles keep min(0.8, cap))
+            self.v_max = self.v_max.clamp(max=cap)
         self.foot, self.stumble, self.slip = col(lambda t: t.foot), col(lambda t: t.stumble), col(lambda t: t.slip)
         self.getup, self.lying, self.heading_any = col(lambda t: t.getup), col(lambda t: t.lying), col(lambda t: t.heading_any)
         self.type_of_tile = to(torch.tensor([i for i, _, _ in flat]))
