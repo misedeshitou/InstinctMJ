@@ -97,11 +97,11 @@ def frozen_memory() -> int:
 
 def hs_foot_min() -> int:
     """``ACP_HS_FOOT_MIN``: shortest contact segment [steps] of the FEET that counts in the hindsight labels (``rl/acp/hindsight.py``); the knees,
-    pelvis, elbows and hands keep ``LABEL_MIN_SEGMENT`` = 10 (paper Table S5). Unset = 10 (paper); 4 = the foot minimum of the dataset labels
-    (``label_contacts.MIN_DURATION_FOOT`` = 0.08 s), so that the short stair footfalls of the S1 targets are not dropped (user 2026-12-10).
+    pelvis, elbows and hands keep ``LABEL_MIN_SEGMENT`` = 10 (paper Table S5). Default 4: the foot minimum of the dataset labels
+    (``label_contacts.MIN_DURATION_FOOT`` = 0.08 s), so that the short stair footfalls of the S1 targets are not dropped; 10 = the paper.
     Independent of ``ACP_PLANB``."""
     v = os.environ.get("ACP_HS_FOOT_MIN")
-    return 10 if v is None or not v.strip() else int(v)
+    return 4 if v is None or not v.strip() else int(v)
 
 
 def config() -> dict:

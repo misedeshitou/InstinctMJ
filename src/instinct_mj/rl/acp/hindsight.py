@@ -10,7 +10,7 @@ from .robot_profile import CONTACT_BODIES
 
 
 LABEL_MIN_SEGMENT = 10
-"""Contact segments shorter than this many steps are dropped (Table S5); the feet use ``planb.hs_foot_min()`` (``ACP_HS_FOOT_MIN``, default the same 10)."""
+"""Contact segments shorter than this many steps are dropped (Table S5); the feet use ``planb.hs_foot_min()`` (``ACP_HS_FOOT_MIN``, default 4)."""
 FOOT_BODIES = tuple(i for i, n in enumerate(CONTACT_BODIES) if n.endswith("_foot"))
 LABEL_HORIZON = 75
 """Lookahead [steps] of the next contact onset (Table S5: 1.5 s)."""
