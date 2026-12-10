@@ -14,6 +14,11 @@ What (``dataset`` field of metadata.yaml; KEEP lists the clips kept, a dataset n
   time share, as in v5 / v7.
 - Then SHARE_MOVE moves SHARE_MOVE[2] of the total time share (sum of weight x seconds) from dataset SHARE_MOVE[0] to SHARE_MOVE[1]
   (ladder_climbing -> stairs, 4 points; user, 2026-12-10); the total is unchanged.
+- New category ``walking`` (user, 2026-12-10: no flat walking / standing in the set): two stand -> walk -> stand segments of the LAFAN1
+  G1 retargeting (WALK_SRC, Unitree CSV: root pos, root quat x y z w, 29 joints, 30 fps), resampled to 50 Hz (linear; slerp for the
+  root), the 23 joints of the set taken by name, start moved to x = y = 0, each on its own flat box (top z = 0, 1.5 m around the path).
+  Contacts by ``label_contacts`` (defaults, --robot g1). Clip weight so walking has WALK_SHARE of the time share; the other categories
+  keep their relative shares (each x (1 - WALK_SHARE)).
 
     bash: python -m instinct_mj.scripts.acp.builds.g1_main.v8.user_pick
 """
@@ -44,6 +49,12 @@ TRIM_SECONDS = 7.0
 BEAM_LEAD_SECONDS = 0.5
 BEAM_MOVE_SPEED = 0.2
 FILL_MAX_FRAMES = 5
+WALK_SRC = "/data/miku/miku_lib/miku_lafan_g1"
+WALK_SEGS = {  # stem: (LAFAN clip, start s, end s); picked from the previews of 2026-12-10 (A: slow, straight; C: brisk, 53 deg turn)
+    "lafan1_walk1_subject1_0027_0113": ("walk1_subject1", 2.7, 11.3),
+    "lafan1_walk1_subject2_2068_2122": ("walk1_subject2", 206.8, 212.2),
+}
+WALK_SHARE = 0.06
 SHARE_MOVE = ("ladder_climbing", "stairs", 0.04)
 
 
@@ -106,6 +117,48 @@ def _fill_start_contacts(path: str) -> list[str]:
     return done
 
 
+def _add_walks(root: str, meta: dict) -> list[str]:
+    import json
+
+    import trimesh
+    from scipy.spatial.transform import Rotation, Slerp
+
+    names_in = json.load(open(os.path.join(WALK_SRC, "meta.json"), encoding="utf-8"))["joint_names"]
+    ref = meta["motion_files"][0]["motion_file"]
+    with np.load(os.path.join(root, ref), allow_pickle=False) as z:
+        names, fps = [str(n) for n in z["joint_names"]], float(z["framerate"])
+    cols = [names_in.index(n) for n in names]
+    tid = max(int(t["terrain_id"]) for t in meta["terrains"]) + 1
+    out = []
+    for stem, (clip, t0, t1) in WALK_SEGS.items():
+        a = np.loadtxt(os.path.join(WALK_SRC, "raw", "g1", clip + ".csv"), delimiter=",")
+        tin = np.arange(len(a)) / 30.0
+        t = np.arange(t0, t1, 1.0 / fps)
+        pos = np.stack([np.interp(t, tin, a[:, k]) for k in range(3)], 1)
+        q = Slerp(tin, Rotation.from_quat(a[:, 3:7]))(t).as_quat()[:, [3, 0, 1, 2]]  # x y z w -> w x y z
+        q *= np.where(q[:, :1] < 0, -1.0, 1.0)
+        jp = np.stack([np.interp(t, tin, a[:, 7 + c]) for c in cols], 1)
+        pos[:, :2] -= pos[0, :2]
+        mf = f"motions/{stem}.npz"
+        np.savez(os.path.join(root, mf), framerate=np.float64(fps), joint_names=np.array(names), base_pos_w=pos.astype(np.float32),
+                 base_quat_w=q.astype(np.float32), joint_pos=jp.astype(np.float32))
+        lo, hi = pos[:, :2].min(0) - 1.5, pos[:, :2].max(0) + 1.5
+        g = [{"name": "primitive_0", "type": "box", "size": [float((hi[0] - lo[0]) / 2), float((hi[1] - lo[1]) / 2), 0.05],
+              "pos": [float((hi[0] + lo[0]) / 2), float((hi[1] + lo[1]) / 2), -0.05], "quat": [1.0, 0.0, 0.0, 0.0]}]
+        gp, sp = f"terrains/flat_lafan1_{tid:04d}.geoms.yaml", f"terrains/flat_lafan1_{tid:04d}.stl"
+        with open(os.path.join(root, gp), "w", encoding="utf-8") as f:
+            yaml.safe_dump(g, f, sort_keys=False)
+        mesh = trimesh.creation.box(extents=2 * np.asarray(g[0]["size"]))
+        mesh.apply_translation(g[0]["pos"])
+        mesh.export(os.path.join(root, sp))
+        meta["terrains"].append({"terrain_id": tid, "terrain_file": sp, "terrain_geoms": gp})
+        meta["motion_files"].append({"motion_file": mf, "terrain_id": tid, "group": "LAFAN1 · 平地行走", "dataset": "walking",
+                                     "category": "walking", "weight": 1.0})
+        out.append(f"- walking `{stem}`: LAFAN1 `{clip}` {t0:.1f} - {t1:.1f} s, {len(t)} frames, flat terrain {tid}")
+        tid += 1
+    return out
+
+
 def main() -> None:
     root = ds_guard.begin(PARENT, TARGET, __file__, sys.argv[1:])
     mpath = os.path.join(root, "metadata.yaml")
@@ -160,6 +213,17 @@ def main() -> None:
         if e["dataset"] in (src, dst):
             e["weight"] = float(e["weight"]) * ((share[src] - d) / share[src] if e["dataset"] == src else (share[dst] + d) / share[dst])
     lines.append(f"- time share {src} {share[src]:.4f} -> {share[src] - d:.4f}, {dst} {share[dst]:.4f} -> {share[dst] + d:.4f}")
+    meta["motion_files"] = keep
+    lines += _add_walks(root, meta)
+    walk = [e for e in meta["motion_files"] if e["dataset"] == "walking"]
+    other = [e for e in meta["motion_files"] if e["dataset"] != "walking"]
+    t_other = sum(float(e["weight"]) * _seconds(root, e["motion_file"]) for e in other)
+    s_walk = sum(_seconds(root, e["motion_file"]) for e in walk)
+    w = WALK_SHARE / (1.0 - WALK_SHARE) * t_other / s_walk
+    for e in walk:
+        e["weight"] = w
+    lines.append(f"- walking: {len(walk)} clips, {s_walk:.1f} s, clip weight {w:.4f} (time share {WALK_SHARE:.2f})")
+    keep = meta["motion_files"]
     removed = []
     for e in drop:
         for suf in (".npz", ".contacts.npz"):
@@ -188,6 +252,17 @@ def main() -> None:
         f.write("\n".join(lines) + "\n")
         f.write(f"- motions {len(motions)} -> {len(keep)}, terrains {len(old_t)} -> {len(meta['terrains'])}, files removed {len(removed)}\n\n")
         f.write("## removed motions\n\n" + "\n".join(f"- `{_stem(e)}` ({e['dataset']})" for e in drop) + "\n")
+    import subprocess
+
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="")
+    subprocess.run([sys.executable, "-m", "instinct_mj.scripts.acp.label_contacts", "--dataset", root, "--robot", "g1"], check=True, env=env,
+                   stdout=subprocess.DEVNULL)
+    for e in meta["motion_files"]:
+        if e["dataset"] == "walking":
+            cp = os.path.join(root, e["motion_file"][:-4] + ".contacts.npz")
+            if not os.path.exists(cp):
+                raise SystemExit(f"no contacts for {e['motion_file']}")
+            _fill_start_contacts(cp)
     print("\n".join(lines))
     print(f"motions {len(motions)} -> {len(keep)}, terrains {len(old_t)} -> {len(meta['terrains'])}, {len(removed)} files removed")
     ds_guard.end(TARGET)
