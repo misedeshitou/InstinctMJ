@@ -58,12 +58,15 @@ imagination must use ``planner_trainer.planner`` under ``torch.no_grad``).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 from .hindsight import LABEL_HORIZON, LABEL_MIN_SEGMENT, HindsightReplay, episode_success_goal, episode_success_reference, label_episode
 from .planner import HANDS, NUM_BODIES, NUM_POINTS, PROPRIO_DIM, AttentionContactPlanner, GOAL_DIM, planner_loss
+from .robot_profile import CONTACT_BODIES
 
 # Table S5 / S4 constants
 MAX_EPISODE_STEPS = 500  # the paper's record length (10 s), the default of ``EpisodeRecorder``; the runner passes its own
@@ -103,6 +106,14 @@ class Episode:
     truncated: bool = False
     """The episode ran on past the stored segment (``num_steps > max_steps`` of the recorder): the last steps of the segment cannot be
     labelled, their next contact onset may lie beyond it (``label_episode_samples`` drops them)."""
+    cmd_pos: torch.Tensor | None = None
+    """(L, 9, 3) contact targets the env gave the tracker at every step (base-yaw frame of the estimated pose), recorder ``record_command``."""
+    cmd_flag: torch.Tensor | None = None
+    """(L, 9) validity of ``cmd_pos``."""
+    ref_flag: torch.Tensor | None = None
+    """(L, 9) instantaneous reference contact flags, recorder ``record_reference`` (strict success)."""
+    ref_pos: torch.Tensor | None = None
+    """(L, 9, 3) world reference contact points of ``ref_flag``."""
 
     @property
     def success(self) -> bool:
@@ -121,10 +132,15 @@ class Episode:
             return self
         L = self.near_idx
         # a deliberate cut inside the record (paper: the steps after reaching the goal are not supervised), not a truncation
-        return Episode(**{**self.__dict__, "truncated": False, **{k: getattr(self, k)[:L] for k in _STEP_KEYS}})
+        return Episode(**{**self.__dict__, "truncated": False, **{k: getattr(self, k)[:L] for k in self.step_keys()}})
+
+    def step_keys(self) -> tuple[str, ...]:
+        """The per-step fields this episode holds (the optional ones only when recorded)."""
+        return _STEP_KEYS + tuple(k for k in _OPT_STEP_KEYS if getattr(self, k) is not None)
 
 
 _STEP_KEYS = ("proprio", "goal", "points", "contact_force_z", "body_pos_w", "pelvis_pos_w", "pelvis_yaw")
+_OPT_STEP_KEYS = ("cmd_pos", "cmd_flag", "ref_flag", "ref_pos")
 
 
 def goal_quality(work: float, init_xy: float) -> float:
@@ -145,7 +161,10 @@ class EpisodeRecorder:
         label = NUM_BODIES + NUM_BODIES * 3 + 3 + 1
         return stored * torch.empty((), dtype=store_dtype).element_size() + label * 4
 
-    def __init__(self, num_envs: int, device: str = "cpu", max_steps: int = MAX_EPISODE_STEPS, store_dtype: torch.dtype = torch.float16, proprio_dim: int = PROPRIO_DIM):
+    def __init__(self, num_envs: int, device: str = "cpu", max_steps: int = MAX_EPISODE_STEPS, store_dtype: torch.dtype = torch.float16, proprio_dim: int = PROPRIO_DIM,
+                 record_command: bool = False, record_reference: bool = False):
+        """``record_command``: also store the env's contact command of every step (``planner_label_source`` "command");
+        ``record_reference``: also store the instantaneous reference contacts (``planner_strict_success``)."""
         self.N, self.T, self.device = num_envs, max_steps, device
         f32 = dict(dtype=torch.float32, device=device)
         sd = dict(dtype=store_dtype, device=device)
@@ -166,6 +185,10 @@ class EpisodeRecorder:
         self.near_idx = torch.full((num_envs,), -1, dtype=torch.long, device=device)
         self.init_xy = torch.zeros(num_envs, **f32)
         self.work = torch.zeros(num_envs, **f32)
+        self.cmd_pos = torch.zeros(num_envs, max_steps, NUM_BODIES, 3, **f32) if record_command else None
+        self.cmd_flag = torch.zeros(num_envs, max_steps, NUM_BODIES, dtype=torch.bool, device=device) if record_command else None
+        self.ref_flag = torch.zeros(num_envs, max_steps, NUM_BODIES, dtype=torch.bool, device=device) if record_reference else None
+        self.ref_pos = torch.zeros(num_envs, max_steps, NUM_BODIES, 3, **f32) if record_reference else None
 
     @torch.no_grad()
     def step(
@@ -184,8 +207,13 @@ class EpisodeRecorder:
         work_power: torch.Tensor | None = None,
         terrain_type: torch.Tensor | None = None,
         tile: torch.Tensor | None = None,
+        cmd_pos: torch.Tensor | None = None,
+        cmd_flag: torch.Tensor | None = None,
+        ref_flag: torch.Tensor | None = None,
+        ref_pos: torch.Tensor | None = None,
     ) -> None:
-        """Append one control step for all envs. Planner inputs are those of the observation the action was computed from; forces,
+        """Append one control step for all envs. ``cmd_pos`` / ``cmd_flag`` (the env's contact command of the step) and ``ref_flag`` /
+        ``ref_pos`` (the reference contacts of the step) are required when the recorder was built to store them. Planner inputs are those of the observation the action was computed from; forces,
         positions, progress (``phase`` for reference envs, ``goal_xy`` / ``goal_dz`` for goal envs) are measured after the step."""
         N, c = self.N, self.count
         first = c == 0
@@ -222,6 +250,12 @@ class EpisodeRecorder:
             self.body_pos[rows, t] = body_pos_w[rows].to(torch.float32)
             self.pelvis[rows, t] = pelvis_pos_w[rows].to(torch.float32)
             self.yaw[rows, t] = pelvis_yaw[rows].to(torch.float32)
+            if self.cmd_pos is not None:
+                self.cmd_pos[rows, t] = cmd_pos[rows].to(torch.float32)
+                self.cmd_flag[rows, t] = cmd_flag[rows].bool()
+            if self.ref_flag is not None:
+                self.ref_flag[rows, t] = ref_flag[rows].bool()
+                self.ref_pos[rows, t] = ref_pos[rows].to(torch.float32)
         self.count = c + 1
 
     @torch.no_grad()
@@ -244,11 +278,12 @@ class EpisodeRecorder:
                 body_pos_w=self.body_pos[e, :L], pelvis_pos_w=self.pelvis[e, :L], pelvis_yaw=self.yaw[e, :L], is_goal=bool(g),
                 start_phase=sp, end_phase=mp, min_xy_ok=mx, near_idx=int(ni), init_xy=ix, work=w, terrain_type=int(tt), tile=int(ti),
                 num_steps=int(n), truncated=int(n) > self.T,
+                **{k: getattr(self, k)[e, :L] for k in _OPT_STEP_KEYS if getattr(self, k) is not None},
             )  # fmt: skip
             if only_successful and not ep.success:
                 continue
             ep = ep.segment()
-            eps.append(Episode(**{**ep.__dict__, **{k: getattr(ep, k).clone() for k in _STEP_KEYS}}))  # the buffers are reused
+            eps.append(Episode(**{**ep.__dict__, **{k: getattr(ep, k).clone() for k in ep.step_keys()}}))  # the buffers are reused
         self.reset(env_ids)
         return eps
 
@@ -260,13 +295,23 @@ class EpisodeRecorder:
 # Labeling into the replay
 # ----------------------------------------------------------------------------------------------------------------------
 @torch.no_grad()
-def label_episode_samples(ep: Episode, **label_kwargs) -> dict[str, torch.Tensor] | None:
+def label_episode_samples(ep: Episode, label_source: str = "hindsight", **label_kwargs) -> dict[str, torch.Tensor] | None:
     """Hindsight labels of one (already segmented) episode as a replay batch, None if no step can be labelled.
 
     ``ep.truncated`` (the episode ran on past the record): the label of step t needs the onsets in (t, t + horizon], and an onset needs
     ``min_segment`` contact steps to count, so only the steps t <= L - 1 - horizon - min_segment of the L stored ones are labelled
     correctly; the rest would read "no contact ahead" where the record merely ends. They are dropped (labelled on the whole record first,
-    so the kept labels are those of the full episode)."""
+    so the kept labels are those of the full episode).
+
+    ``label_source`` "command": a reference episode recorded with the env's command (``Episode.cmd_pos``) is labelled with it, every
+    stored step (the command needs no look-ahead past the record); goal episodes stay hindsight-labelled."""
+    if label_source not in ("hindsight", "command"):
+        raise ValueError(f"label_source {label_source!r}: expected hindsight / command")
+    if label_source == "command" and not ep.is_goal:
+        if ep.cmd_pos is None:
+            raise ValueError("label_source 'command': the episode was recorded without the env command (EpisodeRecorder record_command)")
+        return dict(proprio=ep.proprio.float(), goal=ep.goal.float(), points=ep.points.float(), target_pos=ep.cmd_pos * ep.cmd_flag.unsqueeze(-1),
+                    target_flag=ep.cmd_flag.clone())
     target_pos, target_flag = label_episode(ep.contact_force_z, ep.body_pos_w, ep.pelvis_pos_w, ep.pelvis_yaw, **label_kwargs)
     L = ep.proprio.shape[0]
     if ep.truncated:
@@ -276,13 +321,62 @@ def label_episode_samples(ep: Episode, **label_kwargs) -> dict[str, torch.Tensor
     return dict(proprio=ep.proprio[:L].float(), goal=ep.goal[:L].float(), points=ep.points[:L].float(), target_pos=target_pos[:L], target_flag=target_flag[:L])
 
 
-def add_episodes(replay: "PartitionedReplay", episodes: list[Episode], **label_kwargs) -> dict[str, float]:
-    """Label the successful episodes and push them into the replay partition of their type. Returns counts for logging."""
-    stats = dict(ref_episodes=0, goal_episodes=0, goal_rejected=0, samples=0)
+STRICT_BODIES = tuple(i for i, n in enumerate(CONTACT_BODIES) if n.endswith(("_foot", "_hand")))
+"""The bodies ``reference_contact_recall`` checks: the two feet and the two hands (user 2026-12-10)."""
+
+
+def reference_contact_recall(ep: Episode, radius: float = 0.1, window: int = 25, force_threshold: float = 1.0,
+                             bodies: tuple[int, ...] = STRICT_BODIES) -> list[float]:
+    """Per body of ``bodies``: the share of the reference contact segments of the stored steps (runs of ``Episode.ref_flag``) that the robot
+    met, NaN for a body without a reference segment. A segment [s, e] with reference onset point p = ``ref_pos[s]`` is met if, at some step
+    of [s - ``window``, e + ``window``], the body is in contact (``contact_force_z`` > ``force_threshold``, the hindsight criterion) within
+    ``radius`` (3D) of p (``body_pos_w``: the contact point)."""
+    if ep.ref_flag is None:
+        raise ValueError("reference_contact_recall: the episode was recorded without the reference contacts (EpisodeRecorder record_reference)")
+    ref = ep.ref_flag.cpu().numpy()
+    rpos = ep.ref_pos.cpu().numpy()
+    touch = ep.contact_force_z.abs().cpu().numpy() > force_threshold
+    bpos = ep.body_pos_w.cpu().numpy()
+    L = ref.shape[0]
+    out = []
+    for b in bodies:
+        f = ref[:, b]
+        if not f.any():
+            out.append(math.nan)
+            continue
+        edge = np.diff(np.concatenate([[0], f.astype(np.int8), [0]]))
+        starts, ends = np.nonzero(edge == 1)[0], np.nonzero(edge == -1)[0] - 1
+        near = touch[:, b]
+        met = 0
+        for s, e in zip(starts, ends):
+            lo, hi = max(0, s - window), min(L, e + window + 1)
+            d = np.linalg.norm(bpos[lo:hi, b] - rpos[s, b], axis=-1)
+            met += bool((near[lo:hi] & (d <= radius)).any())
+        out.append(met / len(starts))
+    return out
+
+
+def episode_strict_success(ep: Episode, min_recall: float = 0.8, **recall_kwargs) -> bool:
+    """``planner_strict_success``: every checked body with a reference segment reaches ``min_recall`` (goal episodes: True)."""
+    if ep.is_goal:
+        return True
+    return all(math.isnan(r) or r >= min_recall for r in reference_contact_recall(ep, **recall_kwargs))
+
+
+def add_episodes(replay: "PartitionedReplay", episodes: list[Episode], label_source: str = "hindsight", strict: dict | None = None,
+                 **label_kwargs) -> dict[str, float]:
+    """Label the successful episodes and push them into the replay partition of their type. Returns counts for logging.
+
+    ``strict``: the arguments of ``episode_strict_success`` (``min_recall``, ``radius``, ``window``); a reference episode that fails it is
+    not added (counted in ``strict_rejected``). None: the paper filter only. ``label_source``: see ``label_episode_samples``."""
+    stats = dict(ref_episodes=0, goal_episodes=0, goal_rejected=0, samples=0, strict_rejected=0)
     for ep in episodes:
         if not ep.success or ep.proprio.shape[0] == 0:
             continue
-        batch = label_episode_samples(ep, **label_kwargs)
+        if strict is not None and not episode_strict_success(ep, **strict):
+            stats["strict_rejected"] += 1
+            continue
+        batch = label_episode_samples(ep, label_source, **label_kwargs)
         if batch is None:  # truncated with no labelable step left
             continue
         if ep.is_goal:
@@ -481,6 +575,8 @@ class PlannerTrainer:
         sub_batches: int = 8,
         min_entries: int = 1000,
         hand_pos_weight: torch.Tensor | None = None,
+        pretrain_replay: "PartitionedReplay | None" = None,
+        pretrain_frac: float = 0.0,
     ):
         if batch_size % sub_batches != 0:
             raise ValueError("batch_size must be a multiple of sub_batches")
@@ -491,7 +587,24 @@ class PlannerTrainer:
         self.hand_pos_weight = None if hand_pos_weight is None else hand_pos_weight.to(device, torch.float32)
         """(reference terrain types,) BCE weight of the hands' positive occupancy labels per reference terrain type (``ref_type`` of the
         replay samples; samples without a type, -1, and the other bodies: 1). None: plain BCE."""
+        self.pretrain_replay, self.pretrain_frac = pretrain_replay, (pretrain_frac if pretrain_replay is not None else 0.0)
+        """A fixed replay (the pretraining data) that every batch draws ``pretrain_frac`` of its samples from (``planner_pretrain_replay``)."""
         self.num_updates = 0
+
+    def set_lr(self, lr: float) -> None:
+        """Learning rate of the planner optimizer (after ``load_state_dict``, which restores the saved one)."""
+        for g in self.opt.param_groups:
+            g["lr"] = lr
+
+    def sample(self, replay: "HindsightReplay | PartitionedReplay") -> dict[str, torch.Tensor]:
+        """One batch: ``pretrain_frac`` of it from the pretraining replay, the rest from ``replay``, shuffled."""
+        n_pre = int(round(self.pretrain_frac * self.batch_size))
+        if n_pre == 0:
+            return replay.sample(self.batch_size)
+        a, b = replay.sample(self.batch_size - n_pre), self.pretrain_replay.sample(n_pre)
+        keys = [k for k in a if k in b]
+        perm = torch.randperm(self.batch_size, device=self.device)
+        return {k: torch.cat([a[k].to(self.device), b[k].to(self.device, a[k].dtype)])[perm] for k in keys}
 
     def pos_weight(self, batch: dict[str, torch.Tensor]) -> torch.Tensor | None:
         """(B, 9) occupancy pos_weight of a replay batch (``hand_pos_weight`` of the sample's reference terrain type on the hands, else 1)."""
@@ -511,7 +624,7 @@ class PlannerTrainer:
         self.planner.train()
         acc: dict[str, torch.Tensor] = {}
         for _ in range(self.updates_per_iter):
-            batch = replay.sample(self.batch_size)
+            batch = self.sample(replay)
             self.opt.zero_grad(set_to_none=True)
             valid_batch = batch["target_flag"].to(self.device).sum()  # Eq. 2 normalizes by the valid targets of the whole batch
             pw = self.pos_weight(batch)
@@ -537,6 +650,22 @@ class PlannerTrainer:
         self.planner.load_state_dict(state["planner"])
         self.opt.load_state_dict(state["opt"])
         self.num_updates = state["num_updates"]
+
+
+def load_saved_replay(path: str, device: str, group_names: list[str] | None = None) -> tuple["PartitionedReplay", dict]:
+    """The reference replay saved by ``scripts/acp/pretrain_planner.py collect`` (rings per (group, clip)) as a ``PartitionedReplay`` on
+    ``device``, and the saved dict. ``group_names``: the runner's groups; the saved replay must have the same (its terrain types index them)."""
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    if not saved["rings"]:
+        raise SystemExit(f"{path}: no samples (the collection recorded no successful episode; a Stage 1 checkpoint that does not yet finish clips?)")
+    if group_names is not None and list(saved["group_names"]) != list(group_names):
+        raise ValueError(f"{path}: saved groups {saved['group_names']} != the runner's {group_names} (another dataset?)")
+    cap = max(r["data"]["proprio"].shape[0] for r in saved["rings"])
+    proprio_dim = saved["rings"][0]["data"]["proprio"].shape[1]
+    replay = PartitionedReplay(cap, cap, device, cap, proprio_dim)
+    for r in saved["rings"]:
+        replay.add_reference({k: v.to(device) for k, v in r["data"].items()}, r["type"], r["tile"])
+    return replay, saved
 
 
 # ----------------------------------------------------------------------------------------------------------------------

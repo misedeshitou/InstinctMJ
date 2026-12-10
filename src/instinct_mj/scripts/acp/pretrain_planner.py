@@ -1,4 +1,5 @@
-"""Pretrain the Stage 2 contact planner on the hindsight labels of a Stage 1 tracker's successful episodes.
+"""Pretrain the Stage 2 contact planner on a Stage 1 tracker's successful episodes, labelled in hindsight or (``--labels command``) with
+the contact command the env gave the tracker at every step.
 
 Two steps:
 
@@ -37,7 +38,7 @@ if os.environ.get("ACP_DATASET"):
 
 from instinct_mj.rl.acp.planner import HANDS, NUM_BODIES, AttentionContactPlanner, points_physical  # noqa: E402
 from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES  # noqa: E402
-from instinct_mj.rl.acp.stage2 import PartitionedReplay, PlannerTrainer  # noqa: E402
+from instinct_mj.rl.acp.stage2 import PartitionedReplay, PlannerTrainer, load_saved_replay  # noqa: E402
 
 FAMILIES = {"knee": (0, 1), "foot": (3, 4), "elbow": (5, 6), "hand": tuple(HANDS)}
 assert all(CONTACT_BODIES[i].endswith(f) for f, ids in FAMILIES.items() for i in ids)
@@ -79,7 +80,7 @@ def collect(args) -> None:
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
     agent.update(train_planner=True, planner_checkpoint="", planner_ref_tile_capacity=args.tile_capacity, planner_ref_budget_gb=args.budget_gb,
-                 compile=False, compile_policy=False)
+                 compile=False, compile_policy=False, planner_label_source=args.labels, planner_strict_success=False, planner_pretrain_replay="")
     runner = load_runner_cls(args.task)(vec, agent, None, device)
     runner.load(args.checkpoint)
     assert runner.it == 0, f"the runner continues at iteration {runner.it}: not a Stage 1 checkpoint into a restarting stage"
@@ -95,7 +96,7 @@ def collect(args) -> None:
 
     # planb: the switches of the labels (footprint, persistent-contact fallback) and of the stored planner scan (``train`` copies them next to the planner)
     summary = dict(checkpoint=args.checkpoint, task=args.task, num_envs=runner.N, ring_capacity=runner.replay.ref_tile_capacity, dataset=os.environ.get("ACP_DATASET", ""),
-                   planb=planb.config())
+                   planb=planb.config(), labels=args.labels)
     for split, steps in (("train", args.train_steps), ("val", args.val_steps)):
         if split == "val":  # a fresh replay: the held-out episodes end after the training ones (the recorder keeps the running episodes)
             runner.replay = runner.make_replay()
@@ -120,15 +121,7 @@ def collect(args) -> None:
 # train
 # ----------------------------------------------------------------------------------------------------------------------
 def load_replay(path: str, device: str) -> tuple[PartitionedReplay, dict]:
-    saved = torch.load(path, map_location="cpu", weights_only=False)
-    if not saved["rings"]:
-        raise SystemExit(f"{path}: no samples (the collection recorded no successful episode; a Stage 1 checkpoint that does not yet finish clips?)")
-    cap = max(r["data"]["proprio"].shape[0] for r in saved["rings"])
-    proprio_dim = saved["rings"][0]["data"]["proprio"].shape[1]
-    replay = PartitionedReplay(cap, cap, device, cap, proprio_dim)
-    for r in saved["rings"]:
-        replay.add_reference({k: v.to(device) for k, v in r["data"].items()}, r["type"], r["tile"])
-    return replay, saved
+    return load_saved_replay(path, device)
 
 
 @torch.no_grad()
@@ -240,6 +233,8 @@ def main() -> None:
     c.add_argument("--tile-capacity", type=int, default=20000, help="samples per clip ring (Stage 2: 5000)")
     c.add_argument("--budget-gb", type=float, default=8.0)
     c.add_argument("--seed", type=int, default=1)
+    c.add_argument("--labels", choices=("hindsight", "command"), default="hindsight",
+                   help="hindsight: the robot's own next contacts (the paper); command: the env's contact command of every step (user 2026-12-10)")
     t = sub.add_parser("train")
     t.add_argument("--out", required=True)
     t.add_argument("--tag", required=True)

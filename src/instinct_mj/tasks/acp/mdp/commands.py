@@ -413,6 +413,14 @@ class AcpReferenceContacts(AcpCommandBase):
         idx = (self.motion_ids, self.frame_index)
         return self.table_dist_target[idx] + reference_origin(self.motion_reference).unsqueeze(1), self.table_dist_target_valid[idx]
 
+    def ref_contact_points_w(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Instantaneous reference contacts of the current reference time: flags (N, 9) bool and the labelled terrain contact points in the
+        world (N, 9, 3), zero where there is no contact (strict success of the planner replay, ``stage2.reference_contact_recall``)."""
+        idx = (self.motion_ids, self.frame_index)
+        flag = self.table_flag[idx]
+        pos = self.table_point_target[idx] + reference_origin(self.motion_reference).unsqueeze(1)
+        return flag, pos * flag.unsqueeze(-1)
+
     @property
     def ref_target_exists(self) -> torch.Tensor:
         """Whether the body has a next contact onset within the horizon, (N, 9) bool."""

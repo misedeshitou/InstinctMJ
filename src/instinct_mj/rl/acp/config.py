@@ -258,6 +258,32 @@ class ACPRunnerCfg:
     planner_success_only: bool = True
     """Keep only successful episodes for the planner (paper filter). False: label every episode, a test switch for runs whose tracker
     does not finish clips yet (default True)."""
+    # ---- Stage 2 planner-update experiments (user 2026-12-10, ``docs/plans``; all default off = the paper) ----
+    planner_update_start_iter: int = 0
+    """The planner's optimizer steps start at this iteration (the recorder and the replay keep filling before). A value above
+    ``max_iterations`` freezes the planner for the whole run (experiment 1: the controller alone learns on a fixed planner); a run resumed
+    from such a checkpoint with a lower value starts updating it there (experiment 3). Default 0."""
+    planner_label_source: str = "hindsight"
+    """Labels of the reference episodes: "hindsight" (the paper: the robot's own next contacts, ``hindsight.label_episode``) or "command"
+    (the contact targets the env gave the tracker at every step, ``AcpReferenceContacts.targets(estimated=True)`` without the
+    ``ACP_CMD_PERTURB`` perturbation: the planner learns exactly the Stage 1 command; for the pretraining collection). Goal episodes are
+    always labelled in hindsight. Default "hindsight"."""
+    planner_strict_success: bool = False
+    """Reference episodes enter the replay only if they also reproduce the reference contacts: for each foot and hand with a reference
+    contact segment in the episode, at least ``planner_strict_min_recall`` of those segments are met by a robot contact of the same body
+    (force > 1 N) within ``planner_strict_radius`` of the segment's reference onset point, between ``planner_strict_window`` steps before
+    its start and after its end (``stage2.reference_contact_recall``). Default False (the paper filter only)."""
+    planner_strict_min_recall: float = 0.8
+    """Per-body recall of ``planner_strict_success`` (user 2026-12-10: 0.8)."""
+    planner_strict_radius: float = 0.1
+    """Distance [m] of ``planner_strict_success`` (user 2026-12-10: 0.1)."""
+    planner_strict_window: int = 25
+    """Timing slack [steps] of ``planner_strict_success`` before the start and after the end of a reference segment (0.5 s)."""
+    planner_pretrain_replay: str = ""
+    """``replay_train.pt`` of ``scripts/acp/pretrain_planner.py collect``: kept beside the live replay, every planner batch draws
+    ``planner_pretrain_frac`` of its samples from it (same group-uniform / clip-uniform sampling). "" = off (default)."""
+    planner_pretrain_frac: float = 0.25
+    """Share of every planner batch drawn from ``planner_pretrain_replay`` (user 2026-12-10: 25 %)."""
     # ---- official HybridRobotics/supermimic: the remaining parameters ----
     wm_nominal: str = "0.01,0.02,0.1,3.14"
     """Nominal errors of the Bryson loss on the official gencoord loss blocks: root position [m], root rotation [rad] (rotation matrix x sqrt(1/2)), joint position [rad], joint

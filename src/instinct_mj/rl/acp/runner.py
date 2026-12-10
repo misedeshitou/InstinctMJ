@@ -417,9 +417,15 @@ class ACPRunner:
             self.planner_trainer = PlannerTrainer(
                 device, lr=c["planner_lr"], planner=self.planner, updates_per_iter=c["planner_updates_per_iter"],
                 batch_size=c["planner_batch"], sub_batches=c["planner_sub_batches"], min_entries=c["planner_min_entries"],
-                hand_pos_weight=self.hand_pos_weight_table(),
+                hand_pos_weight=self.hand_pos_weight_table(), **self.pretrain_replay_args(),
             )  # fmt: skip
-            self.recorder = EpisodeRecorder(self.N, device, max_steps=self.planner_record_steps(), proprio_dim=self.planner_proprio)
+            if c["planner_label_source"] not in ("hindsight", "command"):
+                raise ValueError(f"planner_label_source {c['planner_label_source']!r}: expected hindsight / command")
+            self.recorder = EpisodeRecorder(self.N, device, max_steps=self.planner_record_steps(), proprio_dim=self.planner_proprio,
+                                            record_command=c["planner_label_source"] == "command", record_reference=c["planner_strict_success"])
+            print(f"[planner] labels {c['planner_label_source']}, strict success {c['planner_strict_success']}"
+                  + (f" (recall >= {c['planner_strict_min_recall']}, {c['planner_strict_radius']} m, +-{c['planner_strict_window']} steps)" if c["planner_strict_success"] else "")
+                  + f", optimizer steps from iteration {c['planner_update_start_iter']}", flush=True)
             points_sensor = self.unwrapped.scene["acp_contact_points"]
             self.contact_point_ids = [points_sensor.primary_names.index(name) for name in profile.contact_links]
             self.last_contact_pos = torch.zeros(self.N, NUM_CONTACT, 3, device=device)
@@ -609,6 +615,30 @@ class ACPRunner:
             out[f"planner_group/{name}/hand_false_pos"] = float((pred & ~lab).sum() / (~lab).sum().clamp_min(1))
         return out
 
+    def pretrain_replay_args(self) -> dict:
+        """``PlannerTrainer`` arguments of ``planner_pretrain_replay`` / ``planner_pretrain_frac`` (none when off)."""
+        c = self.cfg
+        if not c["planner_pretrain_replay"]:
+            return {}
+        from .stage2 import load_saved_replay
+
+        replay, _ = load_saved_replay(os.path.expanduser(c["planner_pretrain_replay"]), self.device, self.group_names)
+        print(f"[planner] pretraining replay {c['planner_pretrain_replay']}: {len(replay)} samples, {c['planner_pretrain_frac']:.0%} of every batch, "
+              f"{len(replay) * replay.sample_bytes / 2**30:.2f} GiB", flush=True)
+        return dict(pretrain_replay=replay, pretrain_frac=c["planner_pretrain_frac"])
+
+    def recorder_extra(self) -> dict:
+        """The optional recorder fields of the current state s_t: the env's contact command (``planner_label_source`` "command": the
+        unperturbed targets the observation carries, ``AcpReferenceContacts.targets(estimated=True)``) and the instantaneous reference
+        contacts (``planner_strict_success``)."""
+        out = {}
+        term = self.unwrapped.command_manager.get_term("acp_reference_contacts")
+        if self.recorder.cmd_pos is not None:
+            out["cmd_pos"], out["cmd_flag"] = (x.clone() for x in term.targets(estimated=True))
+        if self.recorder.ref_flag is not None:
+            out["ref_flag"], out["ref_pos"] = (x.clone() for x in term.ref_contact_points_w())
+        return out
+
     def make_replay(self) -> PartitionedReplay:
         c = self.cfg
         return PartitionedReplay(c["planner_replay_capacity"], c["planner_replay_capacity"], self.device, c["planner_ref_tile_capacity"], self.planner_proprio)
@@ -702,12 +732,15 @@ class ACPRunner:
         """Hindsight-label the episodes that just ended (successful ones, paper filter) into the planner replay."""
         c = self.cfg
         episodes = self.recorder.finish(done_ids, only_successful=c["planner_success_only"])
+        strict = (dict(min_recall=c["planner_strict_min_recall"], radius=c["planner_strict_radius"], window=c["planner_strict_window"])
+                  if c["planner_strict_success"] else None)
         if c["planner_success_only"]:
-            added = add_episodes(self.replay, episodes)
+            added = add_episodes(self.replay, episodes, label_source=c["planner_label_source"], strict=strict)
+            stats.setdefault("rec_strict_rejected", []).append(float(added["strict_rejected"]))
         else:  # test switch: every episode is labeled
             added = dict(ref_episodes=0, goal_episodes=0, samples=0)
             for ep in episodes:
-                batch = label_episode_samples(ep)
+                batch = label_episode_samples(ep, c["planner_label_source"])
                 if batch is None:  # truncated with no labelable step left
                     continue
                 if ep.is_goal:
@@ -719,7 +752,10 @@ class ACPRunner:
         stats["rec_episodes"].append(float(added["ref_episodes"] + added["goal_episodes"])), stats["rec_samples"].append(float(added["samples"]))
 
     def planner_update(self) -> dict | None:
-        """One planner iteration on the hindsight replay (ten optimizer steps once the replay holds enough samples), see ``stage2.py``."""
+        """One planner iteration on the hindsight replay (ten optimizer steps once the replay holds enough samples), see ``stage2.py``.
+        None before ``planner_update_start_iter`` (the planner stays as it is)."""
+        if self.it < self.cfg["planner_update_start_iter"]:
+            return None
         losses = self.planner_trainer.update(self.replay)
         self.planner.eval()
         return losses
@@ -888,6 +924,7 @@ class ACPRunner:
                 sensor = self.unwrapped.scene["height_scanner"]  # the estimated pelvis pose of the observation (frame of the contact targets)
                 est_pos, est_yaw = sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w)
                 force_z, contact_pos = self.contact_measurement(lp0, ep_step == 0, fk[1])
+                rec_extra = self.recorder_extra()
             wm_cmd = obs_in[:, self.targets_slice].clone() if self.wm_ref_contacts else None  # the contact command that was actually delivered to the tracker
             if not defer_norm:
                 self.pol_norm.update(obs_in)
@@ -971,7 +1008,7 @@ class ACPRunner:
                 start = self.motion.clip_start[clip]
                 self.reset_bins.record(clip, f - start, f1 - start, r_sim, fell, clip_end_hit, timed_out)
             if self.recorder is not None:
-                self.record_step(self.obs, planner_obs_in, est_pos, est_yaw, force_z, contact_pos, f, phase, ctx)
+                self.record_step(self.obs, planner_obs_in, est_pos, est_yaw, force_z, contact_pos, f, phase, ctx, extra=rec_extra)
                 if len(done_ids) > 0:
                     self.record_episodes(done_ids, stats)
             self.before_reset(ctx, done, terminated, contact)
@@ -1161,7 +1198,7 @@ class ACPRunner:
         return force_z, self.last_contact_pos.clone()
 
     @torch.no_grad()
-    def record_step(self, obs_pre, planner_obs_pre, est_pos, est_yaw, force_z, contact_pos, f, phase, ctx: dict | None = None) -> None:
+    def record_step(self, obs_pre, planner_obs_pre, est_pos, est_yaw, force_z, contact_pos, f, phase, ctx: dict | None = None, extra: dict | None = None) -> None:
         """Feed the episode recorder one control step (reference envs). Everything describes the state s_t the action is computed from:
         the planner inputs (the observation), the contact force and position of the 9 links, the estimated pelvis pose (the frame of the
         contact targets) and the reference progress, so that the hindsight label of step t is the next NEW contact after s_t."""
@@ -1171,7 +1208,7 @@ class ACPRunner:
         ctx = {**(ctx or {}), "ref_type": self.clip_group[clip], "ref_tile": clip}
         self.recorder.step(
             proprio=obs_pre[:, :self.planner_proprio], goal=obs_pre[:, self.goal_slice], points=planner_obs_pre.view(-1, SCAN_DIM, 3),
-            contact_force_z=force_z, body_pos_w=contact_pos, pelvis_pos_w=est_pos, pelvis_yaw=est_yaw, **self.recorder_fields(progress, ctx),
+            contact_force_z=force_z, body_pos_w=contact_pos, pelvis_pos_w=est_pos, pelvis_yaw=est_yaw, **self.recorder_fields(progress, ctx), **(extra or {}),
         )  # fmt: skip
 
     def wm_update(self):
@@ -1764,6 +1801,11 @@ class ACPRunner:
                     row["planner/optimizer_steps"] = float(self.planner_trainer.num_updates)
                     row["planner/recorded_episodes"] = float(sum(stats_h["rec_episodes"]))
                     row["planner/recorded_samples"] = float(sum(stats_h["rec_samples"]))
+                    if self.cfg["planner_strict_success"]:  # successful episodes the strict filter kept out of the replay
+                        rej = float(sum(stats_h.get("rec_strict_rejected", [])))
+                        row["planner/strict_rejected_episodes"] = rej
+                        row["planner/strict_pass_rate"] = float(sum(stats_h["rec_episodes"])) / max(float(sum(stats_h["rec_episodes"])) + rej, 1.0)
+                    row["planner/updating"] = float(self.it >= self.cfg["planner_update_start_iter"])
                     if len(self.replay) > 0:
                         row["planner/replay_positive_rate"] = float(self.replay.sample(4096)["target_flag"].float().mean())  # share of (step, body) labels with a target
                         row.update(self.planner_group_stats())
@@ -1938,6 +1980,7 @@ class ACPRunner:
             self.term_head.load_state_dict(ck["term_head"]), self.opt_term.load_state_dict(ck["opt_term"])
         if self.planner_trainer is not None and "planner_trainer" in ck:  # a Stage 1 sidecar has no planner: it starts from its initial weights
             self.planner_trainer.load_state_dict(ck["planner_trainer"])
+            self.planner_trainer.set_lr(self.cfg["planner_lr"])  # the saved optimizer carries its own lr: this run's ``planner_lr`` wins (experiment 3 lowers it)
 
     def train_mode(self) -> None:
         """Training mode of the policy and the normalizers (``OnPolicyRunner.train_mode``)."""
