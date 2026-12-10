@@ -117,10 +117,10 @@ def main() -> None:
     with open(os.path.join(root, "_build", "CHANGES.md"), "w", encoding="utf-8") as f:
         f.write(f"# {TARGET}: the clips the user picked from the v7 videos, climb_76_00 / climb_94_00 cut to {TRIM_SECONDS:.0f} s\n\n")
         f.write("\n".join(lines) + "\n")
-        f.write(f"- motions {len(motions)} -> {len(keep)}, terrains {len(old_t)} -> {len(meta[terrains])}, files removed {len(removed)}\n\n")
-        f.write("## removed motions\n\n" + "\n".join(f"- `{_stem(e)}` ({e[dataset]})" for e in drop) + "\n")
+        f.write(f"- motions {len(motions)} -> {len(keep)}, terrains {len(old_t)} -> {len(meta['terrains'])}, files removed {len(removed)}\n\n")
+        f.write("## removed motions\n\n" + "\n".join(f"- `{_stem(e)}` ({e['dataset']})" for e in drop) + "\n")
     print("\n".join(lines))
-    print(f"motions {len(motions)} -> {len(keep)}, terrains {len(old_t)} -> {len(meta[terrains])}, {len(removed)} files removed")
+    print(f"motions {len(motions)} -> {len(keep)}, terrains {len(old_t)} -> {len(meta['terrains'])}, {len(removed)} files removed")
     ds_guard.end(TARGET)
 
 
