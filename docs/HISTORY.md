@@ -679,6 +679,13 @@
 
 ## 二、训练 / 评测记录
 
+#### S2EXP-G1-frozen6k-paper：S3 冻结 planner + 论文 move2goal + qd_excess（12-11 19:45 起，5090D-17 GPU1）
+- 代码：`94a03b6`（`acp_origin_reconstruct_g1`），固定 worktree `/data/miku/work/InstinctMJ-S3PAPER-G1`（`logs/` 是 worktree 里的目录，和 S2EXP-G1 一样）；数据：`sets/g1_main/v9`（`MOTION_FOLDER`）；开关：`ACP_PLANB=1`，其余默认（`ACP_S3_QDX` 默认 10,8，move2goal 论文门控），`--agent.planner-update-start-iter 1000000000`（planner 全程冻结）；迭代：S3 10000，起点 S2EXP-G1 frozen 臂 `model_6000.pt`。脚本 `/data/miku/work/s2exp_s3paper.sh`，日志 `runs/launch/S2EXP-s3paper.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-paper`。
+- 验证什么：S3 里 planner 照常更新时梯子的手部目标塌掉（爬梯手 recall 1.00 → 0.62（m1000）→ 0.19（m3000）），梯子 6 % → 0；前一条 `frozen6k`（5b9298f，planner 更新、速度线性 move2goal、无 qd_excess）停在 m7782：总体 49.3 %，梯子 0，getup 11 %，climb_over 64 %（`runs/instinctmj/eval/s2exp_g1/s3frozen6k_m7782`，对照 `s3frozen6k_ladder_ab`）。这条看冻结 planner 后梯子能不能保住，以及平地速度。
+- 结果：待补
+- 结论 / 后续：待补。中间试跑 `frozen6k-pfrz`（5b9298f，只冻结 planner）停在 m383，不用。
+- 产物：服务器 worktree `logs/instinct_rl/rp1AcpStage3V1_S2EXP-G1-frozen6k-paper/`
+
 #### ACP-Restruct-G1：G1 训练集 v7 三阶段全量训练（12-09 01:23 起，5090D-17 GPU0）
 - 代码：`3ca7ab3`（`acp_origin_reconstruct_g1`），固定 worktree `/data/miku/work/InstinctMJ-ACP-Restruct-G1`（分离 HEAD，`logs -> /data/miku/runs/instinctmj`）；启动脚本设 `PYTHONPATH=<worktree>/src`，确认 import 的是 worktree 代码。
 - 数据：`ACP_DATASET=~/Datasets/sets/g1_main/v7`（118 段）。Stage 3：梁宽 0.215 → 0.17 m，梯子 50 度。
