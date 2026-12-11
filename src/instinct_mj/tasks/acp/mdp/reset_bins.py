@@ -122,6 +122,7 @@ class ReturnBins(ResetBins):
         self._clip_end = torch.zeros(shape, dtype=torch.bool, device=device)
         self._timed_out = torch.zeros(shape, dtype=torch.bool, device=device)
         self._step = 0
+        self.env_mask: torch.Tensor | None = None  # (num_envs,) bool: only these envs' steps feed V_b (Stage 3: the reference envs; None: all)
 
     def bin_of(self, clip: torch.Tensor, local_frame: torch.Tensor) -> torch.Tensor:
         """Bin of a clip-local frame (frames past the last bin's range count to the last bin)."""
@@ -165,6 +166,8 @@ class ReturnBins(ResetBins):
         episode = torch.cumsum(dones.long(), dim=1) - dones.long()
         envs = torch.arange(num_envs, device=dones.device).unsqueeze(1)
         key = (envs * horizon + episode) * nb + self._bins_buf
+        if self.env_mask is not None:  # (Stage 3: the goal envs follow no clip)
+            key, returns = key[self.env_mask], returns[self.env_mask]
         keys, inverse, visits = torch.unique(key.reshape(-1), return_inverse=True, return_counts=True)
         samples = torch.zeros(keys.numel(), device=returns.device).scatter_add_(0, inverse, returns.reshape(-1)) / visits
         bins = keys % nb

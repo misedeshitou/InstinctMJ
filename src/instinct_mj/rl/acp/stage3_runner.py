@@ -128,6 +128,10 @@ class ACPStage3Runner(ACPRunner):
         """``ACPRunner.setup_training`` (with the Stage 3 MDP, buffer and replay of the hooks below) plus the goal-reaching critic Vfs."""
         c, device = self.cfg, self.device
         super().setup_training()
+        if self.reset_bins is not None:  # ``ACP_S3_REF_START=bins`` (default): the reset bins of the reference envs, as Stage 2; the goal envs follow no clip
+            self.reset_bins.env_mask = ~self.is_goal
+            self.reset_bins.max_return = self.bins_max_return(None, self.eta()[1])
+            print(f"[bins] Stage 3 reference envs start from the reset bins ({int((~self.is_goal).sum())} envs), G_max {self.reset_bins.max_return:.1f}", flush=True)
         self.critic_goal = Critic(self.mdp.goal_critic_dim(), hidden=[int(h) for h in c["critic_hidden"].split(",")], act=nn.GELU, layer_norm=True, normalize_input=False).to(device)  # like Vm: LN + GELU on the raw features
         self.opt_vg = MuonAdam([self.critic_goal], c["vfs_lr"])  # Muon + fused Adam, fixed learning rate (Table S6), not scheduled in learn()
         self.v_max_goal = None  # analytic value bound of the goal-reaching objective (Vfs); ``self.v_max`` is the one of the reference objective (Vm)
@@ -145,9 +149,14 @@ class ACPStage3Runner(ACPRunner):
     # ------------------------------------------------------------------------------------------------
     # extension points of ``ACPRunner`` (collection, recording, world-model / termination-head windows)
     def uses_env_reward(self) -> bool:
-        """Stage 3 starts the reference envs at phase 0 (``episode_start`` mode "start", no reset bins): the env reward (and its planner-term sync) only fills the buffer's ``r``
-        field, which nothing reads, so the reward manager is not evaluated (~17 % of an env step at 2048 envs)."""
+        """With the reset bins (``ACP_S3_REF_START=bins``, default) the env reward (synced to the planner targets) feeds V_b of the reference envs; with
+        "start" (phase 0, no bins) it would only fill the buffer's ``r`` field, which nothing reads, so the reward manager is not evaluated (~17 % of an env step)."""
         return self.reset_bins is not None
+
+    def bins_max_return(self, weights: dict | None, eta_rew: float | None = None) -> float:
+        """G_max of the reset bins of the reference envs: the bound of the reference objective (Vm, ``ACPStage3MDP.max_step_reward``: the goal terms are not in it)."""
+        eta = self.eta()[1] if eta_rew is None else eta_rew
+        return self.mdp.max_step_reward(float(eta)) / (1 - self.cfg["gamma"])
 
     def longest_successful_episode(self) -> int:
         """The reference episodes (phase 0 to the clip end, ``ACPRunner.longest_successful_episode``) or the goal episodes (``goal_episode_s``, 15 s)."""

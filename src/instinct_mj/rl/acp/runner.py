@@ -500,8 +500,8 @@ class ACPRunner:
         self.planner_obs = extras["observations"]["planner"]
         self.sim_steps, self.wall_offset = 0, 0.0
         self.reset_bins = None
-        if self.episode_start().mode == "bins":  # official supermimic ReturnSampler: per-step returns of the visited 1 s bins (the "start" mode of evaluation / Stage 3 has no bins)
-            g_max = sum(max(w_, 0.0) for w_ in self.mdp.w.values()) * self.mdp.dt / (1 - c["gamma"])
+        if self.episode_start().mode == "bins":  # official supermimic ReturnSampler: per-step returns of the visited 1 s bins (the "start" mode of evaluation has no bins; Stage 3: ``ACP_S3_REF_START``)
+            g_max = self.bins_max_return(self.mdp.w)
             self.reset_bins = self.episode_start().enable_return_bins(g_max, gamma=c["gamma"], horizon=c["return_horizon"], memory=c["return_memory"], steepness=c["return_steepness"],
                                                                       explore=c["return_explore"], keep=c["return_keep"],
                                                                       clip_weights=self.clip_weights if c.get("return_clip_weights", False) else None,
@@ -566,6 +566,10 @@ class ACPRunner:
         """Whether anything consumes the env's reward (``setup_training``): the reset bins (Stage 1 / 2) and, with a planner, its sync into ``r_sim``. The reward manager is not
         evaluated otherwise. (``r_sim`` is stored in the buffer's ``r`` field, which no sampler returns: ``window_keys`` / ``start_keys``.)"""
         return self.reset_bins is not None or self.planner is not None
+
+    def bins_max_return(self, weights: dict, eta_rew: float | None = None) -> float:
+        """G_max of the reset bins: the sum of the positive ``weights`` x dt / (1 - gamma) (the bound of the objective the bins' rewards come from)."""
+        return sum(max(float(w_), 0.0) for w_ in weights.values()) * self.mdp.dt / (1 - self.cfg["gamma"])
 
     def build_analytic_mdp(self):
         """(motion library, kinematics, height scanner, analytic MDP) of the live env."""
@@ -1161,7 +1165,7 @@ class ACPRunner:
         terms = self.unwrapped.reward_manager._termwise_reward_buf["rewards"]
         r = torch.zeros(self.N, device=self.device)
         if self.reset_bins is not None:  # G_max of the bins: the largest attainable discounted return of the CURRENT objective
-            self.reset_bins.max_return = sum(max(float(w_), 0.0) for w_ in w_img.values()) * mdp.dt / (1 - self.cfg["gamma"])
+            self.reset_bins.max_return = self.bins_max_return(w_img, eta)
         commanded = {}
         if mdp.commanded and eta > 0:  # plan B: the planner side of the commanded-contact terms (the env evaluated the reference side)
             tgt_w, valid = self.planner_targets_world(obs1, planner_obs1) if planned1 is None else planned1

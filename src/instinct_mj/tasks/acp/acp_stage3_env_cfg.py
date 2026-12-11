@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from dataclasses import MISSING, dataclass, field
 
+import os
+
 import numpy as np
 from mjlab.managers import CurriculumTermCfg, EventTermCfg
 from mjlab.managers import RewardTermCfg as RewTermCfg
@@ -126,11 +128,23 @@ def make_stage3_events() -> dict[str, EventTermCfg]:
     return out
 
 
+def s3_ref_start_mode() -> str:
+    """``ACP_S3_REF_START``: episode start of the Stage 3 reference envs. "bins" (default since 2026-12-11, user): the reset bins of Stage 2 (``ReturnBins``,
+    any phase of the clip, focused on the low-return bins, the clip-weight prior), fed by the reference envs only. "start": phase 0 (the paper setup and the
+    default before): the S2EXP-G1 runs lost the ladder with it -- the same S2 controller ended .90 of its ladder reference episodes at S3 it 20 (S2 .52),
+    so the climbing phases were hardly reached and the tracker forgot them (ladder clip success 1.0 -> 0 by S3 it 3000 with reference targets)."""
+    mode = os.environ.get("ACP_S3_REF_START", "bins").strip().lower() or "bins"
+    if mode not in ("bins", "start"):
+        raise ValueError(f"ACP_S3_REF_START must be 'bins' or 'start' (got {mode!r})")
+    return mode
+
+
 def make_stage3_curriculum() -> dict[str, CurriculumTermCfg]:
-    """Episode start of the reference envs (Stage 3: initial phase 0, mode "start") and the terrain curriculum of the goal envs (with the retention replay of the
-    learned tiles: 20 % of the episodes of a promoted goal env run on a level below its highest one, ``ACP_S3_RETENTION`` overrides)."""
+    """Episode start of the reference envs (``s3_ref_start_mode``: the Stage 2 reset bins by default, "start" = phase 0) and the terrain curriculum of the goal
+    envs (with the retention replay of the learned tiles: 20 % of the episodes of a promoted goal env run on a level below its highest one, ``ACP_S3_RETENTION``
+    overrides)."""
     curriculum = acp_cfg.make_curriculum()
-    curriculum[acp_cfg.CURRICULUM_NAME].params["mode"] = "start"
+    curriculum[acp_cfg.CURRICULUM_NAME].params["mode"] = s3_ref_start_mode()
     curriculum["goal_terrain"] = CurriculumTermCfg(
         func=goal_mdp.GoalTerrainCurriculum,
         params={"command_name": acp_cfg.GOAL_COMMAND, "ema_weight": 0.2, "promote_ema": 0.5, "promote_distance": 0.5, "demote_distance": 1.0,

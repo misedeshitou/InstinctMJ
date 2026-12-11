@@ -33,6 +33,12 @@
 
 ### 2026-12-11
 
+#### Stage 3 参考 env 改用 reset bins 起步（本提交）
+- 改动：S3 参考 env 的回合起点从片段开头（phase 0，`mode="start"`）改成和 S2 一样的 reset bins（`ReturnBins`：片段任意位置起步，回报低的 bin 多练，按片段权重的先验）。bins 只用参考 env 的步更新 V_b（`ReturnBins.env_mask = ~is_goal`），G_max 只算参考目标（`ACPStage3MDP.max_step_reward`，不含目标项），env 奖励按 planner 目标同步后喂给 bins（S3 现在会算 env 奖励，慢约 8 %）。
+- 原因：用户 12-11。S2EXP-G1 的 S3（frozen6k / frozen6k-paperdc）梯子归零，planner 冻结也一样：同一个 S2 m6000 controller，在 S2 里梯子参考回合终止 0.52、跑完片段 0.45；S3 第 20 轮终止 0.90、跑完 0.07（基本在爬之前就因骨盆高度偏离终止）。爬梯阶段几乎采不到，controller 把它忘了：用参考接触目标跟踪梯子片段，成功率 m6000 1.0 → S3 m1000 0.56 → m3000 起全 0。
+- 开关 / 默认：`ACP_S3_REF_START`（默认 `bins`；`start` = 论文的 phase 0）。
+- 验证：check_stage3 全部 OK；从 S2EXP-G1 frozen m6000 冒烟 300 轮（planner 冻结）：`[bins] ... 1024 envs, G_max 28.0`，梯子参考回合终止 0.51–0.66（phase 0 时 0.85–0.95），1.01 it/s，5090D-17 GPU7。
+
 #### 电机扭矩-速度曲线 ACP_DC_MOTOR 默认开（本提交）
 - 改动：`ACP_DC_MOTOR` 不设时默认开（G1 的 PD 执行器带 DC 电机扭矩-速度曲线，参数来自 WBC-AGILE，ceadae3）；`ACP_DC_MOTOR=0` 回到固定力矩上限的旧执行器。所有用 G1 执行器的任务（S1 / S2 / S3）都受影响。
 - 原因：用户 12-11 要求。
