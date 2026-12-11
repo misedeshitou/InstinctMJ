@@ -39,7 +39,7 @@ _MAX_DELAY_STEPS = 4
 
 
 def _pd(joints: tuple[str, ...], kp: float, kd: float, effort_limit: float, sat: float, v_max: float) -> SharedDelayPdActuatorCfg:
-    """``sat`` / ``v_max``: stall torque / no-load speed of the DC-motor curve, used with ``ACP_DC_MOTOR=1`` only."""
+    """``sat`` / ``v_max``: stall torque / no-load speed of the DC-motor curve, used unless ``ACP_DC_MOTOR=0`` (on by default since 2026-12-11)."""
     dc = dict(saturation_effort=sat, velocity_limit=v_max) if dc_motor_on() else {}
     return (SharedDelayDcPdActuatorCfg if dc else SharedDelayPdActuatorCfg)(
         **dc,
@@ -63,7 +63,7 @@ ACP_G1_MJCF_PATH = write_acp_g1_mjcf()
 acp_g1_actuator_cfgs: tuple[ActuatorCfg, ...] = (
     # PD gains (kp, kd) of the authors' deploy config (REPORT.md section 3.4); effort limits = ctrlrange of the playground MJCF motors, except
     # hip_roll: 139 N m of its 7520-22 motor (as the knee; BeyondMimic G1, runner.SM_MOTORS) instead of the MJCF's 88 (overrides its actuatorfrcrange)
-    # ACP_DC_MOTOR=1 (user 2026-12-11): + the torque-speed curve (stall torque, no-load speed) of NVIDIA WBC-AGILE's G1
+    # ACP_DC_MOTOR (default on since 2026-12-11, user; =0 turns it off): + the torque-speed curve (stall torque, no-load speed) of NVIDIA WBC-AGILE's G1
     # (agile/rl_env/assets/robots/unitree_g1.py, deployed on hardware); the effort limits stay these
     _pd((".*_hip_pitch_joint", ".*_hip_yaw_joint"), 88.0, 2.0, 88.0, 180.0, 32.0),
     _pd((".*_hip_roll_joint",), 139.0, 3.0, 139.0, 180.0, 20.0),

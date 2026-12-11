@@ -33,6 +33,12 @@
 
 ### 2026-12-11
 
+#### 电机扭矩-速度曲线 ACP_DC_MOTOR 默认开（本提交）
+- 改动：`ACP_DC_MOTOR` 不设时默认开（G1 的 PD 执行器带 DC 电机扭矩-速度曲线，参数来自 WBC-AGILE，ceadae3）；`ACP_DC_MOTOR=0` 回到固定力矩上限的旧执行器。所有用 G1 执行器的任务（S1 / S2 / S3）都受影响。
+- 原因：用户 12-11 要求。
+- 开关 / 默认：`ACP_DC_MOTOR`（默认开）。之前的 run 都没有电机曲线，续训旧 run 要和原来一致时设 `ACP_DC_MOTOR=0`；直接在主仓库续训、靠默认值的 run 会换成新执行器。
+- 验证：check_stage3 默认值下（电机曲线开）全部 OK，5090D-17 GPU1；torque_limits 的 env 与想象对照有差（max gap 2.6e-2，关电机曲线时为 0）：想象里还按固定力矩上限算，权重 -0.001，影响很小，ceadae3 起就有。
+
 #### Stage 3：move2goal 回到论文的门控，qd_excess 默认开（本提交）
 - 改动：`move2goal` 的 g_v 从速度线性奖励 `clip(v_toward / min(1.0, v_max), 0, 1)`（953fc25）改回论文的 `1[v_toward > 0.1]`（仍然保留超过 v_max 不给分），env 项和 `ACPStage3MDP.goal_terms` 同时改；`ACP_S3_QDX` 不设时默认 `10,8`（LX10），`ACP_S3_QDX=0` 关闭。planner 冻结**不是**默认，要冻结就传 `--agent.planner-update-start-iter 1000000000`。
 - 原因：用户 12-11：S3 在平地上也走得很快。速度线性奖励要到 1 m/s 才拿满分，1–2 m/s 都不罚，`goal_progress` 也按速度给分；关节速度由 qd_excess 管（12-10/11 的 SPD 对比里 LX10 最好：超限步 1 % → 0.03 %，膝 p99 20 → 11 rad/s，box_ascent / climb_over 等级基本保住）。

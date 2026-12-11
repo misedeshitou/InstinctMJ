@@ -61,9 +61,10 @@ class SharedDelayPdActuator(BuiltinPdActuator):
 
 
 def dc_motor_on() -> bool:
-    """``ACP_DC_MOTOR=1`` (read when the config is built; default off): the G1 PD actuators get the DC-motor torque-speed curve
+    """``ACP_DC_MOTOR`` (read when the config is built; default ON since 2026-12-11, user; ``ACP_DC_MOTOR=0`` / ``off``: the plain PD
+    actuators with fixed effort limits, as every run before): the G1 PD actuators get the DC-motor torque-speed curve
     (``SharedDelayDcPdActuatorCfg``; user 2026-12-11, parameters of NVIDIA WBC-AGILE ``agile/rl_env/assets/robots/unitree_g1.py``)."""
-    return os.environ.get("ACP_DC_MOTOR", "0").strip().lower() not in ("", "0", "off", "false", "no")
+    return os.environ.get("ACP_DC_MOTOR", "").strip().lower() not in ("0", "off", "false", "no")
 
 
 @requires_model_fields("jnt_actfrcrange")
