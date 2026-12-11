@@ -697,6 +697,15 @@
 
 ## 二、训练 / 评测记录
 
+#### EO75-G1：S2 冻结 planner + eta_obs 上限 0.75 + 参考接触标签不退火，S3 同样设置 + planner 交替更新 + 电机曲线 + bins（12-12 排队，5090D-17 GPU7）
+- 原因：用户 12-12 决定借鉴 yzq PartyMimic 的 EO75（`--eta_obs_max 0.75 --label_keep`）。S2EXP 的 frozen 臂在 eta_rew≈0.94 时攀爬崩掉：退火掉的参考项没有被冻结 planner 下的 commanded 项接替；S3 里控制器忘掉梯子。
+- 代码：`8ac161b`（新增 agent 参数 `eta_obs_max`、环境变量 `ACP_LABEL_KEEP`，都默认关），固定 worktree `/data/miku/work/InstinctMJ-EO75-G1`。脚本 `/data/miku/work/eo75_g1.sh`，日志 `runs/instinctmj/pipelines/EO75-G1/pipeline.log`。
+- S2：`rp1AcpStage2V1_EO75-G1-frozen`，和 S2EXP 臂 1 相同（S1 `rp1AcpTrackV1_S2EXP-G1` m50000、`planner_s50.pt`、planner 冻结），加 `--agent.eta-obs-max 0.75`、`ACP_LABEL_KEEP=1`，10000 次迭代。注意：`ACP_DC_MOTOR` 现在默认开，S2 也带电机曲线（S2EXP 臂 1 没有）。
+- S3：`rp1AcpStage3V1_EO75-G1-burst-dc`，从上面 S2 的 model_10000 起，10000 次迭代：参考 env 以 0.75 的概率看 planner 目标（目标 env 始终看 planner）、`ACP_LABEL_KEEP=1`、planner 交替更新（同 burst-dc：N=5、gap 200、K=200、new_frac 0.5、E=5），其余用 `8ac161b` 的默认（电机曲线、参考 env 从 reset bins 起步 + 片段权重先验、论文 move2goal、QDX 10,8）。
+- 启动方式：等 GPU7 上的 `-binscw` 结束并确认 GPU7 没有别人的进程，先各跑 30 次迭代的冒烟（检查 eta 上限和 label keep 的日志），通过后再跑正式训练。
+- 对照：S2 和 S2EXP 臂 1（frozen）比 7000 之后攀爬 / 梯子是否还崩；S3 和 burst-dc、binscw 比。
+- 结果：待补。
+
 #### S2EXP-G1-frozen6k-binscw：S3 参考 env 用 reset bins 起步 + 片段权重先验（12-12 00:18 起，5090D-17 GPU7）
 - 代码：`89b0233`，固定 worktree `/data/miku/work/InstinctMJ-S3BINSCW-G1`；和下面的 `-bins` 相同，只多了 `return_clip_weights=True`（启动日志：先验 balance_beams 16.0 %、climbing 11.9 %、gaps 9.4 %、ground_recovery 11.9 %、ladder_climbing 15.9 %、stairs 12.5 %、stepping_stones 16.2 %、walking 6.2 %，和 S2 一致）。脚本 `/data/miku/work/s2exp_s3binscw.sh`，日志 `runs/launch/S2EXP-s3binscw.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-binscw`，10000 次迭代。
 - 验证什么：同下。
