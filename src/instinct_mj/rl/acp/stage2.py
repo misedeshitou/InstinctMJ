@@ -383,11 +383,40 @@ def add_episodes(replay: "PartitionedReplay", episodes: list[Episode], label_sou
             kept = replay.add_goal(batch, ep.terrain_type, ep.tile, ep.quality)
             stats["goal_episodes"] += int(kept)
             stats["goal_rejected"] += int(not kept)
+            if kept:  # (the bursts of ``planner_burst_episodes`` count the kept episodes per goal tile; with FIFO eviction every one)
+                stats.setdefault("goal_kept_keys", []).append((int(ep.terrain_type), int(ep.tile)))
         else:
             replay.add_reference(batch, ep.terrain_type, ep.tile)
             stats["ref_episodes"] += 1
         stats["samples"] += batch["proprio"].shape[0]
     return stats
+
+
+class TileMixReplay:
+    """A view of a :class:`PartitionedReplay` for one planner burst (``planner_burst_episodes``): ``new_frac`` of every sample from the goal
+    tiles ``keys`` ((terrain type, tile) pairs; tile-uniform, then a stored sample uniformly), the rest from the whole replay."""
+
+    def __init__(self, replay: "PartitionedReplay", keys: list[tuple[int, int]], new_frac: float):
+        self.replay, self.new_frac = replay, new_frac
+        self.tiles = [replay.tiles[tt][tile] for tt, tile in keys
+                      if tt in replay.tiles and tile in replay.tiles[tt] and replay.tiles[tt][tile].total > 0]
+
+    def __len__(self) -> int:
+        return len(self.replay)
+
+    def sample(self, n: int) -> dict[str, torch.Tensor]:
+        n_new = int(round(n * self.new_frac)) if self.tiles else 0
+        parts = [self.replay.sample(n - n_new)] if n - n_new > 0 else []
+        if n_new > 0:
+            dev = self.replay.device
+            counts = torch.bincount(torch.randint(0, len(self.tiles), (n_new,)), minlength=len(self.tiles)).tolist()
+            for t, c in zip(self.tiles, counts):
+                if c > 0:
+                    idx = torch.randint(0, t.total, (c,), device=dev)
+                    parts.append({**{k: v[idx] for k, v in t.data.items()}, "ref_type": torch.full((c,), -1, dtype=torch.long, device=dev)})
+        keys = parts[0].keys()
+        perm = torch.randperm(n, device=self.replay.device)
+        return {k: torch.cat([p[k] for p in parts])[perm] for k in keys}
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -420,6 +449,13 @@ class _Tile:
         del self.quality[w], self.sizes[w]
         return w
 
+    def evict_oldest(self) -> int:
+        """Drop the first-stored episode (``PartitionedReplay.goal_fifo``); returns its index (0)."""
+        n0 = self.sizes[0]
+        self.data = {k: v[n0:] for k, v in self.data.items()}
+        del self.quality[0], self.sizes[0]
+        return 0
+
 
 class PartitionedReplay:
     """Planner replay of Stage 2 / 3 (paper p22, "Planner optimization and hindsight replay"): a reference partition and a goal-reaching
@@ -445,6 +481,7 @@ class PartitionedReplay:
         self.ref = HindsightReplay(0, device, proprio_dim, store_dtype)  # the plain ring is allocated when the first sample without identity arrives
         self.ref_tiles: dict[int, dict[int, HindsightReplay]] = {}
         self.tiles: dict[int, dict[int, _Tile]] = {}
+        self.goal_fifo = False  # True: goal tiles evict their oldest episode instead of the worst-quality one (``planner_burst_episodes``)
 
     @property
     def goal_size(self) -> int:
@@ -502,7 +539,7 @@ class PartitionedReplay:
         t.append(batch, quality)
         new = len(t.sizes) - 1
         while t.total > self.tile_capacity:
-            w = t.evict_worst()
+            w = t.evict_oldest() if self.goal_fifo else t.evict_worst()
             if w == new:
                 return False
             new -= w < new

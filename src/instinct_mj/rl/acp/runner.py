@@ -62,7 +62,7 @@ from .robot_profile import G1, env_profile
 from .term_head import TerminationHead
 from .planner import HANDS, AttentionContactPlanner, occ_thresholds, points_physical
 from .hindsight import LABEL_HORIZON, LABEL_MIN_SEGMENT, HindsightReplay
-from .stage2 import EpisodeRecorder, PartitionedReplay, PlannerTrainer, add_episodes, eta as eta_schedule, label_episode_samples, mix_contacts
+from .stage2 import EpisodeRecorder, PartitionedReplay, PlannerTrainer, TileMixReplay, add_episodes, eta as eta_schedule, label_episode_samples, mix_contacts
 from .sim import ACPSimReader, build_mdp, dr_range_xi_stats
 from . import wm_features
 from . import wmres
@@ -422,6 +422,12 @@ class ACPRunner:
             )  # fmt: skip
             if c["planner_label_source"] not in ("hindsight", "command"):
                 raise ValueError(f"planner_label_source {c['planner_label_source']!r}: expected hindsight / command")
+            self.burst_pending: dict[tuple[int, int], int] = {}  # (terrain type, tile) -> kept goal episodes since its last burst
+            self.burst_last_it, self.burst_count = -(10**9), 0  # (not saved: a resumed run starts counting again)
+            if c["planner_burst_episodes"] > 0:
+                print(f"[planner] bursts: {c['planner_burst_steps']} steps when a goal tile gained {c['planner_burst_episodes']} successful episodes, "
+                      f">= {c['planner_burst_gap']} iterations apart, {c['planner_burst_new_frac']:.0%} of every batch from the due tiles "
+                      f"(at most {c['planner_burst_epochs']:g} passes over them), FIFO goal tiles", flush=True)
             self.recorder = EpisodeRecorder(self.N, device, max_steps=self.planner_record_steps(), proprio_dim=self.planner_proprio,
                                             record_command=c["planner_label_source"] == "command", record_reference=c["planner_strict_success"])
             print(f"[planner] labels {c['planner_label_source']}, strict success {c['planner_strict_success']}"
@@ -431,6 +437,8 @@ class ACPRunner:
             self.contact_point_ids = [points_sensor.primary_names.index(name) for name in profile.contact_links]
             self.last_contact_pos = torch.zeros(self.N, NUM_CONTACT, 3, device=device)
             self.replay = self.make_replay()
+            if c["planner_burst_episodes"] > 0 and hasattr(self.replay, "goal_fifo"):
+                self.replay.goal_fifo = True  # (bursts: every successful goal episode is kept and counted, the oldest is evicted)
             assert self.replay.ref_tile_capacity == c["planner_ref_tile_capacity"], "make_replay must pass planner_ref_tile_capacity"
             ref_tiles_max = len(self.clip_group)  # one reference tile per clip
             self.replay.limit_reference_memory(int(c["planner_ref_budget_gb"] * 2**30), ref_tiles_max)
@@ -738,6 +746,8 @@ class ACPRunner:
         if c["planner_success_only"]:
             added = add_episodes(self.replay, episodes, label_source=c["planner_label_source"], strict=strict)
             stats.setdefault("rec_strict_rejected", []).append(float(added["strict_rejected"]))
+            for key in added.get("goal_kept_keys", []):
+                self.burst_pending[key] = self.burst_pending.get(key, 0) + 1
         else:  # test switch: every episode is labeled
             added = dict(ref_episodes=0, goal_episodes=0, samples=0)
             for ep in episodes:
@@ -757,9 +767,41 @@ class ACPRunner:
         None before ``planner_update_start_iter`` (the planner stays as it is)."""
         if self.it < self.cfg["planner_update_start_iter"]:
             return None
+        if self.cfg["planner_burst_episodes"] > 0:
+            return self.planner_burst()
         losses = self.planner_trainer.update(self.replay)
         self.planner.eval()
         return losses
+
+    def planner_burst(self) -> dict | None:
+        """``planner_burst_episodes``: ``planner_burst_steps`` planner steps in one go when a goal tile is due and the last burst is at least
+        ``planner_burst_gap`` iterations old; else None (the planner stays frozen)."""
+        c = self.cfg
+        if self.it - self.burst_last_it < c["planner_burst_gap"]:
+            return None
+        due = sorted(k for k, n in self.burst_pending.items() if n >= c["planner_burst_episodes"])
+        if not due:
+            return None
+        tr = self.planner_trainer
+        steps0, k0 = tr.num_updates, tr.updates_per_iter
+        tr.updates_per_iter = c["planner_burst_steps"]
+        n_due = sum(self.replay.tiles[t][tile].total for t, tile in due if t in self.replay.tiles and tile in self.replay.tiles[t])
+        frac = min(c["planner_burst_new_frac"], c["planner_burst_epochs"] * n_due / max(c["planner_burst_steps"] * tr.batch_size, 1))
+        try:
+            losses = tr.update(TileMixReplay(self.replay, due, frac))
+        finally:
+            tr.updates_per_iter = k0
+        self.planner.eval()
+        if losses is None:  # (the replay is below ``planner_min_entries``: try again at the next iteration)
+            return None
+        for k in due:
+            self.burst_pending[k] = 0
+        self.burst_last_it, self.burst_count = self.it, self.burst_count + 1
+        names = getattr(self, "burst_type_names", None)
+        tiles = ", ".join(f"{names[t] if names and 0 <= t < len(names) else t}:{tile}" for t, tile in due)
+        print(f"[planner burst {self.burst_count}] it {self.it}: {tr.num_updates - steps0} steps on {len(due)} due tile(s) ({tiles}; {n_due} samples, {frac:.0%} of a batch) | "
+              f"aff {losses.get('affordance', float('nan')):.3f} occ {losses.get('occupancy', float('nan')):.4f} acc {losses.get('occ_acc', float('nan')):.3f}", flush=True)
+        return {**losses, "burst_tiles": float(len(due)), "burst_due_frac": float(frac)}
 
     def _build_fns(self):
         mdp, wm, kin = self.mdp, self.wm, self.kin
@@ -1807,6 +1849,10 @@ class ACPRunner:
                         row["planner/strict_rejected_episodes"] = rej
                         row["planner/strict_pass_rate"] = float(sum(stats_h["rec_episodes"])) / max(float(sum(stats_h["rec_episodes"])) + rej, 1.0)
                     row["planner/updating"] = float(self.it >= self.cfg["planner_update_start_iter"])
+                    if self.cfg["planner_burst_episodes"] > 0:
+                        row["planner/bursts"] = float(self.burst_count)
+                        row["planner/burst_due_tiles"] = float(sum(n >= self.cfg["planner_burst_episodes"] for n in self.burst_pending.values()))
+                        row["planner/burst_pending_max"] = float(max(self.burst_pending.values(), default=0))
                     if len(self.replay) > 0:
                         row["planner/replay_positive_rate"] = float(self.replay.sample(4096)["target_flag"].float().mean())  # share of (step, body) labels with a target
                         row.update(self.planner_group_stats())

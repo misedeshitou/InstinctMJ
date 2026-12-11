@@ -284,6 +284,26 @@ class ACPRunnerCfg:
     ``planner_pretrain_frac`` of its samples from it (same group-uniform / clip-uniform sampling). "" = off (default)."""
     planner_pretrain_frac: float = 0.25
     """Share of every planner batch drawn from ``planner_pretrain_replay`` (user 2026-12-10: 25 %)."""
+    # ---- Stage 3 alternating planner / controller updates (user 2026-12-11; default off = the planner steps every iteration) ----
+    planner_burst_episodes: int = 0
+    """> 0: the planner is frozen except for bursts. A goal (terrain type, level) tile is due when it has gained this many successful episodes
+    in the replay since its last burst (a newly reached level as well as a level reached before: the counter restarts at every burst). At an
+    iteration with a due tile, and at least ``planner_burst_gap`` iterations after the previous burst, the planner takes
+    ``planner_burst_steps`` optimizer steps in one go (the controller does not change in between: no env step, no policy update), every
+    batch ``planner_burst_new_frac`` from the due tiles and the rest from the whole replay; the controller then trains on the frozen planner
+    until the next burst. 0 = off (default)."""
+    planner_burst_steps: int = 200
+    """Planner optimizer steps of one burst (``planner_burst_episodes``)."""
+    planner_burst_gap: int = 200
+    """Minimum iterations between two bursts (the controller trains on the frozen planner in between). With the defaults at most
+    max_iterations / 200 bursts x 200 steps = max_iterations planner steps: the budget of the every-iteration update (1 step per iteration)."""
+    planner_burst_new_frac: float = 0.5
+    """Share of every burst batch drawn from the due tiles (tile-uniform); the rest comes from the whole replay (``PartitionedReplay.sample``)."""
+    planner_burst_epochs: float = 5.0
+    """Cap of one burst on the due-tile samples: at most this many passes over them (the due share of a batch is lowered to
+    epochs x due samples / (steps x batch) when that is below ``planner_burst_new_frac``), so a burst does not overfit a few small tiles.
+    With bursts on, the goal tiles evict their oldest episode (FIFO, user 2026-12-11 option b) instead of the worst-quality one: every
+    successful goal episode is kept and counted, and the due tiles hold the controller's latest behaviour."""
     # ---- official HybridRobotics/supermimic: the remaining parameters ----
     wm_nominal: str = "0.01,0.02,0.1,3.14"
     """Nominal errors of the Bryson loss on the official gencoord loss blocks: root position [m], root rotation [rad] (rotation matrix x sqrt(1/2)), joint position [rad], joint
