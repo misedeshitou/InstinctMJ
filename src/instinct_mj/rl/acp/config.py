@@ -215,6 +215,17 @@ class ACPRunnerCfg:
     default 0, Stage 2 sets it)."""
     eta_ann_iters: int = 1
     """N_ann of Eq. (3): shared transition duration in iterations (ACP-unspecified; default 1, Stage 2 sets it)."""
+    planner_admit_hand_types: str = ""
+    """Stage 3 hand admission gate (2026-12-12, yzq's PartyMimic ``--admit_hand_types`` / ``--admit_hand_min`` / ``--admit_hand_min_h`` /
+    ``--admit_hand_min_z``): comma-separated goal terrain types (arena type names, e.g. "ladder,box_ascent,climb_over") whose successful goal episodes
+    enter the planner replay only with at least ``planner_admit_hand_min`` steps of upper-body contact (a hand or elbow with force > 1 N at
+    ``planner_admit_hand_min_z`` m or more above the start floor), when the episode climbed ``planner_admit_hand_min_rise`` m or more. "" = off (default)."""
+    planner_admit_hand_min: int = 15
+    """Hand admission gate: minimum number of steps with an upper-body contact (``planner_admit_hand_types``)."""
+    planner_admit_hand_min_rise: float = 0.55
+    """Hand admission gate: applies to episodes whose feet rose at least this much (m; highest lower foot minus its start height); 0 = all."""
+    planner_admit_hand_min_z: float = 0.20
+    """Hand admission gate: an upper-body contact counts only this far (m) or more above the start floor (lower foot at the first step)."""
     eta_obs_max: float = 1.0
     """Cap of the observation hand-over (2026-12-12, yzq's PartyMimic ``--eta_obs_max``, 0.75 there): Stage 2 ``eta_obs = min(eta_obs(u), eta_obs_max)``,
     so ``1 - eta_obs_max`` of the env steps keep the reference command in the observation; Stage 3: the reference envs (real and imagined) get the

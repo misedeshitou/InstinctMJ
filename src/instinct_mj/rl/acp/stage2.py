@@ -363,18 +363,40 @@ def episode_strict_success(ep: Episode, min_recall: float = 0.8, **recall_kwargs
     return all(math.isnan(r) or r >= min_recall for r in reference_contact_recall(ep, **recall_kwargs))
 
 
+UPPER_BODIES = tuple(i for i, n in enumerate(CONTACT_BODIES) if n.endswith(("_hand", "_elbow")))
+"""The hands and elbows (``episode_hand_ok``)."""
+FEET_BODIES = tuple(i for i, n in enumerate(CONTACT_BODIES) if n.endswith("_foot"))
+
+
+def episode_hand_ok(ep: Episode, types: frozenset, min_steps: int, min_rise: float = 0.0, min_z: float = 0.0, force_threshold: float = 1.0) -> bool:
+    """The hand admission gate (``planner_admit_hand_types``): False for a goal episode of one of ``types`` that climbed ``min_rise`` (the lower foot's
+    highest point above its start) and has fewer than ``min_steps`` steps with a hand or elbow in contact (``contact_force_z`` > ``force_threshold``)
+    at ``min_z`` or more above the start floor; True otherwise (reference episodes, other types, low climbs)."""
+    if not ep.is_goal or ep.terrain_type not in types or ep.proprio.shape[0] == 0:
+        return True
+    feet_z = ep.body_pos_w[:, FEET_BODIES, 2].min(-1).values
+    if float(feet_z.max() - feet_z[0]) < min_rise:
+        return True
+    up = list(UPPER_BODIES)
+    touch = (ep.contact_force_z[:, up].abs() > force_threshold) & (ep.body_pos_w[:, up, 2] >= feet_z[0] + min_z)
+    return int(touch.any(-1).sum()) >= min_steps
+
+
 def add_episodes(replay: "PartitionedReplay", episodes: list[Episode], label_source: str = "hindsight", strict: dict | None = None,
-                 **label_kwargs) -> dict[str, float]:
+                 hand_gate: dict | None = None, **label_kwargs) -> dict[str, float]:
     """Label the successful episodes and push them into the replay partition of their type. Returns counts for logging.
 
     ``strict``: the arguments of ``episode_strict_success`` (``min_recall``, ``radius``, ``window``); a reference episode that fails it is
     not added (counted in ``strict_rejected``). None: the paper filter only. ``label_source``: see ``label_episode_samples``."""
-    stats = dict(ref_episodes=0, goal_episodes=0, goal_rejected=0, samples=0, strict_rejected=0)
+    stats = dict(ref_episodes=0, goal_episodes=0, goal_rejected=0, samples=0, strict_rejected=0, hand_rejected=0)
     for ep in episodes:
         if not ep.success or ep.proprio.shape[0] == 0:
             continue
         if strict is not None and not episode_strict_success(ep, **strict):
             stats["strict_rejected"] += 1
+            continue
+        if hand_gate is not None and not episode_hand_ok(ep, **hand_gate):  # (``hand_gate``: the arguments of ``episode_hand_ok``)
+            stats["hand_rejected"] += 1
             continue
         batch = label_episode_samples(ep, label_source, **label_kwargs)
         if batch is None:  # truncated with no labelable step left

@@ -758,8 +758,11 @@ class ACPRunner:
         strict = (dict(min_recall=c["planner_strict_min_recall"], radius=c["planner_strict_radius"], window=c["planner_strict_window"])
                   if c["planner_strict_success"] else None)
         if c["planner_success_only"]:
-            added = add_episodes(self.replay, episodes, label_source=c["planner_label_source"], strict=strict)
+            hand_gate = getattr(self, "hand_gate", None)  # (Stage 3, ``planner_admit_hand_types``)
+            added = add_episodes(self.replay, episodes, label_source=c["planner_label_source"], strict=strict, hand_gate=hand_gate)
             stats.setdefault("rec_strict_rejected", []).append(float(added["strict_rejected"]))
+            if hand_gate is not None:
+                stats.setdefault("rec_hand_rejected", []).append(float(added["hand_rejected"]))
             for key in added.get("goal_kept_keys", []):
                 self.burst_pending[key] = self.burst_pending.get(key, 0) + 1
         else:  # test switch: every episode is labeled
@@ -1862,6 +1865,8 @@ class ACPRunner:
                         rej = float(sum(stats_h.get("rec_strict_rejected", [])))
                         row["planner/strict_rejected_episodes"] = rej
                         row["planner/strict_pass_rate"] = float(sum(stats_h["rec_episodes"])) / max(float(sum(stats_h["rec_episodes"])) + rej, 1.0)
+                    if "rec_hand_rejected" in stats_h:  # (Stage 3 hand admission gate) successful goal episodes kept out for lack of hand contact
+                        row["planner/hand_rejected_episodes"] = float(sum(stats_h["rec_hand_rejected"]))
                     row["planner/updating"] = float(self.it >= self.cfg["planner_update_start_iter"])
                     if self.cfg["planner_burst_episodes"] > 0:
                         row["planner/bursts"] = float(self.burst_count)

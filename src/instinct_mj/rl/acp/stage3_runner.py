@@ -134,6 +134,16 @@ class ACPStage3Runner(ACPRunner):
         """``ACPRunner.setup_training`` (with the Stage 3 MDP, buffer and replay of the hooks below) plus the goal-reaching critic Vfs."""
         c, device = self.cfg, self.device
         super().setup_training()
+        self.hand_gate = None
+        if c.get("planner_admit_hand_types", ""):  # yzq's hand admission gate of the goal episodes (``planner_admit_hand_types``)
+            names = list(self.unwrapped.cfg.scene.arena.types)
+            want = [t.strip() for t in c["planner_admit_hand_types"].split(",") if t.strip()]
+            if any(t not in names for t in want):
+                raise ValueError(f"planner_admit_hand_types {want}: arena types are {names}")
+            self.hand_gate = dict(types=frozenset(names.index(t) for t in want), min_steps=int(c["planner_admit_hand_min"]),
+                                  min_rise=float(c["planner_admit_hand_min_rise"]), min_z=float(c["planner_admit_hand_min_z"]))
+            print(f"[stage3] hand admission gate: {want} need >= {self.hand_gate['min_steps']} upper-body contact steps >= {self.hand_gate['min_z']} m above the start floor "
+                  f"when the feet rose >= {self.hand_gate['min_rise']} m", flush=True)
         if float(c.get("eta_obs_max", 1.0)) < 1.0 or self.mdp.label_keep:
             print(f"[stage3] reference envs: planner command with p = {min(1.0, float(c.get('eta_obs_max', 1.0)))} (eta_obs_max), track_contact_label kept: {self.mdp.label_keep}", flush=True)
         if self.reset_bins is not None:  # ``ACP_S3_REF_START=bins`` (default): the reset bins of the reference envs, as Stage 2; the goal envs follow no clip
