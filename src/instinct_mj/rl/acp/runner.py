@@ -288,6 +288,10 @@ class ACPRunner:
         c, env, device = self.cfg, self.env, self.device
         if c["contact_source"] not in ("reference", "planner", "mixed"):
             raise ValueError(f"contact_source must be 'reference', 'planner' or 'mixed', got {c['contact_source']!r}")
+        if not 0.0 < float(c.get("eta_obs_max", 1.0)) <= 1.0:
+            raise ValueError(f"eta_obs_max must be in (0, 1], got {c['eta_obs_max']}")
+        if c["contact_source"] == "mixed" and float(c.get("eta_obs_max", 1.0)) < 1.0:
+            print(f"[stage2] eta_obs capped at {float(c['eta_obs_max'])} (eta_obs_max)", flush=True)
         if c["contact_source"] == "mixed" and c["eta_rew_start_iter"] <= c["eta_obs_start_iter"]:
             raise ValueError("contact_source='mixed': eta_rew_start_iter must be > eta_obs_start_iter (u_rew > u_obs)")
         if c["start_sampling"] not in ("uniform", "per_motion"):
@@ -687,7 +691,12 @@ class ACPRunner:
             return 0.0, 0.0
         if c["contact_source"] == "planner":
             return 1.0, 1.0
-        return eta_schedule(self.it, c["eta_obs_start_iter"], c["eta_ann_iters"]), eta_schedule(self.it, c["eta_rew_start_iter"], c["eta_ann_iters"])
+        return (min(eta_schedule(self.it, c["eta_obs_start_iter"], c["eta_ann_iters"]), float(c.get("eta_obs_max", 1.0))),
+                eta_schedule(self.it, c["eta_rew_start_iter"], c["eta_ann_iters"]))
+
+    def obs_eta(self) -> float | torch.Tensor:
+        """Probability of the planner command in the observation of the real envs: ``eta()[0]`` (the Stage 3 runner: a per-env (N,) tensor with ``eta_obs_max`` < 1)."""
+        return self.eta()[0]
 
     @torch.no_grad()
     def plan_contacts(self, obs: torch.Tensor, planner_obs: torch.Tensor, eta_obs: float) -> tuple[torch.Tensor, torch.Tensor]:
@@ -964,9 +973,9 @@ class ACPRunner:
             ctx = self.step_context()
             fk = self.kin.forward(*S)
             lp0 = fk[0]
-            eta_obs = self.eta()[0]
+            eta_obs = self.obs_eta()
             obs_in, planner_obs_in = self.obs, self.planner_obs
-            if eta_obs > 0:
+            if torch.is_tensor(eta_obs) or eta_obs > 0:
                 obs_in, _ = self.plan_contacts(self.obs, planner_obs_in, eta_obs)
             if self.recorder is not None:  # everything the recorder stores for step t describes the state s_t the action is computed from
                 sensor = self.unwrapped.scene["height_scanner"]  # the estimated pelvis pose of the observation (frame of the contact targets)

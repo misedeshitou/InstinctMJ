@@ -81,8 +81,10 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
     ):  # fmt: skip
         if name in rewards:  # (plan B ``ACP_CONTACT_TERMS=commanded``: no track_contact_target)
             rewards[name].func = func
+    from instinct_mj.tasks.acp import planb
+
     for name in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_contact_target"):
-        if name in rewards:
+        if name in rewards and not (name == "track_contact_label" and planb.label_keep()):  # (``ACP_LABEL_KEEP``: the reference labels keep their weight)
             rewards[name].weight = 0.0
     # plan B: the commanded-contact terms replace the planned-contact term (the runner evaluates them with the planner targets on every row)
     rewards["track_planned_contact"].weight = 0.0 if "commanded_contact_label" in rewards else 1.5

@@ -312,6 +312,7 @@ class ACPMDP:
         from instinct_mj.tasks.acp import planb
 
         self.commanded = "commanded_contact_label" in self.p
+        self.label_keep = planb.label_keep()  # ``ACP_LABEL_KEEP``: track_contact_label does not fade with eta_rew (``weights``)
         # (the env's value when it registers the commanded-contact terms: recorded in params/env.yaml)
         self.commanded_planner_only = False  # Stage 3 (eta_rew = 1): the reference side of the commanded-contact terms has weight 0 and is skipped
         self.frozen_memory = int(self.p["commanded_contact_label"].get("memory", planb.frozen_memory())) if self.commanded else planb.frozen_memory()
@@ -646,7 +647,7 @@ class ACPMDP:
         ``track_body_ang_vel`` keep their weights (the paper keeps all other terms)."""
         w = dict(self.w)
         for n in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_body_pos_anchor", "track_contact_target", "contact_target_dist"):
-            if n in w:  # (track_contact_target: tasks built before 2026-12-01 do not have it)
+            if n in w and not (n == "track_contact_label" and self.label_keep):  # (track_contact_target: tasks built before 2026-12-01 do not have it)
                 w[n] = w[n] * (1 - eta_rew)
         # plan B (``ACP_CONTACT_TERMS=commanded``): the commanded-contact terms keep their weights (their TARGETS move from the reference to the planner,
         # ``reward``); the planned-contact term is replaced by them

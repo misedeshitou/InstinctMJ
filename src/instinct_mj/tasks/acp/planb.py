@@ -153,3 +153,11 @@ def check_labels(recorded: dict | None, what: str) -> None:
 def summary() -> str:
     return (f"[planb] contact_hold={contact_hold()} footprint={footprint()} planner_scan_wide={planner_scan_wide()} cmd_perturb={cmd_perturb()} "
             f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()} hs_foot_min={hs_foot_min()}")
+
+
+def label_keep() -> bool:
+    """``ACP_LABEL_KEEP=1`` (2026-12-12, yzq's PartyMimic ``--label_keep``; default off, NOT turned on by ``ACP_PLANB``): ``track_contact_label`` (the
+    reference contact labels) keeps its full weight through the Stage 2 reward hand-over and on the Stage 3 reference envs instead of fading with
+    ``1 - eta_rew``; the other reference-only terms (contact positions, ``track_body_pos_anchor``) still fade. Read when the env config and the
+    runner's MDP are built (Stage 3: the env weight of ``track_contact_label`` is kept, recorded in ``params/env.yaml``)."""
+    return os.environ.get("ACP_LABEL_KEEP", "0").strip().lower() not in _OFF

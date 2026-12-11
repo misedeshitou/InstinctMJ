@@ -215,6 +215,10 @@ class ACPRunnerCfg:
     default 0, Stage 2 sets it)."""
     eta_ann_iters: int = 1
     """N_ann of Eq. (3): shared transition duration in iterations (ACP-unspecified; default 1, Stage 2 sets it)."""
+    eta_obs_max: float = 1.0
+    """Cap of the observation hand-over (2026-12-12, yzq's PartyMimic ``--eta_obs_max``, 0.75 there): Stage 2 ``eta_obs = min(eta_obs(u), eta_obs_max)``,
+    so ``1 - eta_obs_max`` of the env steps keep the reference command in the observation; Stage 3: the reference envs (real and imagined) get the
+    planner command with this probability, the goal envs always. 1 = the paper (default)."""
     planner_checkpoint: str = ""
     """Initial weights (``AttentionContactPlanner`` state dict) of the planner when the runner has one ("" = random init, default "")."""
     train_planner: bool = False

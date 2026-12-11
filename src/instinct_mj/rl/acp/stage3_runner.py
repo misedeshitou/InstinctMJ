@@ -123,11 +123,19 @@ class ACPStage3Runner(ACPRunner):
         if self.cfg["no_critic"]:
             raise ValueError("Stage 3 bootstraps with the two critics (no_critic=False).")
 
+    def obs_eta(self) -> float | torch.Tensor:
+        """``eta_obs_max`` < 1 (yzq's EO75): the reference envs get the planner command with probability ``eta_obs_max`` (the reference command otherwise),
+        the goal envs always (they have no reference)."""
+        cap = float(self.cfg.get("eta_obs_max", 1.0))
+        return 1.0 if cap >= 1.0 else torch.where(self.is_goal, 1.0, cap)
+
     # ------------------------------------------------------------------------------------------------
     def setup_training(self) -> None:
         """``ACPRunner.setup_training`` (with the Stage 3 MDP, buffer and replay of the hooks below) plus the goal-reaching critic Vfs."""
         c, device = self.cfg, self.device
         super().setup_training()
+        if float(c.get("eta_obs_max", 1.0)) < 1.0 or self.mdp.label_keep:
+            print(f"[stage3] reference envs: planner command with p = {min(1.0, float(c.get('eta_obs_max', 1.0)))} (eta_obs_max), track_contact_label kept: {self.mdp.label_keep}", flush=True)
         if self.reset_bins is not None:  # ``ACP_S3_REF_START=bins`` (default): the reset bins of the reference envs, as Stage 2; the goal envs follow no clip
             self.reset_bins.env_mask = ~self.is_goal
             self.reset_bins.max_return = self.bins_max_return(None, self.eta()[1])
@@ -542,7 +550,7 @@ class ACPStage3Runner(ACPRunner):
         shapes)."""
         c, dev = self.cfg, self.device
         warm = self.it < c["vfs_warmup_iters"]
-        eta_obs, eta_rew = self.eta()  # 1 / 1 (contact_source "planner")
+        eta_obs, eta_rew = self.eta()  # 1 / 1 (contact_source "planner"); "e:obs" (the reference starts) is capped by eta_obs_max, the goal starts use the planner
         self.mdp.commanded_planner_only = float(eta_rew) >= 1.0  # plan B: no reference side of the commanded-contact terms (weight 1 - eta_rew = 0)
         self.update_value_bound(eta_rew)  # Vm: the tracking terms of the reference starts
         first = self.v_max_goal is None
@@ -557,7 +565,7 @@ class ACPStage3Runner(ACPRunner):
         s_g, h_g = self.sample_goal_starts(B_g)
         has = [self.ret_std["ref"] is not None, self.ret_std["goal"] is not None]
         x = {**{"sm:" + k: v for k, v in s_m.items()}, **{"hm:" + k: v for k, v in h_m.items()}, **{"sg:" + k: v for k, v in s_g.items()}, **{"hg:" + k: v for k, v in h_g.items()},
-             "e:obs": torch.tensor(eta_obs, device=dev), "e:rew": torch.tensor(eta_rew, device=dev), "e:vmax": torch.tensor(self.v_max, device=dev),
+             "e:obs": torch.tensor(min(float(eta_obs), float(c.get("eta_obs_max", 1.0))), device=dev), "e:rew": torch.tensor(eta_rew, device=dev), "e:vmax": torch.tensor(self.v_max, device=dev),
              "e:vmax_goal": torch.tensor(self.v_max_goal, device=dev), "rs:has": torch.tensor(has, device=dev),
              "rs:prev": torch.stack([r if r is not None else torch.zeros((), device=dev) for r in (self.ret_std["ref"], self.ret_std["goal"])])}  # fmt: skip
         captured = getattr(self, "_captured_policy", None)
