@@ -1,11 +1,14 @@
-"""Position-velocity PD actuators of the ACP tracking task whose action delay is ONE lag per env shared by all actuator groups."""
+"""Position-velocity PD actuators of the ACP tracking task whose action delay is ONE lag per env shared by all actuator groups, and their
+DC-motor variant (``ACP_DC_MOTOR=1``): the joint effort limit follows the torque-speed curve of the motor."""
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
+from mjlab.managers.event_manager import requires_model_fields
 from mjlab.actuator import BuiltinPdActuator, BuiltinPdActuatorCfg
 from mjlab.utils.buffers import DelayBuffer
 
@@ -55,3 +58,62 @@ class SharedDelayPdActuator(BuiltinPdActuator):
             update_period=self.cfg.delay_update_period,
             per_env_phase=self.cfg.delay_per_env_phase,
         )
+
+
+def dc_motor_on() -> bool:
+    """``ACP_DC_MOTOR=1`` (read when the config is built; default off): the G1 PD actuators get the DC-motor torque-speed curve
+    (``SharedDelayDcPdActuatorCfg``; user 2026-12-11, parameters of NVIDIA WBC-AGILE ``agile/rl_env/assets/robots/unitree_g1.py``)."""
+    return os.environ.get("ACP_DC_MOTOR", "0").strip().lower() not in ("", "0", "off", "false", "no")
+
+
+@requires_model_fields("jnt_actfrcrange")
+def dc_motor_fields(env, env_ids) -> None:
+    """No-op startup event: makes ``jnt_actfrcrange`` a per-env model field, which ``SharedDelayDcPdActuator`` rewrites every physics step."""
+
+
+@dataclass(kw_only=True)
+class SharedDelayDcPdActuatorCfg(SharedDelayPdActuatorCfg):
+    """``SharedDelayPdActuatorCfg`` with the linear torque-speed curve of mjlab's ``DcMotorActuator`` (``dc_motor_clip``), kept on the
+    built-in (implicit) PD: every physics step, before the step, the joint effort range ``jnt_actfrcrange`` of every env becomes
+    [max(sat (-1 - qd / v_max), -effort_limit), min(sat (1 - qd / v_max), effort_limit)] at the current joint velocity qd. The PD gains,
+    their randomization and every reader of ``actuator_gainprm`` are unchanged. Needs the ``dc_motor_fields`` startup event."""
+
+    saturation_effort: float
+    """Stall torque [N m] (at qd = 0)."""
+    velocity_limit: float
+    """No-load speed [rad/s] (the torque in the direction of motion reaches 0)."""
+
+    def build(self, entity: Entity, target_ids: list[int], target_names: list[str]) -> SharedDelayDcPdActuator:
+        return SharedDelayDcPdActuator(self, entity, target_ids, target_names)
+
+
+class SharedDelayDcPdActuator(SharedDelayPdActuator):
+    def edit_spec(self, spec, target_names: list[str]) -> None:
+        super().edit_spec(spec, target_names)
+        self._mjs_joints = [spec.joint(name) for name in target_names]
+
+    def initialize(self, mj_model, model, data, device: str) -> None:
+        super().initialize(mj_model, model, data, device)
+        self._wp_model, self._nworld = model, data.nworld
+        self._jnt_ids = torch.tensor([j.id for j in self._mjs_joints], dtype=torch.long, device=device)
+        self._range_src = None
+        c = self.cfg
+        self._corner = c.velocity_limit * (1.0 + c.effort_limit / c.saturation_effort)  # (``dc_motor_clip``: the curve ends at -effort_limit)
+
+    def _frc_range(self):
+        """``jnt_actfrcrange`` of the model bridge (a ``TorchArray``: its ``__setitem__`` writes on the simulation stream). The bridge re-wraps
+        the field after ``expand_model_fields``, so it is re-read every call and checked once per new wrapper."""
+        arr = self._wp_model.jnt_actfrcrange
+        if arr is not self._range_src:
+            if arr.dim() != 3 or arr.shape[0] != self._nworld or arr.stride(0) == 0:
+                raise RuntimeError(f"ACP_DC_MOTOR: jnt_actfrcrange {tuple(arr.shape)} is not a per-env field (add the dc_motor_fields startup event)")
+            self._range_src = arr
+        return arr
+
+    def compute(self, cmd):
+        c = self.cfg
+        v = cmd.vel.clamp(-self._corner, self._corner) / c.velocity_limit
+        r = self._frc_range()
+        r[:, self._jnt_ids, 1] = (c.saturation_effort * (1.0 - v)).clamp(max=c.effort_limit)
+        r[:, self._jnt_ids, 0] = (c.saturation_effort * (-1.0 - v)).clamp(min=-c.effort_limit)
+        return super().compute(cmd)

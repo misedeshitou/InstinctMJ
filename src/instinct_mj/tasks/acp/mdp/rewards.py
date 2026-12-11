@@ -376,8 +376,8 @@ def torque_limit_excess(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = Scen
         q = robot.data.joint_pos[:, target_ids]
         qd = robot.data.joint_vel[:, target_ids]
         computed[:, target_ids] = kp * (ctrl[:, pos_ids] - q) + kd * (ctrl[:, vel_ids] - qd)
-    effort_limit = model.jnt_actfrcrange[:, robot.indexing.joint_ids, 1]
-    applied = torch.maximum(torch.minimum(computed, effort_limit), -effort_limit)
+    frc_range = model.jnt_actfrcrange[:, robot.indexing.joint_ids]  # (asymmetric with ``ACP_DC_MOTOR``: the torque-speed curve)
+    applied = torch.maximum(torch.minimum(computed, frc_range[..., 1]), frc_range[..., 0])
     return (computed - applied).abs()[:, asset_cfg.joint_ids].sum(-1)
 
 

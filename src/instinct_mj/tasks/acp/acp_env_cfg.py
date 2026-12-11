@@ -330,7 +330,9 @@ def make_rewards() -> dict[str, RewTermCfg]:
 
 def make_events() -> dict[str, EventTermCfg]:
     """Domain randomization of paper Table S2, the reset to the reference and the episode start frame."""
-    return {
+    from instinct_mj.tasks.acp.mdp.actuators import dc_motor_fields, dc_motor_on
+
+    events = {
         "match_motion_ref_with_scene": EventTermCfg(
             func=instinct_mdp.match_motion_ref_with_scene,
             mode="startup",
@@ -465,6 +467,9 @@ def make_events() -> dict[str, EventTermCfg]:
             },
         ),
     }
+    if dc_motor_on():  # (``ACP_DC_MOTOR``: the per-env effort range the DC-motor actuators rewrite)
+        events["dc_motor_fields"] = EventTermCfg(func=dc_motor_fields, mode="startup")
+    return events
 
 
 def make_curriculum() -> dict[str, CurriculumTermCfg]:

@@ -10,7 +10,7 @@ from mjlab.viewer.viewer_config import ViewerConfig
 
 import instinct_mj.tasks.acp.acp_env_cfg as acp_cfg
 import instinct_mj.tasks.acp.scene_cfg as scene_cfg
-from instinct_mj.tasks.acp.mdp.actuators import SharedDelayPdActuatorCfg
+from instinct_mj.tasks.acp.mdp.actuators import SharedDelayDcPdActuatorCfg, SharedDelayPdActuatorCfg, dc_motor_on
 from instinct_mj.tasks.acp.terrain_layout import CompactFiledTerrainGenerator
 from instinct_mj.assets.acp_g1 import get_acp_g1_spec, write_acp_g1_mjcf
 from instinct_mj.motion_reference import MotionSequence
@@ -38,8 +38,11 @@ _DELAY_RESET_ONLY_PERIOD = 1_000_000
 _MAX_DELAY_STEPS = 4
 
 
-def _pd(joints: tuple[str, ...], kp: float, kd: float, effort_limit: float) -> SharedDelayPdActuatorCfg:
-    return SharedDelayPdActuatorCfg(
+def _pd(joints: tuple[str, ...], kp: float, kd: float, effort_limit: float, sat: float, v_max: float) -> SharedDelayPdActuatorCfg:
+    """``sat`` / ``v_max``: stall torque / no-load speed of the DC-motor curve, used with ``ACP_DC_MOTOR=1`` only."""
+    dc = dict(saturation_effort=sat, velocity_limit=v_max) if dc_motor_on() else {}
+    return (SharedDelayDcPdActuatorCfg if dc else SharedDelayPdActuatorCfg)(
+        **dc,
         target_names_expr=joints,
         stiffness=kp,
         damping=kd,
@@ -60,14 +63,16 @@ ACP_G1_MJCF_PATH = write_acp_g1_mjcf()
 acp_g1_actuator_cfgs: tuple[ActuatorCfg, ...] = (
     # PD gains (kp, kd) of the authors' deploy config (REPORT.md section 3.4); effort limits = ctrlrange of the playground MJCF motors, except
     # hip_roll: 139 N m of its 7520-22 motor (as the knee; BeyondMimic G1, runner.SM_MOTORS) instead of the MJCF's 88 (overrides its actuatorfrcrange)
-    _pd((".*_hip_pitch_joint", ".*_hip_yaw_joint"), 88.0, 2.0, 88.0),
-    _pd((".*_hip_roll_joint",), 139.0, 3.0, 139.0),
-    _pd((".*_knee_joint",), 139.0, 3.0, 139.0),
-    _pd((".*_ankle_pitch_joint", ".*_ankle_roll_joint"), 35.0, 0.8, 50.0),
-    _pd(("waist_yaw_joint",), 88.0, 2.0, 88.0),
-    _pd(("waist_roll_joint", "waist_pitch_joint"), 50.0, 1.0, 50.0),
-    _pd((".*_shoulder_pitch_joint",), 35.0, 0.8, 25.0),
-    _pd((".*_shoulder_roll_joint", ".*_shoulder_yaw_joint", ".*_elbow_joint"), 40.0, 1.0, 25.0),
+    # ACP_DC_MOTOR=1 (user 2026-12-11): + the torque-speed curve (stall torque, no-load speed) of NVIDIA WBC-AGILE's G1
+    # (agile/rl_env/assets/robots/unitree_g1.py, deployed on hardware); the effort limits stay these
+    _pd((".*_hip_pitch_joint", ".*_hip_yaw_joint"), 88.0, 2.0, 88.0, 180.0, 32.0),
+    _pd((".*_hip_roll_joint",), 139.0, 3.0, 139.0, 180.0, 20.0),
+    _pd((".*_knee_joint",), 139.0, 3.0, 139.0, 180.0, 20.0),
+    _pd((".*_ankle_pitch_joint", ".*_ankle_roll_joint"), 35.0, 0.8, 50.0, 80.0, 37.0),
+    _pd(("waist_yaw_joint",), 88.0, 2.0, 88.0, 120.0, 32.0),
+    _pd(("waist_roll_joint", "waist_pitch_joint"), 50.0, 1.0, 50.0, 120.0, 37.0),
+    _pd((".*_shoulder_pitch_joint",), 35.0, 0.8, 25.0, 40.0, 37.0),
+    _pd((".*_shoulder_roll_joint", ".*_shoulder_yaw_joint", ".*_elbow_joint"), 40.0, 1.0, 25.0, 40.0, 37.0),
 )
 
 # Default pose (policy names); the root is the pelvis. The wrists are welded in this model (23 joints).
