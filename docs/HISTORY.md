@@ -697,6 +697,13 @@
 
 ## 二、训练 / 评测记录
 
+#### EO75H-G1：EO75-G1 的 S3 加手接触准入闸的对照（12-12 排队，5090D-17）
+- 原因：用户 12-12 要求把 yzq 的手接触准入闸（`--admit_hand_types` 等）做成开关，打开后和 EO75-G1 的 S3 对照。要打断的循环：不用手也成功的梯子 / 攀爬回合进入 planner 缓冲 → planner 手召回下降（S3 里梯子 1.00 → 0.19）。
+- 代码：`b1546a2`（agent 参数 `planner_admit_hand_types / _min / _min_rise / _min_z`，默认关），固定 worktree `/data/miku/work/InstinctMJ-EO75H-G1`。脚本 `/data/miku/work/eo75h_g1.sh`，日志同 EO75-G1（`pipelines/EO75-G1/pipeline.log`）。
+- 设置：和 EO75-G1 的 S3 完全相同（从 `rp1AcpStage2V1_EO75-G1-frozen` model_10000 起，10000 次迭代），只多了 `--agent.planner-admit-hand-types ladder,box_ascent,climb_over`：成功的目标回合若双脚爬升 ≥ 0.55 m，需要 ≥ 15 步手或肘接触（高出起点地面 ≥ 0.20 m）才进 planner 缓冲。参数取 yzq 的 v3（15 步、0.55 m、0.20 m）；地形换成 G1 训练场的对应项。TB 新指标 `planner/hand_rejected_episodes`。
+- 卡：等 S2 model_10000 出来后，用 5090D-17 上第一张没有任何进程的卡（0–6 号连续两次检查都空）；没有的话等 EO75-G1 的 S3 跑完用 GPU7。
+- 结果：待补。
+
 #### EO75-G1：S2 冻结 planner + eta_obs 上限 0.75 + 参考接触标签不退火，S3 同样设置 + planner 交替更新 + 电机曲线 + bins（12-12 排队，5090D-17 GPU7）
 - 原因：用户 12-12 决定借鉴 yzq PartyMimic 的 EO75（`--eta_obs_max 0.75 --label_keep`）。S2EXP 的 frozen 臂在 eta_rew≈0.94 时攀爬崩掉：退火掉的参考项没有被冻结 planner 下的 commanded 项接替；S3 里控制器忘掉梯子。
 - 代码：`8ac161b`（新增 agent 参数 `eta_obs_max`、环境变量 `ACP_LABEL_KEEP`，都默认关），固定 worktree `/data/miku/work/InstinctMJ-EO75-G1`。脚本 `/data/miku/work/eo75_g1.sh`，日志 `runs/instinctmj/pipelines/EO75-G1/pipeline.log`。
