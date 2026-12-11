@@ -685,7 +685,14 @@
 
 ## 二、训练 / 评测记录
 
-#### S2EXP-G1-frozen6k-paper：S3 冻结 planner + 论文 move2goal + qd_excess（12-11 19:45 起，5090D-17 GPU1）
+#### S2EXP-G1-frozen6k-paperdc：S3 冻结 planner + 论文 move2goal + qd_excess + 电机曲线（12-11 19:59 起，5090D-17 GPU1）
+- 代码：`ca593eb`，固定 worktree `/data/miku/work/InstinctMJ-S3PAPERDC-G1`；和下面的 `-paper` 一样，只多了默认开的 `ACP_DC_MOTOR`（G1 扭矩-速度曲线；S2 起点 m6000 是没有电机曲线训的）。脚本 `/data/miku/work/s2exp_s3paperdc.sh`，日志 `runs/launch/S2EXP-s3paperdc.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-paperdc`，10000 次迭代。
+- 验证什么：同下；另外看电机曲线下的平地速度和关节速度。
+- 结果：待补
+- 结论 / 后续：待补
+- 产物：服务器 worktree `logs/instinct_rl/rp1AcpStage3V1_S2EXP-G1-frozen6k-paperdc/`
+
+#### S2EXP-G1-frozen6k-paper：S3 冻结 planner + 论文 move2goal + qd_excess（12-11 19:45 起，5090D-17 GPU1；19:58 停在 m623，用户要求加电机曲线，改跑上面的 -paperdc）
 - 代码：`94a03b6`（`acp_origin_reconstruct_g1`），固定 worktree `/data/miku/work/InstinctMJ-S3PAPER-G1`（`logs/` 是 worktree 里的目录，和 S2EXP-G1 一样）；数据：`sets/g1_main/v9`（`MOTION_FOLDER`）；开关：`ACP_PLANB=1`，其余默认（`ACP_S3_QDX` 默认 10,8，move2goal 论文门控），`--agent.planner-update-start-iter 1000000000`（planner 全程冻结）；迭代：S3 10000，起点 S2EXP-G1 frozen 臂 `model_6000.pt`。脚本 `/data/miku/work/s2exp_s3paper.sh`，日志 `runs/launch/S2EXP-s3paper.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-paper`。
 - 验证什么：S3 里 planner 照常更新时梯子的手部目标塌掉（爬梯手 recall 1.00 → 0.62（m1000）→ 0.19（m3000）），梯子 6 % → 0；前一条 `frozen6k`（5b9298f，planner 更新、速度线性 move2goal、无 qd_excess）停在 m7782：总体 49.3 %，梯子 0，getup 11 %，climb_over 64 %（`runs/instinctmj/eval/s2exp_g1/s3frozen6k_m7782`，对照 `s3frozen6k_ladder_ab`）。这条看冻结 planner 后梯子能不能保住，以及平地速度。
 - 结果：待补
