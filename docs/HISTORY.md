@@ -33,6 +33,12 @@
 
 ### 2026-12-11
 
+#### Stage 3 的 reset bins 用片段权重先验 return_clip_weights=True（本提交）
+- 改动：`RP1AcpStage3RunnerCfg.return_clip_weights = True`，和 RP1 的 Stage 1 / 2 一样，S3 参考 env 的 reset bins 先验按元数据片段权重 × 时长。
+- 原因：f5ffdac 让 S3 参考 env 用 bins 起步后，S3 配置继承了默认的 False（先验按每个 1 s bin 均匀）：v9 里 gaps 占 44.6 %（权重先验 9.4 %），梯子 10.3 %（16.8 %），独木桥 / 起身 / 楼梯各少一半左右。用户 12-12 要求和 S2 一致。
+- 开关 / 默认：`--agent.return-clip-weights`（S3 默认 True）。
+- 验证：S3 启动日志打印 `[bins] clip-weight prior (weight x length), base share by source: ...`，和 S2 一致。
+
 #### Stage 3 参考 env 改用 reset bins 起步（本提交）
 - 改动：S3 参考 env 的回合起点从片段开头（phase 0，`mode="start"`）改成和 S2 一样的 reset bins（`ReturnBins`：片段任意位置起步，回报低的 bin 多练，按片段权重的先验）。bins 只用参考 env 的步更新 V_b（`ReturnBins.env_mask = ~is_goal`），G_max 只算参考目标（`ACPStage3MDP.max_step_reward`，不含目标项），env 奖励按 planner 目标同步后喂给 bins（S3 现在会算 env 奖励，慢约 8 %）。
 - 原因：用户 12-11。S2EXP-G1 的 S3（frozen6k / frozen6k-paperdc）梯子归零，planner 冻结也一样：同一个 S2 m6000 controller，在 S2 里梯子参考回合终止 0.52、跑完片段 0.45；S3 第 20 轮终止 0.90、跑完 0.07（基本在爬之前就因骨盆高度偏离终止）。爬梯阶段几乎采不到，controller 把它忘了：用参考接触目标跟踪梯子片段，成功率 m6000 1.0 → S3 m1000 0.56 → m3000 起全 0。

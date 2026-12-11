@@ -12,6 +12,7 @@ class RP1AcpStage3RunnerCfg(G1AcpStage3RunnerCfg):
     """Starts from an RP1 Stage 2 checkpoint (``--agent.load-run <abs run dir> --agent.load-checkpoint model_<it>.pt``)."""
 
     experiment_name: str = "rp1AcpStage3V1"
+    return_clip_weights: bool = True  # as RP1 Stages 1 / 2: the reset bins of the reference envs (``ACP_S3_REF_START=bins``) start from the metadata clip weights (weight x duration)
 
 
 def rp1_acp_stage3_instinct_rl_cfg() -> RP1AcpStage3RunnerCfg:
