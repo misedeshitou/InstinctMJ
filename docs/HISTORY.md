@@ -697,7 +697,14 @@
 
 ## 二、训练 / 评测记录
 
-#### S2EXP-G1-frozen6k-bins：S3 参考 env 用 reset bins 起步（12-11 23:49 起，5090D-17 GPU7）
+#### S2EXP-G1-frozen6k-binscw：S3 参考 env 用 reset bins 起步 + 片段权重先验（12-12 00:18 起，5090D-17 GPU7）
+- 代码：`89b0233`，固定 worktree `/data/miku/work/InstinctMJ-S3BINSCW-G1`；和下面的 `-bins` 相同，只多了 `return_clip_weights=True`（启动日志：先验 balance_beams 16.0 %、climbing 11.9 %、gaps 9.4 %、ground_recovery 11.9 %、ladder_climbing 15.9 %、stairs 12.5 %、stepping_stones 16.2 %、walking 6.2 %，和 S2 一致）。脚本 `/data/miku/work/s2exp_s3binscw.sh`，日志 `runs/launch/S2EXP-s3binscw.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-binscw`，10000 次迭代。
+- 验证什么：同下。
+- 结果：待补
+- 结论 / 后续：待补
+- 产物：服务器 worktree `logs/instinct_rl/rp1AcpStage3V1_S2EXP-G1-frozen6k-binscw/`
+
+#### S2EXP-G1-frozen6k-bins：S3 参考 env 用 reset bins 起步（12-11 23:49 起，5090D-17 GPU7；12-12 00:17 停在 m1598：先验按 bin 均匀（return_clip_weights=False，gaps 占 44.6 %），改跑上面的 -binscw）
 - 代码：`f5ffdac`，固定 worktree `/data/miku/work/InstinctMJ-S3BINS-G1`；和 `-paperdc` 相同（planner 冻结、论文 move2goal、qd_excess 10,8、电机曲线），只多了默认的 `ACP_S3_REF_START=bins`。脚本 `/data/miku/work/s2exp_s3bins.sh`，日志 `runs/launch/S2EXP-s3bins.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-bins`，10000 次迭代，起点 S2EXP-G1 frozen `model_6000.pt`。
 - 验证什么：`-paperdc`（参考 env 从 phase 0 起步）里 controller 丢掉了爬梯：梯子参考回合终止 0.90、跑完片段 0.07 → 0，梯子片段的参考跟踪成功率 1.0 → 0（m3000），S3 梯子 7.2 %（m1000）→ 0。看 reset bins 能不能保住梯子跟踪和 S3 梯子成功率，其他地形有没有变差。
 - 结果：待补
