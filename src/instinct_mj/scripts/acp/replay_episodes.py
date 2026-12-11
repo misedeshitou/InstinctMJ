@@ -48,6 +48,8 @@ from instinct_mj.tasks.acp.acp_env_cfg import CONTACTS_COMMAND  # noqa: E402
 from instinct_mj.tasks.acp.mdp.observations import tracker_height_scan  # noqa: E402
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls  # noqa: E402
 from mjlab.utils.lab_api.math import quat_apply_inverse  # noqa: E402
+from instinct_mj.rl.acp.mdp import targets_to_world  # noqa: E402
+from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat  # noqa: E402
 
 
 def main() -> None:
@@ -173,6 +175,12 @@ def main() -> None:
     T = args.max_steps + 1
     rec = {key: [] for key in ("base_pos", "base_quat", "joint_pos", "ref_base_pos", "ref_base_quat", "ref_joint_pos", "link_pos", "ref_link_pos", "contact",
                                "ref_contact", "ref_time", "e_z", "e_xy", "e_foot", "e_pg")}
+    # the planner's command of every step (a policy with a planner, ``runner.last_plan``): its 9 target contact points (terrain frame of the clip, as the other
+    # positions) and their validity, at index j the command computed on state j (the last state has none); render_replay draws them
+    with_plan = args.ppo_task is None and not args.ref_pd and runner.planner is not None
+    if with_plan:
+        rec.update(plan_target=[], plan_valid=[])
+        plan_sensor = env.scene["height_scanner"]
     if args.extra:
         rec.update({key: [] for key in ("contact_force", "contact_point", "tau", "action", "targets", "targets_valid", "ref_target", "scan", "scan_hit")})
         force_sensor, point_sensor = env.scene["acp_contact_forces"], env.scene["acp_contact_points"]
@@ -230,6 +238,10 @@ def main() -> None:
     while steps < args.max_steps and bool(active.any()):
         S0 = reader.state()
         a = ref_action() if args.ref_pd else policy(obs)
+        if with_plan:
+            ptgt, pvalid = runner.last_plan
+            rec["plan_target"].append(targets_to_world(plan_sensor.estimated_pos_w.clone(), yaw_of_quat(plan_sensor.estimated_quat_w), ptgt) - origin[:, None])
+            rec["plan_valid"].append(pvalid.float())
         if args.extra:
             last_action[0] = a.clone()
         obs, _, _, _ = vec.step(a + noise * torch.randn_like(a) if args.ref_pd else torch.clamp(a + noise * torch.randn_like(a), -20, 20))
@@ -254,6 +266,9 @@ def main() -> None:
             env.reset(env_ids=ended_now)
             obs, _ = vec.get_observations()
     last[active] = steps
+    if with_plan:  # (the last recorded state has no command: one invalid entry keeps the plan aligned with the states)
+        rec["plan_target"].append(torch.full_like(rec["plan_target"][-1], float("nan")))
+        rec["plan_valid"].append(torch.zeros_like(rec["plan_valid"][-1]))
     out = os.path.expanduser(args.out)
     os.makedirs(out, exist_ok=True)
     arrays = {key: torch.stack(v, 1).cpu().numpy() for key, v in rec.items()}

@@ -167,6 +167,11 @@ opt = mujoco.MjvOption()
 pert = mujoco.MjvPerturb()
 
 
+# planner target contact points (``plan_target`` of replay_episodes) per contact link (CONTACT_BODIES: knees, pelvis, ankles, elbows, wrists)
+PLAN_RGBA = [(0.7, 0.2, 0.9, 0.55), (0.7, 0.2, 0.9, 0.55), (0.1, 0.9, 0.9, 0.55), (0.1, 0.4, 1.0, 0.55), (0.1, 0.4, 1.0, 0.55),
+             (1.0, 0.9, 0.1, 0.55), (1.0, 0.9, 0.1, 0.55), (1.0, 0.55, 0.0, 0.6), (1.0, 0.55, 0.0, 0.6)]
+
+
 def add_sphere(scene, pos, radius, rgba) -> None:
     if scene.ngeom < scene.maxgeom:
         mujoco.mjv_initGeom(scene.geoms[scene.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, [radius, 0, 0], np.asarray(pos, float), np.eye(3).ravel(), np.asarray(rgba, np.float32))
@@ -316,6 +321,14 @@ def render_episode() -> None:
                     add_line(scene, a, b, 0.006, [1, 0.2 if err > 0.8 * t_foot else 0.8, 0.1, 0.9])
             add_sphere(scene, e["ref_base_pos"][s], 0.04, [0.1, 0.9, 0.2, 0.6])
             add_sphere(scene, e["base_pos"][s], 0.035, [0.95, 0.15, 0.1, 0.8])
+            if "plan_target" in e:  # the planner's target contact points of this step (the command the policy got)
+                for k in np.nonzero(e["plan_valid"][s] > 0.5)[0]:
+                    if np.isfinite(e["plan_target"][s, k]).all():
+                        add_sphere(scene, e["plan_target"][s, k], 0.05, PLAN_RGBA[k])
+            for k in range(e["contact"].shape[1]):  # the actual contacts: the contact point of the sensor (--extra) or the link of a link in contact
+                if e["contact"][s, k] > 0.5:
+                    pt = e["contact_point"][s, k] if has_force and np.isfinite(e["contact_point"][s, k]).all() else e["link_pos"][s, k]
+                    add_sphere(scene, pt, 0.022, [1.0, 0.05, 0.05, 0.95])
 
         def extra_top(scene, s=s):  # pelvis paths: robot (red) and reference (green) so far, the reference ahead faint
             pts = list(range(0, L, 4))
@@ -369,6 +382,9 @@ def render_episode() -> None:
         else:
             text_box(dr, (8, 8), lines)
         dr.text((PW + 8, 8), "green ghost / spheres = reference, red = robot", fill=green, font=FONT)
+        if "plan_target" in e:
+            dr.text((PW + 8, 8 + FONT.size + 4), "planner target: feet blue, hands orange, knees purple, elbows yellow, pelvis cyan; small red = actual contact",
+                    fill=white, font=FONT)
         if args.top:
             dr.text((PW + 8, 28), "top view: pelvis path robot (red) / reference (green)", fill=green, font=FONT)
         if args.close:

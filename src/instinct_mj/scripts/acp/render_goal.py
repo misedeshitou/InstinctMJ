@@ -5,7 +5,9 @@ The env is the one of ``eval_goal`` (every env a goal env, fixed tile per episod
 Gaussian action noise), the full simulator state of every env is recorded every step until its episode ends (goal time-out, a termination, a
 non-finite state), then every episode is rendered offscreen (EGL) on the arena: a side view perpendicular to the spawn -> goal line that follows
 the pelvis, the goal as a green sphere (pelvis height) with the 0.5 m reach radius on the ground, and a text box with the type / level / time /
-goal distance and, at the end, the outcome (success = the pelvis got within --xy-tol / --z-tol of the goal and the episode ended without a
+goal distance, the planner's target contact points (the command the policy got at that step: translucent spheres, feet blue, hands
+orange, knees purple, elbows yellow, pelvis cyan) and the actual contact points of the robot with the terrain (small red spheres; ``--no-contacts``
+hides both) and, at the end, the outcome (success = the pelvis got within --xy-tol / --z-tol of the goal and the episode ended without a
 failure termination, as eval_goal) and the terminations that fired (the last frame is held 1.5 s).
 
     python -m instinct_mj.scripts.acp.render_goal <run>/model_<it>.pt --cells stairs_up:3,ladder:0 [--episodes 2] [--mode paper] --out <dir> --gpu 0
@@ -34,6 +36,7 @@ parser.add_argument("--width", type=int, default=960)
 parser.add_argument("--distance", type=float, default=4.0, help="camera distance [m]")
 parser.add_argument("--out", required=True)
 parser.add_argument("--gpu", type=int, default=0)
+parser.add_argument("--no-contacts", action="store_true", help="do not draw the planner target contact points and the actual contact points")
 args = parser.parse_args()
 os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
 
@@ -70,6 +73,14 @@ from instinct_mj.rl import InstinctRlVecEnvWrapper  # noqa: E402
 from instinct_mj.scripts.acp.eval_goal import GOAL_COMMAND, ILLEGAL_RESET, make_arena  # noqa: E402
 from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, TERRAIN_TYPES  # noqa: E402
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls  # noqa: E402
+from instinct_mj.rl.acp.mdp import targets_to_world  # noqa: E402
+from instinct_mj.rl.acp.robot_profile import env_profile  # noqa: E402
+from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat  # noqa: E402
+
+# colours of the planner targets per contact link (index of ``AcpRobotProfile.contact_links``: knees, pelvis, ankles, elbows, wrists)
+PLAN_RGBA = [(0.7, 0.2, 0.9, 0.55), (0.7, 0.2, 0.9, 0.55), (0.1, 0.9, 0.9, 0.55), (0.1, 0.4, 1.0, 0.55), (0.1, 0.4, 1.0, 0.55),
+             (1.0, 0.9, 0.1, 0.55), (1.0, 0.9, 0.1, 0.55), (1.0, 0.55, 0.0, 0.6), (1.0, 0.55, 0.0, 0.6)]
+CONTACT_RGBA = (1.0, 0.05, 0.05, 0.95)
 
 mediapy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())
 
@@ -129,6 +140,8 @@ def main() -> None:
     planner_obs = extras["observations"]["planner"]
 
     qpos = [[] for _ in range(N)]
+    plans = [[] for _ in range(N)]  # per step: (9, 3) planner targets in the world, (9,) validity (the command the policy got on the state of qpos[i][j])
+    sensor = env.scene["height_scanner"]
     dist_log = [[] for _ in range(N)]
     goal = gt.target_pos_w.clone().cpu().numpy()
     spawn = robot.data.root_link_pos_w.clone().cpu().numpy()
@@ -141,6 +154,11 @@ def main() -> None:
     steps = 0
     while live.any() and steps < max_steps + 5:
         x, _ = runner.plan_contacts(obs, planner_obs, 1.0)
+        tgt, valid = runner.last_plan
+        tgt_w = targets_to_world(sensor.estimated_pos_w.clone(), yaw_of_quat(sensor.estimated_quat_w), tgt).cpu().numpy()
+        valid_np = valid.bool().cpu().numpy()
+        for i in np.nonzero(live)[0]:
+            plans[i].append((tgt_w[i].copy(), valid_np[i].copy()))
         a = runner.ac.act_inference(normalizer(x))
         if noise > 0:
             a = a + noise * torch.randn_like(a)
@@ -173,6 +191,10 @@ def main() -> None:
     m.vis.global_.offwidth, m.vis.global_.offheight = max(m.vis.global_.offwidth, PW), max(m.vis.global_.offheight, PH)
     renderer = mujoco.Renderer(m, PH, PW)
     d = mujoco.MjData(m)
+    # the robot's bodies (the subtree of its root body): a contact between one of them and a non-robot geom is drawn as an actual contact point
+    pelvis_name = env_profile(env).contact_links[2]
+    pelvis_id = next(b for b in range(m.nbody) if m.body(b).name == pelvis_name or m.body(b).name.endswith("/" + pelvis_name))
+    robot_body = m.body_rootid == m.body_rootid[pelvis_id]
     opt = mujoco.MjvOption()
     cam = mujoco.MjvCamera()
     cam.type = mujoco.mjtCamera.mjCAMERA_FREE
@@ -193,7 +215,11 @@ def main() -> None:
         stride = max(1, int(round(1 / (25 * dt))))
         for j in range(0, len(qpos[i]), stride):
             d.qpos[:] = qpos[i][j]
-            mujoco.mj_kinematics(m, d)
+            d.qvel[:] = 0.0
+            if args.no_contacts:
+                mujoco.mj_kinematics(m, d)
+            else:
+                mujoco.mj_forward(m, d)  # (kinematics + collision detection: the actual contacts of the recorded state)
             p = d.qpos[:3].copy()
             look = p if look is None else 0.9 * look + 0.1 * p
             cam.lookat[:] = look
@@ -208,12 +234,35 @@ def main() -> None:
                     mujoco.mjv_initGeom(scn.geoms[scn.ngeom], gtype, np.array(size, dtype=np.float64), np.asarray(pos, dtype=np.float64),
                                         np.eye(3).flatten(), np.array(rgba, dtype=np.float32))
                     scn.ngeom += 1
+            if not args.no_contacts:
+                if plans[i]:
+                    pts, ok = plans[i][min(j, len(plans[i]) - 1)]
+                    for b in np.nonzero(ok)[0]:
+                        if scn.ngeom < scn.maxgeom:
+                            mujoco.mjv_initGeom(scn.geoms[scn.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, np.array([0.05, 0, 0], dtype=np.float64),
+                                                pts[b].astype(np.float64), np.eye(3).flatten(), np.array(PLAN_RGBA[b], dtype=np.float32))
+                            scn.ngeom += 1
+                for c in range(d.ncon):
+                    con = d.contact[c]
+                    r1, r2 = robot_body[m.geom_bodyid[con.geom1]], robot_body[m.geom_bodyid[con.geom2]]
+                    if r1 != r2 and scn.ngeom < scn.maxgeom:  # robot vs terrain (not robot vs robot)
+                        mujoco.mjv_initGeom(scn.geoms[scn.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, np.array([0.022, 0, 0], dtype=np.float64),
+                                            np.asarray(con.pos, dtype=np.float64), np.eye(3).flatten(), np.array(CONTACT_RGBA, dtype=np.float32))
+                        scn.ngeom += 1
             img = Image.fromarray(renderer.render())
             dr = ImageDraw.Draw(img)
             dd = dist_log[i][min(j, len(dist_log[i]) - 1)] if dist_log[i] else float("nan")
             txt = f"{t}  level {level} (d {difficulties[level]:.2f})  ep {k}  {args.mode}\nt {j * dt:5.2f} s   goal dist {dd:4.2f} m"
             dr.rectangle([8, 8, 470, 70], fill=(0, 0, 0))
             dr.multiline_text((16, 12), txt, fill=(255, 255, 255), font=font)
+            if not args.no_contacts:
+                legend = [("planner target:", (255, 255, 255)), ("feet", (30, 100, 255)), ("hands", (255, 140, 0)), ("knees", (180, 50, 230)),
+                          ("elbows", (255, 230, 25)), ("pelvis", (25, 230, 230)), ("| actual contact", (255, 40, 40))]
+                x0 = PW - 8 - sum(int(dr.textlength(s_ + "  ", font=font)) for s_, _ in legend)
+                dr.rectangle([x0 - 8, 8, PW - 8, 40], fill=(0, 0, 0))
+                for s_, col in legend:
+                    dr.text((x0, 12), s_, fill=col, font=font)
+                    x0 += int(dr.textlength(s_ + "  ", font=font))
             frames.append(np.asarray(img))
         res = "SUCCESS" if o["success"] else "FAIL"
         img = Image.fromarray(frames[-1])

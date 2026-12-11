@@ -714,6 +714,7 @@ class ACPRunner:
                 tgt, valid, self.hy_state = AttentionContactPlanner.decode_hysteresis(out, points, self.hy_state, h["on"], h["off"], h["k"])
         else:
             tgt, valid = AttentionContactPlanner.decode(out, points, occ_threshold=self.planner_occ_threshold)
+        self.last_plan = (tgt, valid)  # (N, 9, 3) targets in the estimated pelvis frame, (N, 9) validity: the command of this call (render scripts draw it)
         mixed, use = mix_contacts(obs[:, self.targets_slice], tgt.flatten(1), eta_obs)
         obs = obs.clone()
         obs[:, self.targets_slice] = mixed
@@ -2068,6 +2069,7 @@ class ACPRunner:
             planner_obs = self.env.get_observations()[1]["observations"]["planner"]
             points = planner_obs.view(-1, SCAN_DIM, 3)
             tgt, valid = AttentionContactPlanner.decode(self.planner(x[:, :self.planner_proprio], x[:, self.goal_slice], points), points, occ_threshold=self.planner_occ_threshold)
+            self.last_plan = (tgt, valid)  # (the command of this call, for the render scripts: ``replay_episodes`` records it)
             mixed, _ = mix_contacts(x[:, self.targets_slice], tgt.flatten(1), 1.0)
             x = x.clone()
             x[:, self.targets_slice] = mixed
