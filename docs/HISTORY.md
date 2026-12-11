@@ -691,6 +691,13 @@
 
 ## 二、训练 / 评测记录
 
+#### S2EXP-G1-frozen6k-bins：S3 参考 env 用 reset bins 起步（12-11 23:49 起，5090D-17 GPU7）
+- 代码：`f5ffdac`，固定 worktree `/data/miku/work/InstinctMJ-S3BINS-G1`；和 `-paperdc` 相同（planner 冻结、论文 move2goal、qd_excess 10,8、电机曲线），只多了默认的 `ACP_S3_REF_START=bins`。脚本 `/data/miku/work/s2exp_s3bins.sh`，日志 `runs/launch/S2EXP-s3bins.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-bins`，10000 次迭代，起点 S2EXP-G1 frozen `model_6000.pt`。
+- 验证什么：`-paperdc`（参考 env 从 phase 0 起步）里 controller 丢掉了爬梯：梯子参考回合终止 0.90、跑完片段 0.07 → 0，梯子片段的参考跟踪成功率 1.0 → 0（m3000），S3 梯子 7.2 %（m1000）→ 0。看 reset bins 能不能保住梯子跟踪和 S3 梯子成功率，其他地形有没有变差。
+- 结果：待补
+- 结论 / 后续：待补
+- 产物：服务器 worktree `logs/instinct_rl/rp1AcpStage3V1_S2EXP-G1-frozen6k-bins/`
+
 #### S2EXP-G1-frozen6k-paperdc：S3 冻结 planner + 论文 move2goal + qd_excess + 电机曲线（12-11 19:59 起，5090D-17 GPU1）
 - 代码：`ca593eb`，固定 worktree `/data/miku/work/InstinctMJ-S3PAPERDC-G1`；和下面的 `-paper` 一样，只多了默认开的 `ACP_DC_MOTOR`（G1 扭矩-速度曲线；S2 起点 m6000 是没有电机曲线训的）。脚本 `/data/miku/work/s2exp_s3paperdc.sh`，日志 `runs/launch/S2EXP-s3paperdc.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-paperdc`，10000 次迭代。
 - 验证什么：同下；另外看电机曲线下的平地速度和关节速度。
