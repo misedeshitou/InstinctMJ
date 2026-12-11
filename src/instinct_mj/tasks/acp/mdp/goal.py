@@ -449,24 +449,23 @@ def move2goal(
     env: ManagerBasedRlEnv,
     command_name: str = GOAL_COMMAND,
     radius: float = 0.5,
-    target_speed: float = 1.0,
+    min_speed: float = 0.1,
     z_speed: float = 0.1,
     z_tolerance: float = 0.2,
     stair_speed_cap: float = 0.8,
     speed_cap: float = 2.0,
 ) -> torch.Tensor:
-    """(1 - g_xy) g_v + g_xy g_z with g_xy = 1[d_g < 0.5], g_v = clip(v_->g / v_t, 0, 1) 1[|v_b,xy| <= v_max], v_t = min(target_speed, v_max)
-    (v_max: 0.8 m/s on the stair terrains, 2.0 m/s elsewhere), g_z = 1[v_z sign(dz) > 0.1 or |dz| < 0.2] on the get-up terrains and 1 elsewhere.
-    ACP-modified: the paper gate g_v = 1[v_->g > 0.1] pays the same for any speed above 0.1 m/s, and the policy settled on a slow short-step gait
-    (the regularizers and the slippage term favour the smallest motion that clears the gate); the ramp pays for speed up to v_t."""
+    """(1 - g_xy) g_v + g_xy g_z with g_xy = 1[d_g < 0.5], g_v = 1[v_->g > 0.1] 1[|v_b,xy| <= v_max] (v_max: 0.8 m/s on the stair terrains,
+    2.0 m/s elsewhere), g_z = 1[v_z sign(dz) > 0.1 or |dz| < 0.2] on the get-up terrains and 1 elsewhere: the paper gate (back 2026-12-11,
+    user). 953fc25 had replaced g_v by the ramp clip(v_->g / min(1.0, v_max), 0, 1) against the slow short-step gait of v16; with the ramp the
+    Stage 3 policy walked fast on flat ground (full pay from 1 m/s, nothing against 1-2 m/s). ``qd_excess`` (on by default) limits the joint speed."""
     term = _goal_term(env, command_name)
     dist, direction, dz, _ = term.goal_geometry()
     v = term.base_lin_vel_w
     v_xy = v[:, :2]
     cap = term.tables.v_max[term.tile_id]
     g_xy = dist < radius
-    v_t = torch.clamp(cap, max=target_speed)
-    g_v = torch.clamp((v_xy * direction).sum(-1) / v_t, 0.0, 1.0) * (v_xy.norm(dim=-1) <= cap).float()
+    g_v = (((v_xy * direction).sum(-1) > min_speed) & (v_xy.norm(dim=-1) <= cap)).float()
     g_z = torch.where(term.flag("getup"), (v[:, 2] * torch.sign(dz) > z_speed) | (dz.abs() < z_tolerance), torch.ones_like(g_xy)).float()
     return torch.where(g_xy, g_z, g_v) * term.is_goal.float()
 
@@ -495,6 +494,10 @@ def progress_gamma() -> float:
     return g
 
 
+QD_EXCESS_WEIGHT = 10.0
+"""Default weight of ``qd_excess``, on by default since 2026-12-11 (user): of the SPD runs of 12-10/11, LX10 (weight 10, qd_soft 8) was the best
+trade-off (steps over the URDF limit 1 % -> 0.03 %, knee p99 20 -> 11 rad/s, box_ascent / climb_over levels kept; weight 30 lost them).
+``ACP_S3_QDX=0`` / ``off`` removes the term."""
 QD_EXCESS_SOFT = 8.0
 """Default dead zone [rad/s] of ``qd_excess`` (``ACP_S3_QDX=<weight>,<qd_soft>``). G1 references (g1_main/v7, moving frames): knee p99 9.4,
 hip pitch 7.1 rad/s; at 8 rad/s the references pay 0.67 / step at weight 30 and the S3-s30 m10000 goal rollouts 14.3 (2026-12-10). The RP1
@@ -504,9 +507,12 @@ QD_EXCESS_KNEE = 5.0
 
 
 def qd_excess_cfg() -> tuple[float, float]:
-    """(weight, qd_soft) of ``qd_excess`` from ``ACP_S3_QDX=<weight>[,<qd_soft>]`` (unset / 0 / off: (0, default), the term is not added)."""
+    """(weight, qd_soft) of ``qd_excess`` from ``ACP_S3_QDX=<weight>[,<qd_soft>]`` (unset: ``QD_EXCESS_WEIGHT``, ``QD_EXCESS_SOFT``;
+    0 / off: weight 0, the term is not added)."""
     raw = os.environ.get("ACP_S3_QDX", "").strip().lower()
-    if raw in ("", "0", "off", "false", "no"):
+    if raw == "":
+        return QD_EXCESS_WEIGHT, QD_EXCESS_SOFT
+    if raw in ("0", "off", "false", "no"):
         return 0.0, QD_EXCESS_SOFT
     w, *soft = raw.split(",")
     w, soft = float(w), float(soft[0]) if soft else QD_EXCESS_SOFT

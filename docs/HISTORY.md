@@ -31,6 +31,14 @@
 
 ## 一、改动记录
 
+### 2026-12-11
+
+#### Stage 3：move2goal 回到论文的门控，qd_excess 默认开（本提交）
+- 改动：`move2goal` 的 g_v 从速度线性奖励 `clip(v_toward / min(1.0, v_max), 0, 1)`（953fc25）改回论文的 `1[v_toward > 0.1]`（仍然保留超过 v_max 不给分），env 项和 `ACPStage3MDP.goal_terms` 同时改；`ACP_S3_QDX` 不设时默认 `10,8`（LX10），`ACP_S3_QDX=0` 关闭。planner 冻结**不是**默认，要冻结就传 `--agent.planner-update-start-iter 1000000000`。
+- 原因：用户 12-11：S3 在平地上也走得很快。速度线性奖励要到 1 m/s 才拿满分，1–2 m/s 都不罚，`goal_progress` 也按速度给分；关节速度由 qd_excess 管（12-10/11 的 SPD 对比里 LX10 最好：超限步 1 % → 0.03 %，膝 p99 20 → 11 rad/s，box_ascent / climb_over 等级基本保住）。
+- 开关 / 默认：没有 move2goal 的开关；`ACP_S3_QDX`（默认 10,8）。改动后的 S3 和之前的比较 move2goal 数值、行走速度时注意。直接在主仓库跑、靠默认值的 S3（如 burst-dc）崩溃续训时会用上新的奖励。
+- 验证：check_stage3 全部 OK（move2goal 门控、env 与解析式对照 move2goal / qd_excess 误差 0），5090D-17 GPU1。
+
 ### 2026-12-09
 
 #### 删掉 rl/acp 里残留的抓握代码（3644071）

@@ -454,7 +454,7 @@ def check_formulas(mdp, device, failures: list) -> None:
     tile[2] = ARENA_TYPES.index("stairs_up") * NUM_LEVELS  # speed cap 0.8 m/s
     S = (p, R, v, w, q, qd)
     t = {k: x / mdp.w[k] for k, x in mdp.goal_terms(S, contact, contact, goal_pos, goal_yaw, tile, hard=True).items()}
-    exp_move = torch.tensor([0.5, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0], device=device)  # (1 - g_xy) g_v + g_xy g_z, g_v = 0.5 / min(1.0, 2.0), g_z = 1 off the get-up terrains
+    exp_move = torch.tensor([1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0], device=device)  # (1 - g_xy) g_v + g_xy g_z, g_v = 1[0.5 > 0.1], g_z = 1 off the get-up terrains
     ok_move = torch.allclose(t["move2goal"], exp_move)
     # standatgoal: rows 3 standing in the circle at the right height and heading, upright, both feet in contact, default pose: 1
     stand = t["standatgoal"]

@@ -127,7 +127,7 @@ class ACPStage3MDP(ACPMDP):
         self.tau = dict(dist=cfg["goal_soft_tau_dist"], speed=cfg["goal_soft_tau_speed"], height=cfg["goal_soft_tau_height"], angle=cfg["goal_soft_tau_angle"])
         gw = env.reward_manager.get_term_cfg
         self.gp = {n: gw(n).params for n in ("move2goal", "standatgoal", "slippage", "goal_progress")}
-        if "qd_excess" in self.w:  # (``ACP_S3_QDX``; absent by default)
+        if "qd_excess" in self.w:  # (``ACP_S3_QDX``; on by default, ``ACP_S3_QDX=0`` removes it)
             self.gp["qd_excess"] = gw("qd_excess").params
         self.arm_q = [torch.tensor(ids, device=device) for ids in arm_joint_ids(list(env.scene["robot"].joint_names), self.act_ids.tolist())]
         self.arm_links = [torch.tensor(links, device=device) for links in ARMS]
@@ -181,7 +181,7 @@ class ACPStage3MDP(ACPMDP):
         cap, getup = T.v_max[tile], T.getup[tile]
         p = self.gp["move2goal"]
         g_xy = self._gate(p["radius"] - dist, tau["dist"], hard)
-        g_v = torch.clamp(toward / torch.clamp(cap, max=p["target_speed"]), 0.0, 1.0) * self._gate(cap - speed, tau["speed"], hard)  # speed ramp up to min(target_speed, v_max)
+        g_v = self._gate(toward - p["min_speed"], tau["speed"], hard) * self._gate(cap - speed, tau["speed"], hard)  # paper gate 1[v_->g > 0.1] 1[|v| <= v_max]
         sign = torch.sign(dz) if hard else torch.tanh(dz / tau["height"])
         g_rise = self._gate(pel_v[:, 2] * sign - p["z_speed"], tau["speed"], hard)
         g_near = self._gate(p["z_tolerance"] - dz.abs(), tau["height"], hard)

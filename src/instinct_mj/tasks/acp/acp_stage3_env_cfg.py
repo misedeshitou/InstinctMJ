@@ -85,7 +85,7 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
     # plan B: the commanded-contact terms replace the planned-contact term (the runner evaluates them with the planner targets on every row)
     rewards["track_planned_contact"].weight = 0.0 if "commanded_contact_label" in rewards else 1.5
     rewards.update({
-        "move2goal": RewTermCfg(func=goal_mdp.move2goal, weight=40.0, params={"radius": 0.5, "target_speed": 1.0, "z_speed": 0.1,
+        "move2goal": RewTermCfg(func=goal_mdp.move2goal, weight=40.0, params={"radius": 0.5, "min_speed": 0.1, "z_speed": 0.1,
                                                                               "z_tolerance": 0.2, "stair_speed_cap": 0.8, "speed_cap": 2.0}),
         "standatgoal": RewTermCfg(func=goal_mdp.standatgoal, weight=20.0, params={
             "force_threshold": 1.0, "radius": 0.5, "z_tolerance": 0.2, "heading_tolerance": 0.5,
@@ -103,7 +103,7 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         "goal_progress": RewTermCfg(func=goal_mdp.goal_progress, weight=goal_mdp.progress_weight(),
                                     params={"command_name": acp_cfg.GOAL_COMMAND, "gamma": goal_mdp.progress_gamma()}),
     })  # fmt: skip
-    # 2026-12-10: dead-zone joint-speed penalty of the goal envs (yzq's ``--w_qdx``; ``ACP_S3_QDX=<weight>[,<qd_soft>]``, default off: no term)
+    # 2026-12-10: dead-zone joint-speed penalty of the goal envs (yzq's ``--w_qdx``; ``ACP_S3_QDX=<weight>[,<qd_soft>]``, default 10,8 since 2026-12-11; 0 / off: no term)
     qdx_w, qdx_soft = goal_mdp.qd_excess_cfg()
     if qdx_w > 0:
         rewards["qd_excess"] = RewTermCfg(func=goal_mdp.qd_excess, weight=-qdx_w, params={
