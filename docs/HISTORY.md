@@ -33,6 +33,13 @@
 
 ### 2026-12-12
 
+#### 扫描三个开关改为默认开（本提交，分支 g1_scan_reconstract）
+- 改动：`ACP_SCAN_POOL` / `ACP_SCAN_NOISE` / `ACP_SCAN_OCCLUSION` 不设时默认 `max` / `struct` / `head`（参数取 f81015d 的默认值）；设 `0` / `off` 关掉其中一个。同时把 `acp_origin_reconstruct_g1` 最新的提交合进来（87ff67a，EO75 开关成为默认：`ACP_PLANB` 开、`ACP_LABEL_KEEP` 开、Stage 2 `eta_obs_max` 0.75）。
+- 原因：用户 12-12 要求。
+- 开关 / 默认：三个都默认开。12-12 之前的 checkpoint 都是用单射线扫描训的，评测或续训这些 run 时要把三个都设成 `off`，否则输入的扫描分布会变（加载时会打 `[scan] WARNING`）。主仓库 / 其他分支没有这些开关，不受影响。
+- 验证（5090D-17 GPU1，不设任何 ACP_SCAN_* / ACP_PLANB 变量）：解析：不设变量时三项全开，单独设 off 只关一项，三项都设 off 时为 None；check_scan_model（只设 ACP_SCAN_NOISE=off，planner 走宽扫描）：critic / tracker / planner 都没有格子差超过 1 cm（最大 5.1e-5 m），遮挡掩码不一致 0 %，被遮挡 0.70 %，被抬高 2 cm 以上 1.35 %；三阶段冒烟（S1 20 / S2 40 / S3 60 轮，全用默认值）SMOKE_OK，加载旧的 planner_w1 时打了 [scan] WARNING。
+- 实验效果：待补。
+
 #### 高度扫描：每格取最高 + 结构化噪声 + 遮挡空洞（本提交，分支 g1_scan_reconstract）
 - 改动：按 `logs/plans/scan_maxpool_noise_occlusion_12_12.md` 实现第 3.1–3.3 节，三个开关，默认全关：
   - `ACP_SCAN_POOL=max[:k[:span]]`：每格打 k × k 条子射线（默认 3 × 3，span 0.067 m），取最高的击中点。三套 env 扫描（`height_scanner`、`pi_scanner`、`critic_height_scanner`）都生效，想象里的 `ExactHeightScanner`（planner / tracker 扫描、critic 和 world model 的宽扫描）也同样生效。传感器输出仍然每格一个值，网络输入的形状不变。平局（高度差 1 mm 以内）选最靠近格子中心的子射线，env 和想象选到的是同一条。

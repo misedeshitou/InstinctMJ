@@ -208,7 +208,7 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg, profi
             ray_offset=5.0,
             use_estimated_pose=True,
             debug_vis=False,
-            **scan_cfg.sensor_kwargs(actor=True),  # ACP_SCAN_POOL / ACP_SCAN_NOISE / ACP_SCAN_OCCLUSION (default off)
+            **scan_cfg.sensor_kwargs(actor=True),  # ACP_SCAN_POOL / ACP_SCAN_NOISE / ACP_SCAN_OCCLUSION (default on since 2026-12-12)
         ),
         # critic scan: the same grid from the true pelvis pose (no delay, no drift)
         acp_mdp.PelvisRayCastSensorCfg(

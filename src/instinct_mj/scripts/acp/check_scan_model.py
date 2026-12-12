@@ -9,7 +9,9 @@ Robots are put at random poses on the terrain tiles (random yaw, 0.6-1.2 m above
 * statistics: cells whose pooled value is higher than the centre ray (> 2 cm), occluded cells; and the cost of ``env.sim.sense()`` and of
   ``actor_scans`` at the batch sizes of the runner.
 
-    ACP_SCAN_POOL=max ACP_SCAN_OCCLUSION=head python -m instinct_mj.scripts.acp.check_scan_model [--dataset-dir DIR] [--num-envs 64] [--poses 8]
+    ACP_SCAN_NOISE=off python -m instinct_mj.scripts.acp.check_scan_model [--dataset-dir DIR] [--num-envs 64] [--poses 8]
+
+(pooling and occlusion are on by default; the structured noise too: turn it off for the parity check)
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ def main() -> None:
     args = parser.parse_args()
     print(scan_cfg.summary(), flush=True)
     if scan_cfg.noise() is not None:
-        print("ACP_SCAN_NOISE is on: the actor-view parity below compares random draws (expect differences); unset it for the parity check")
+        print("ACP_SCAN_NOISE is on: the actor-view parity below compares random draws (expect differences); set ACP_SCAN_NOISE=off for the parity check")
     if args.dataset_dir:
         import importlib
 

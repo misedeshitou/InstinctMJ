@@ -64,7 +64,7 @@ class PelvisRayCastSensorCfg(RayCastSensorCfg):
     history_length: int = 6
     """Number of past poses kept for the odometry delay (max delay <= (history_length - 1) * history_dt)."""
 
-    # scan model of ``tasks/acp/scan_cfg.py`` (2026-12-12; defaults = off, the single centre ray)
+    # scan model of ``tasks/acp/scan_cfg.py`` (2026-12-12; these field defaults = off, the single centre ray; the ACP scene sets them from scan_cfg, default on)
     sub_rays: int = 1
     """k: every cell casts k x k sub-rays over the central ``sub_span`` square and keeps the highest hit (``ACP_SCAN_POOL``). ``data`` stays per cell."""
 

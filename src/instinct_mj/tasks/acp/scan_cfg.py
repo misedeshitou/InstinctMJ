@@ -1,6 +1,7 @@
 """Switches of the height-scan model "max per cell + structured noise + occlusion holes" (``logs/plans/scan_maxpool_noise_occlusion_12_12.md``,
-2026-12-12), read from the environment of this process when the env config is built. All default off: off, every scan is bit-identical to the
-single centre ray of before.
+2026-12-12), read from the environment of this process when the env config is built. All three default ON since 2026-12-12 (user; unset =
+``max`` / ``struct`` / ``head`` with the default values below); ``0`` / ``off`` turns one off. All three off, every scan is bit-identical to the single
+centre ray of before 2026-12-12 (the checkpoints before then were trained so: set all three to ``off`` to evaluate / resume them as trained).
 
 * ``ACP_SCAN_POOL=max[:<k>[:<span>]]``: every cell of every scan (actor, planner, critic, the imagination's) casts k x k sub-rays over the central
   ``span`` x ``span`` square of the cell and keeps the highest hit (default k 3, span 0.067 m: 3.3 cm apart, a 4 cm rung is always hit).
@@ -25,12 +26,17 @@ NOISE_DEFAULT = (0.02, 0.5, 0.1, 0.02)
 OCCLUSION_DEFAULT = (0.05, 0.0, 0.5, 5.0)
 
 
+DEFAULTS = {"ACP_SCAN_POOL": "max", "ACP_SCAN_NOISE": "struct", "ACP_SCAN_OCCLUSION": "head"}
+"""The value of an unset variable (2026-12-12, user: all three on by default)."""
+
+
 def _var(name: str) -> str:
-    return os.environ.get(name, "").strip().lower()
+    v = os.environ.get(name)
+    return (DEFAULTS[name] if v is None else v).strip().lower()
 
 
 def pool() -> tuple[int, float] | None:
-    """``ACP_SCAN_POOL``: (k, span) or None."""
+    """``ACP_SCAN_POOL`` (default ``max``): (k, span) or None."""
     v = _var("ACP_SCAN_POOL")
     if v in _OFF:
         return None
@@ -45,7 +51,7 @@ def pool() -> tuple[int, float] | None:
 
 
 def noise() -> tuple[float, float, float, float] | None:
-    """``ACP_SCAN_NOISE``: (z_sigma, tau, edge_p, drop_p) or None."""
+    """``ACP_SCAN_NOISE`` (default ``struct``): (z_sigma, tau, edge_p, drop_p) or None."""
     v = _var("ACP_SCAN_NOISE")
     if v in _OFF:
         return None
@@ -59,7 +65,7 @@ def noise() -> tuple[float, float, float, float] | None:
 
 
 def occlusion() -> tuple[float, float, float, float] | None:
-    """``ACP_SCAN_OCCLUSION``: (x, y, z, range) of the virtual sensor or None."""
+    """``ACP_SCAN_OCCLUSION`` (default ``head``): (x, y, z, range) of the virtual sensor or None."""
     v = _var("ACP_SCAN_OCCLUSION")
     if v in _OFF:
         return None
