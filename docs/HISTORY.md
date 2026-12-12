@@ -706,6 +706,13 @@
 
 ## 二、训练 / 评测记录
 
+#### S3LGOFF-EO75 + LGOAL A/B（12-12，5090D-17）
+- LGOAL A/B（21:24 / 21:28 起，GPU2 / GPU0，worktree `/data/miku/work/InstinctMJ-S3ADAPT-G1` @f5ef24e，脚本 `/data/miku/work/lgoal_ab.sh`）：`rp1AcpStage3V1_LGOAL-{on,off}`，从 EO75 S2 m10000 起 1000 iter、每 250 存，只差 `ACP_S3_LADDER_GOAL`。ladder L0/L1/L2（平台终点、100 eps、20 s）：S2 起点 34/21/3 %；开 m1000 1/1/4 %（m750 已 1/2/0）；关 m1000 22/9/10 %（m250 0/0/0 后回升）。结论：子目标课程开着时 L0 塌掉，改成默认关（e5dd767）。结果 `runs/instinctmj/eval/s2exp_g1/lgoal_ab`。
+- S3ADAPT-EO75 用户 12-12 21:28 要求提前结束，停在 it 8171（`model_8171.pt`，最后一个整千 m8000），给 A/B 腾卡。
+- `rp1AcpStage3V1_S3LGOFF-EO75`（22:10 起，GPU0，worktree `/data/miku/work/InstinctMJ-S3LGOFF-G1` @e5dd767，脚本 `/data/miku/work/s3lgoff_eo75.sh`）：= S3ADAPT-EO75 + 梯子子目标课程关（新默认），从 EO75 S2 m10000 起 10000 iter，开关全用默认。
+- 验证什么：关掉课程后 ladder 能否在整个 S3 里保持 / 提升，其他地形是否受影响（和 S3ADAPT-EO75 的同期 checkpoint 对比）。
+- 结果：待补。
+
 #### S3ARM：binscw / EO75 的 S3 加手臂接触改动的对比（12-12 14:08 起，5090D-17 GPU0 / GPU1）
 - 原因：12-12 测量（scratch `20261212_arm_target_use`，结果 `eval/s2exp_g1/arm_target_use_m10000`）：binscw 和 EO75 的 S3 m10000 都不执行 planner 的手目标，去掉手肘目标（arms_none）成功率不降（binscw 0.554 vs 0.506，EO75 0.347 vs 0.349）；binscw 手目标出现时 52–96 % 离手 > 0.5 m，在目标附近接触 0–3 %（梯子 13 %）。S2 frozen m6000 还能在参考位置 0.15 m 内做出 56–81 % 的参考手接触（S1 72–94 %，`eval/s2exp_g1/arm_contact_s1s2`），手是在 S3 丢的。原因之一：label 项是 c_meas × (±1)，不碰不扣分、碰错扣 1；距离项 σ 0.2 / 截断 0.5 m，远处没有梯度。
 - 代码：`2c033c5`（三个开关，默认关）：`ACP_S3_LABEL_NONEG=1` 碰错位置 0 分；`ACP_S3_MISS=5` 新项 `commanded_contact_miss`，手 / 肘的目标消失（超过 frozen memory）而期间没碰到任何东西，扣 5（乘 dt 后）；`ACP_S3_ARM_CMD=3,0.5,1.0` 手肘 body 权重 3、σ 0.5、截断 1.0。原定的“目标跳 > 0.25 m 也算结束”在冒烟里因 planner 解码在扫描点间跳变，错过次数虚高约 100 倍（想象里每步 −31 vs −0.2），改为默认关（第二个参数可开）。
