@@ -293,7 +293,7 @@ def main() -> None:
         dist, _, dz, _ = gt.goal_geometry()
         ok = (dist <= args.xy_tol) & (dz.abs() <= args.z_tol) & alive
         bad = ~(torch.isfinite(robot.data.root_link_pos_w).all(-1) & torch.isfinite(robot.data.joint_pos).all(-1))
-        failed = (env.reset_terminated | bad) & alive
+        failed = (tm.dones | bad) & alive  # a failure termination, or (not expected: caps are off) any other term ending the episode
         t_seg = steps - seg_t0
         timeout = alive & ~ok & ~failed & (t_seg >= timeout_steps)
         if R:
@@ -303,8 +303,16 @@ def main() -> None:
                 if alive_np[i]:
                     rec[i]["qpos"].append(q[i].copy()), rec[i]["dist"].append(float(d_np[i]))
                     rec[i]["seg"].append(int(s_np[i])), rec[i]["seg_t"].append(float(ts_np[i]))
+        parked = tm.dones & ~alive  # finished runs keep stepping at the start: reset them when their episode ends again
+        if bool(parked.any()):
+            pk = parked.nonzero().squeeze(-1)
+            env.reset(env_ids=pk)
+            set_segment(pk, torch.zeros_like(pk))
         event = failed | ok | timeout
         if not bool(event.any()):
+            if bool(parked.any()):
+                obs, extras = vec.get_observations()
+                planner_obs = extras["observations"]["planner"]
             continue
         fired = {n: tm.get_term(n) for n in term_names}
         finished = []
@@ -313,7 +321,8 @@ def main() -> None:
             ts = float(t_seg[e]) * dt
             if bool(failed[e]):
                 why = [n for n in term_names if bool(fired[n][e])] + (["nonfinite"] if bool(bad[e]) else [])
-                result[e][k] = dict(outcome="fall", time_s=ts, ended_by=why)
+                fell = bool(env.reset_terminated[e]) or bool(bad[e])
+                result[e][k] = dict(outcome="fall" if fell else "ended", time_s=ts, ended_by=why)
                 finished.append(e)
             elif bool(ok[e]):
                 result[e][k] = dict(outcome="passed", time_s=ts)
@@ -336,6 +345,7 @@ def main() -> None:
                 end_step[e] = steps
             env.reset(env_ids=fin)  # auto_reset is off: park the finished envs at the start (their later steps are not used)
             set_segment(fin, torch.zeros_like(fin))
+        if finished or bool(parked.any()):
             obs, extras = vec.get_observations()
             planner_obs = extras["observations"]["planner"]
         if steps % 500 == 0:
@@ -358,7 +368,7 @@ def main() -> None:
         per_seg.append(dict(
             segment=k, type=s["name"], level=s["level"], attempted=n_att, passed=n_pass, pass_rate=n_pass / n_att if n_att else float("nan"),
             pass_rate_ci95=list(wilson(n_pass, n_att)), pass_rate_of_all=n_pass / N, timeout=sum(r["outcome"] == "timeout" for r in rs),
-            fall=sum(r["outcome"] == "fall" for r in rs), fall_causes=causes, time_median_s=float(np.median(times)) if times else float("nan"),
+            fall=sum(r["outcome"] in ("fall", "ended") for r in rs), fall_causes=causes, time_median_s=float(np.median(times)) if times else float("nan"),
         ))  # fmt: skip
     cleared = [next((k for k in range(S) if result[e][k] is None or result[e][k]["outcome"] != "passed"), S) for e in range(N)]
     n_passed = [sum(r is not None and r["outcome"] == "passed" for r in result[e]) for e in range(N)]
@@ -411,7 +421,7 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
         font = ImageFont.load_default()
     S = len(segs)
     stride = max(1, int(round(1 / (25 * dt))))
-    mark = {"passed": "ok", "timeout": "TIMEOUT", "fall": "FALL"}
+    mark = {"passed": "ok", "timeout": "TIMEOUT", "fall": "FALL", "ended": "ENDED"}
 
     def add_geom(scn, gtype, size, pos, rgba) -> None:
         if scn.ngeom < scn.maxgeom:
@@ -432,7 +442,7 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
             p = d.qpos[:3].copy()
             look = p if look is None else 0.9 * look + 0.1 * p
             cam.lookat[:] = look
-            cam.distance, cam.azimuth, cam.elevation = args.distance, -90.0, -18.0  # side view of the +x course
+            cam.distance, cam.azimuth, cam.elevation = args.distance, 90.0, -18.0  # side view from -y: the +x course runs left to right
             renderer.update_scene(d, cam, opt)
             scn = renderer.scene
             k = r["seg"][j]
