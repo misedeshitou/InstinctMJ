@@ -731,6 +731,7 @@
 - 原因：用户 12-12 要求：S3 目标超时 15 → 20 s；目标 env 按地形学习进度自适应分配（卡在 0 级的地形多给 env，保留下限）并默认打开；EO75-arm 的设置设为 S3 默认，开新 run。
 - 代码：`676411e`（`ACP_S3_TERRAIN_ADAPT`：reset 时以 q=0.2 按 (1 − 该地形成功率) × (1 + 卡 0 级 ? 1 : 0) 重抽地形，份额限在均分的 0.5–3 倍；每个 env 分地形记住课程状态；checkpoint 存地形和分地形表；recorder 的地形 / tile 改取回合第一步）、`397ea2a`（goal_episode_s 20 s，自适应默认开）、`f5ef24e`（S3 默认：eta_obs_max 0.75、planner bursts 5/200/200/0.5/5、ACP_LABEL_KEEP 开；有 plan-B commanded 项时 `ACP_S3_ARM_CMD=3,0.5,1.0`、`ACP_S3_LABEL_NONEG=1`、`ACP_S3_MISS=5` 默认开，`off` 关）。
 - 固定 worktree `/data/miku/work/InstinctMJ-S3ADAPT-G1` @f5ef24e；`rp1AcpStage3V1_S3ADAPT-EO75`，脚本 `/data/miku/work/s3adapt_eo75.sh`，日志 `runs/launch/S3ADAPT-EO75.log`；从 `rp1AcpStage2V1_EO75-G1-frozen` model_10000 起 10000 次迭代，只设 ACP_PLANB=1（同 S2 planner），其他全用默认。对照 S3ARM-EO75（但 S3 训练场现在是 8 类地形、超时 20 s，评测不能直接和 15 s 的曲线比）。
+- 12-12 之后（用户：EO75 开过的开关全部改为默认）：`ACP_PLANB` 默认开（`ACP_PLANB=0` 复现非 plan-B 的 run），`ACP_LABEL_KEEP` S2 / S3 默认开，S2 `eta_obs_max` 默认 0.75。这条 run 的 worktree 固定在 f5ef24e，不受影响。
 - 结果：待补。
 
 #### EO75H-G1：EO75-G1 的 S3 加手接触准入闸的对照（12-12 排队，5090D-17）
