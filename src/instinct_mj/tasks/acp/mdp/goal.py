@@ -239,7 +239,7 @@ class AcpStage3GoalCommand(AcpGoalCommand):
     def sample_reset(self, env_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Spawn and goal of the goal envs ``env_ids`` on their current tile. Writes the goal (on a ladder tile, in training, not a
         retention episode: the ladder goal-height curriculum of :meth:`_ladder_subgoal` instead of the tile's platform goal); returns the
-        spawn position (surface z, n x 3), the spawn heading (travel direction + U(+-reset_yaw_range)), the lying mask and the face-up mask
+        spawn position (surface z, n x 3), the spawn heading (travel direction + U(+-reset_yaw_range), or +- the tile's ``yaw_range``), the lying mask and the face-up mask
         of the get-up envs."""
         tile = self.tile_id[env_ids]
         t = self.tables
@@ -253,7 +253,8 @@ class AcpStage3GoalCommand(AcpGoalCommand):
         self.target_pos_w[env_ids] = goal + torch.tensor([0.0, 0.0, BASE_STAND_HEIGHT], device=self.device)
         self.target_yaw[env_ids] = wrap_to_pi(goal_yaw)
         self.target_time[env_ids] = 0.0
-        face = t.face[tile] + (2 * torch.rand(len(env_ids), device=self.device) - 1) * self.cfg.reset_yaw_range
+        yaw_range = torch.nan_to_num(t.yaw_range[tile], nan=self.cfg.reset_yaw_range)  # (pit crossings: ``goal_terrains.LINE_YAW_RANGE``)
+        face = t.face[tile] + (2 * torch.rand(len(env_ids), device=self.device) - 1) * yaw_range
         lying = t.lying[tile]
         face_up = torch.rand(len(env_ids), device=self.device) < 0.5
         return spawn, face, lying, face_up

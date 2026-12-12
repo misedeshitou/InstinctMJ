@@ -38,6 +38,12 @@ FALL_MARGIN = 0.25
 """ACP-unspecified: the episode terminates when the pelvis is lower than ``z_low - FALL_MARGIN`` (below the lowest walkable surface)."""
 FORWARD_HEADING_RANGE = 0.5
 """ACP-unspecified: goal heading = travel heading +- this on every tile without ``heading_any`` (all tiles by default; else uniform)."""
+LINE_Y_JITTER = 0.05
+"""Narrow pit crossings (beam, stepping / double stones, pallets, discrete platforms; 2026-12-12 user, bug fix): the spawn and the goal lie on the
+line of the crossing, +- this laterally [m]. Before, both were drawn +-1.0 m around y = 0 independently, so the straight spawn -> goal line (the
+direction of the goal command) stayed on a level-0 beam in 4 % and passed over all stones in 12 % of the episodes: the robot was sent into the pit."""
+LINE_YAW_RANGE = 0.05
+"""Pit crossings (the tiles above and gaps; 2026-12-12 user): spawn heading and goal heading = travel heading +- this [rad] (``GoalTile.yaw_range``)."""
 
 TERRAIN_TYPES = (
     "platform", "stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down", "walkup_platform", "gap", "beam", "pallets",
@@ -127,6 +133,9 @@ class GoalTile:
     uniform heading the policy turned to the goal heading early and walked backwards / sideways to the goal (``move2goal`` rewards the
     velocity towards the goal whatever the body faces, ``standatgoal`` needs the goal heading), so all terrains are crossed facing forward."""
     v_max: float = 2.0
+    yaw_range: float | None = None
+    """Spawn heading and goal heading = ``face`` +- this [rad] on this tile (None: the env's ``reset_yaw_range`` and ``FORWARD_HEADING_RANGE``);
+    ``LINE_YAW_RANGE`` on the pit crossings."""
     params: dict = field(default_factory=dict)
 
 
@@ -239,7 +248,7 @@ def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
             x += plats[k]
     boxes.append(slab(x0, HX))
     return GoalTile(boxes, [Patch((-4.5, 0.0, 0.0), (0.8, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
-                    params=dict(gap=w, num_gaps=n))  # fmt: skip
+                    yaw_range=LINE_YAW_RANGE, params=dict(gap=w, num_gaps=n))  # fmt: skip
 
 
 BEAM_WIDTH_HARDEST = 0.17
@@ -259,8 +268,8 @@ def build_beam(d: float, rng: np.random.Generator) -> GoalTile:
     cy = rng.uniform(-0.3, 0.3)
     x = length / 2
     boxes = [slab(-HX, -x), slab(x, HX), pit_floor(), block(-x, x, cy - b / 2, cy + b / 2, -0.15, 0.0)]
-    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 1.0))], [Patch((4.7, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
-                    params=dict(width=b, length=length))  # fmt: skip
+    return GoalTile(boxes, [Patch((-4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], heading_any=False,
+                    yaw_range=LINE_YAW_RANGE, params=dict(width=b, length=length, center_y=cy))  # fmt: skip
 
 
 def build_pallets(d: float, rng: np.random.Generator) -> GoalTile:
@@ -273,8 +282,8 @@ def build_pallets(d: float, rng: np.random.Generator) -> GoalTile:
         boxes.append(block(x - sx / 2, x + sx / 2, -0.7, 0.7, -0.1, 0.0))
     x_end = float(xs[-1] + sx / 2 + gap)
     boxes += [slab(-HX, -2.0), slab(x_end, HX)]
-    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 1.0))], [Patch((x_end + 2.2, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
-                    params=dict(slat_width=sx, gap=gap, num_slats=n))  # fmt: skip
+    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, LINE_Y_JITTER))], [Patch((x_end + 2.2, 0.0, 0.0), (0.8, LINE_Y_JITTER))], heading_any=False,
+                    yaw_range=LINE_YAW_RANGE, params=dict(slat_width=sx, gap=gap, num_slats=n))  # fmt: skip
 
 
 def build_double_stones(d: float, rng: np.random.Generator) -> GoalTile:
@@ -289,8 +298,8 @@ def build_double_stones(d: float, rng: np.random.Generator) -> GoalTile:
             boxes.append(block(x - 0.15, x + 0.15, y - 0.15, y + 0.15, -0.2, 0.0))
     x_end = -2.0 + (n - 1) * pitch + 0.15 + 0.3
     boxes += [slab(-HX, -2.3), slab(x_end, HX)]
-    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 1.0))], [Patch((x_end + 1.6, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
-                    params=dict(pitch=pitch, num_pairs=n))  # fmt: skip
+    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, LINE_Y_JITTER))], [Patch((x_end + 1.6, 0.0, 0.0), (0.8, LINE_Y_JITTER))], heading_any=False,
+                    yaw_range=LINE_YAW_RANGE, params=dict(pitch=pitch, num_pairs=n))  # fmt: skip
 
 
 def build_discrete_platforms(d: float, rng: np.random.Generator) -> GoalTile:
@@ -307,8 +316,8 @@ def build_discrete_platforms(d: float, rng: np.random.Generator) -> GoalTile:
         tops.append(z), centers.append((cx, cy, sx))
     boxes.append(slab(-HX, x0 - size / 2 - gap))
     cx, cy, sx = centers[-1]
-    return GoalTile(boxes, [Patch((-5.6, 0.0, 0.0), (0.6, 1.0))], [Patch((cx, cy, tops[-1]), (sx / 2 - 0.25, size / 2 - 0.25))],
-                    z_low=min(0.0, min(tops)), heading_any=False, params=dict(gap=gap, height_step=dz, tops=tops))  # fmt: skip
+    return GoalTile(boxes, [Patch((-5.6, centers[0][1], 0.0), (0.6, LINE_Y_JITTER))], [Patch((cx, cy, tops[-1]), (sx / 2 - 0.25, size / 2 - 0.25))],
+                    z_low=min(0.0, min(tops)), heading_any=False, yaw_range=LINE_YAW_RANGE, params=dict(gap=gap, height_step=dz, tops=tops))  # fmt: skip
 
 
 def build_box_ascent(d: float, rng: np.random.Generator, h_max: float = 0.85) -> GoalTile:
@@ -351,8 +360,9 @@ def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
         tops.append(z), centers.append((x, y))
     x_end = x0 + (n + 1) * pitch
     boxes += [slab(-HX, x0 + s / 2), slab(x_end - s / 2, HX)]
-    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 1.0))], [Patch((4.7, 0.0, 0.0), (0.8, 1.0))], z_low=min(0.0, min(tops)),
-                    heading_any=False, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
+    ly = float(np.mean([c[1] for c in centers]))  # the line of the row (the stones are jittered around it)
+    return GoalTile(boxes, [Patch((-4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], z_low=min(0.0, min(tops)),
+                    heading_any=False, yaw_range=LINE_YAW_RANGE, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
                                                    centers=centers, start_edge=x0 + s / 2, end_edge=x_end - s / 2))  # fmt: skip
 
 
@@ -681,6 +691,8 @@ class GoalArenaTables:
             self.v_max = self.v_max.clamp(max=cap)
         self.foot, self.stumble, self.slip = col(lambda t: t.foot), col(lambda t: t.stumble), col(lambda t: t.slip)
         self.getup, self.lying, self.heading_any = col(lambda t: t.getup), col(lambda t: t.lying), col(lambda t: t.heading_any)
+        self.yaw_range = col(lambda t: float("nan") if t.yaw_range is None else t.yaw_range).float()
+        """Per tile spawn / goal heading range [rad] (``GoalTile.yaw_range``), NaN = the defaults."""
         self.type_of_tile = to(torch.tensor([i for i, _, _ in flat]))
         self.level_of_tile = to(torch.tensor([level for _, level, _ in flat]))
         self.num_types = arena.num_types
@@ -706,9 +718,10 @@ class GoalArenaTables:
 
     def sample_goal(self, tile: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """World goal position (n, 3) (x, y, surface z) and heading (n,) on each tile (``heading_any``: uniform, else travel heading +-
-        ``FORWARD_HEADING_RANGE``)."""
+        ``FORWARD_HEADING_RANGE``, or +- the tile's ``yaw_range``)."""
         xyz, _ = self._sample(self.goal, tile)
         n = len(tile)
         uniform = (2 * torch.rand(n, device=self.device) - 1) * math.pi
-        forward = self.face[tile] + (2 * torch.rand(n, device=self.device) - 1) * FORWARD_HEADING_RANGE
+        rng_ = torch.nan_to_num(self.yaw_range[tile], nan=FORWARD_HEADING_RANGE)
+        forward = self.face[tile] + (2 * torch.rand(n, device=self.device) - 1) * rng_
         return xyz, torch.where(self.heading_any[tile], uniform, forward)
