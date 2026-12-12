@@ -33,6 +33,13 @@
 
 ### 2026-12-12
 
+#### 独木桥 / 梅花桩靠速度混过去：脚恢复踩偏扣分、脚落点 miss、限速 0.8（95920f4；分析脚本 3a619c3）
+- 现象（用户 12-12）：beam / stepping_stones 靠加速冲过去，不靠准确落点，训练越久越明显。`scripts/acp/foot_precision.py`（S3ADAPT-EO75，64 回合/格，结果 `runs/instinctmj/eval/foot_precision/s3adapt_eo75`）：过障速度 m1000 0.66 m/s → m3000 约 1.3 → m8000 约 1.7 m/s，beam 上落脚 15 → 8 步，脚到 planner 目标中位 0.19–0.27 m（stones L0 石头边长 0.28 m）。
+- 原因：`ACP_S3_LABEL_NONEG`（2c033c5，本来为手）作用在 9 个接触体上，脚踩在 planner 目标外也从 -1 变 0；`move2goal` 在 beam / stones 上的速度上限是 2.0 m/s。
+- 改动（用户 12-12 定）：① `LABEL_NONEG` 只对手和肘，脚 / 膝 / 骨盆踩偏恢复 -1；② `ACP_S3_FOOT_MISS`（S3 默认开，记在 `commanded_contact_miss` 的参数 `foot_miss` 里，旧 run 不受影响）：gap / beam / stepping_stones / stairs_up / stairs_down（`GoalTile.foot_miss`）上，脚着地那一步离冻结的 planner 落点超过 0.1 m（脚底表面距离，sigmoid 软阈值 1 cm）算一次 miss，和手的 miss 同一项、同一罚分（`ACP_S3_MISS` 5）；每回合第一步不算；日志 `goal/foot_landings`；③ beam / stepping_stones 的 `v_max` 0.8。
+- 验证：单元测试（脚 5 cm 0.007 次、30 cm 1 次、没落地 0；手踩偏 0、脚踩偏负）；从 S3ADAPT m8000 冒烟 40 iter 正常，goal 的 `commanded_contact_label` 0.048 → 约 0.01；`check_stage3` 三项 FAIL 在 751788b 上同样存在。
+- 实验效果：待补（S3FOOT-EO75）。
+
 #### 梯子：出生点 / 目标点放到中线上、正对梯子；横杆 3.0 m、平台 5.0 m 宽（b746ce9）
 - 改动：`build_ladder` 的出生点和目标点 y 都放在梯子中线 ±0.05 m（`LINE_Y_JITTER`），出生 / 目标朝向 = 正对梯子 ±0.05 rad（`LINE_YAW_RANGE`）；横杆长 `LADDER_RUNG_LENGTH` 1.5 → 3.0 m，平台宽 `LADDER_PLATFORM_WIDTH` 2.4 → 5.0 m。倾角、横杆间距、第一根横杆、各级高度都不变。
 - 原因：用户 12-12 在渲染里看到起点 → 终点的连线相对梯子是斜的。9aa5571 只修了过坑的地形，梯子还是 y 各自 ±0.8 m 独立抽、朝向 ±0.4 rad，L0 上连线最多偏离梯子法线约 18°。加宽是用户要求（斜着或偏一点上梯时手脚不会踩出横杆两端）。
@@ -712,6 +719,11 @@
 ---
 
 ## 二、训练 / 评测记录
+
+#### S3FOOT-EO75（12-12 起，5090D-17 GPU2）
+- 代码：b447488（worktree `/data/miku/work/InstinctMJ-S3FOOT-G1`，脚本 `/data/miku/work/s3foot_eo75.sh`）；开关全用默认（= S3LADW-EO75 + 脚恢复踩偏扣分 + `ACP_S3_FOOT_MISS` + beam / stones 限速 0.8）；从 EO75 S2 m10000 起，S3 10000 iter。
+- 验证什么：beam / stepping_stones 的过障速度、落点（`foot_precision`）和成功率，和 S3ADAPT-EO75 / S3LADW-EO75 同期 checkpoint 对比；楼梯 / gap 是否受影响。
+- 结果：待补。
 
 #### S3LADW-EO75（12-12 23:4x 起，5090D-17 GPU0）
 - 代码：b746ce9（worktree `/data/miku/work/InstinctMJ-S3LADW-G1`，脚本 `/data/miku/work/s3ladw_eo75.sh`）；开关全用默认（梯子子目标课程关、梯子正对 + 加宽）；从 EO75 S2 m10000 起，S3 10000 iter。
