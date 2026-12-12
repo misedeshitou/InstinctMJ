@@ -31,6 +31,24 @@
 
 ## 一、改动记录
 
+### 2026-12-13
+
+#### 梯子摔倒终止 ACP_S3_LADDER_FALL（f412cc1）
+- 现象：S3LADW-EO75 梯子 L0–L2 评测（`eval/s2exp_g1/s3ladw_ladder_decay`）m1000 .25/.25/.17、m2000 .03、m3000 / m4000 0，摔倒终止 0；m3000 视频 4 条里 3 条从梯子上往后摔，躺在梯子底下直到 20 s 超时。
+- 原因：`build_ladder` 是 `foot=False`，`goal_fall` 只看骨盆低于地面 − 0.25 m，倾斜 / 离地高度不查，摔下来不终止；地形自适应把梯子 env 从 13 % 推到 37 %，replay 里塞满躺在地上的回合。
+- 改动：`GoalTile.fall_floor`：骨盆低于 tile 地面 + 这个高度就算 `goal_fall`（env 的 `goal_mdp.goal_fall` 和 imagination 的 `goal_termination` 软 / 硬都改）。梯子默认 0.45 m（G1 梯子 / 攀爬片段骨盆最低 0.68 m）；`ACP_S3_LADDER_FALL=0` 恢复。
+- 验证：`check_stage3` goal fall 0/85 不一致；S3LADW m3000 用新代码评梯子 L0：fall .517（原 0）。
+
+#### 周期 planner burst + replay 存档（9c19bec）
+- 改动：`planner_burst_period`（默认 0 关）：planner 除了每 period 次迭代一次 `planner_burst_steps` 步的 burst 之外冻结，第一次在 `planner_update_start_iter` + period（先控制器、后规划器），batch 从整个 planner replay 抽（加 `planner_pretrain_frac` 的预训练 replay）；给 S2 用（S2 没有 goal tile，原来的 burst 触发不了）。`save_replays_on_finish`：learn 结束（或 SIGTERM）时存转移 replay（`replay_<it>_transitions.pt`，2048 env 约 3.4 GB）和 planner replay（`replay_<it>_planner.pt`，参考分区是 `load_saved_replay` 格式，可直接当 `planner_pretrain_replay`）；`transition_replay_init`：从存档恢复转移 replay。
+- 验证：从 EO75 S2 m7000 冒烟（period 10、steps 20、command 标签、25 % 预训练 replay），7019 / 7029 burst，7030 存档，第二段从存档恢复两种 replay 训到 7035。
+
+#### 梯子在 S3 一开始掉的分析（12-13，不改代码）
+- EO75 S2 自己的检查点梯子 L0 就大起大落：m1000 .34、2000 .68、3000 .27、4000 .58、5000 .19、6000 .10、7000 .02、8000 .38、9000 .28、10000 .56–.67。奖励退火（3000–7000）里一路掉到 eta_rew = 1 时的 .02，之后的固定阶段又慢慢回升；S3 是从回升中的高点开始的。
+- 交换实验（`eval/s2exp_g1/s3ladw_ladder_decay/swap`）：S2 控制器 + S3 m250 planner .18，S3 m250 控制器 + S2 planner .10；只换归一化器（`.../norm`）不是原因，是 actor 权重。
+- S3INIT A/B（`eval/s2exp_g1/s3init_ab`，250 iter × 2 seed）：原设置 .18/.03、S3 用 S2 预训练 planner replay .10/.07、先用 S2 策略填满转移 replay（warmup_steps 1000）0/.03、两个都加 .20/0：都挡不住。
+- 同事 PartyMimic 一直用 hindsight 标签（参考 / goal 回合都是），没比较过标签来源；他 S3 全程冻结 planner 也只是减慢手部动作的丢失。
+
 ### 2026-12-12
 
 #### 独木桥 / 梅花桩靠速度混过去：脚恢复踩偏扣分、脚落点 miss、限速 0.8（95920f4；分析脚本 3a619c3）
@@ -720,6 +738,20 @@
 
 ## 二、训练 / 评测记录
 
+#### S2B-G1：S2 后半段周期交替更新 + S3 推迟 planner（12-13 03:04 起，5090D-17 GPU0 / GPU2）
+- 原因（用户 12-13）：S2 里 planner 一直冻结，控制器只贴合 `planner_s50`，进 S3 后 planner 一变梯子就掉（交换实验 .59 → .18）。S2 两个退火结束后改成交替更新，让控制器在 S2 里就适应会变的 planner；S3 前 2000 次只更新控制器。
+- 代码：9c19bec（worktree `/data/miku/work/InstinctMJ-S2B-G1`，脚本 `/data/miku/work/s2b_s3c_g1.sh`，日志 `runs/launch/S2B-G1.log`、`runs/instinctmj/pipelines/S2B-G1/`）。
+- S2-B：`rp1AcpStage2V1_S2B-G1-s{1,2}`，从 EO75 S2 m7000 续训到 10000（eta 0.75 / 1 固定），`planner_update_start_iter 7000`、`planner_burst_period 300`、`planner_burst_steps 200`、`planner_label_source command`、预训练 replay（`eval/s2exp_g1_pretrain/replay_train.pt`）25 %，每 500 存一次，结束时存 replay。两个 seed 并行。
+- S3-c：m10000 梯子 L0 成功率高的 seed（平手取 s1）接着跑 `rp1AcpStage3V1_S3C-G1` 5000 次，`planner_update_start_iter 2000`，其余默认（hindsight、burst 5/200/200、梯子摔倒终止开），每 500 存一次，结束时存 replay。
+- 评测（`eval/s2b_g1`）：S2-B m7000–10000 梯子 L0；m10000 换外来 planner（S3LADW m1000 的）看敏感性，对照 EO75 m10000；S3-c m0–5000 梯子 L0–L2。对照：EO75 S2 原来的 m8000–10000（.38 / .28 / .56–.67）、S3LADW。
+- 结果：待补。
+
+#### SCAN-G1 的 S2 / S3 改成 S2-B + S3-c（12-13 起，5090D-17 GPU1）
+- 用户 12-13：SCAN-G1 S1 之后的 S2 / S3 按 S2-B + S3-c 配置，S3 跑 5000。g1_scan_reconstract 合并 acp_origin_reconstruct_g1 @9c19bec（5692d81，只有 HISTORY 冲突）；合并后 S2-B / S3-c 冒烟各 10 iter 通过。
+- S1 仍在旧 worktree `InstinctMJ-SCAN-G1` @a8fd9d4 跑完（原 `scan_g1.sh` 外层脚本已停，训练进程保留）；之后的 collect + planner 预训练 + S2 + S3 在 worktree `/data/miku/work/InstinctMJ-SCAN-G1-S2B` @5692d81，脚本 `/data/miku/work/scan_g1_s2b.sh`，日志 `runs/launch/SCAN-G1-S2B.log`。
+- S2：`rp1AcpStage2V1_SCAN-G1-S2B` 10000（退火默认；planner 冻结到 7000，之后每 300 次 burst 200 步，command 标签，25 % scan 预训练 replay，每 1000 存）；S3：`rp1AcpStage3V1_SCAN-G1-S3C` 5000（planner 从 2000 开始更新，每 500 存）。结束时存 replay。评测 `eval/scan_g1_s2b`。
+- 结果：待补。
+
 #### S3FOOT-EO75（12-12 起，5090D-17 GPU2）
 - 代码：b447488（worktree `/data/miku/work/InstinctMJ-S3FOOT-G1`，脚本 `/data/miku/work/s3foot_eo75.sh`）；开关全用默认（= S3LADW-EO75 + 脚恢复踩偏扣分 + `ACP_S3_FOOT_MISS` + beam / stones 限速 0.8）；从 EO75 S2 m10000 起，S3 10000 iter。
 - 验证什么：beam / stepping_stones 的过障速度、落点（`foot_precision`）和成功率，和 S3ADAPT-EO75 / S3LADW-EO75 同期 checkpoint 对比；楼梯 / gap 是否受影响。
@@ -729,7 +761,7 @@
 - 代码：b746ce9（worktree `/data/miku/work/InstinctMJ-S3LADW-G1`，脚本 `/data/miku/work/s3ladw_eo75.sh`）；开关全用默认（梯子子目标课程关、梯子正对 + 加宽）；从 EO75 S2 m10000 起，S3 10000 iter。
 - 之前的 S3LGOFF-EO75 用户 12-12 23:2x 要求停掉，停在 it 3481（`model_3481.pt`）。它的梯子 eval（L0/L1/L2）：m1000 24/20/14 %，m2000 0/2/0 %；m1000 成功的样子是冲上去胸口压到平台边、手撑平台、抬膝翻上去，m2000 胸口压在边上抬不了膝（渲染 `eval/s2exp_g1/s3lgoff_ladder_L0`）。
 - 验证什么：梯子正对 + 加宽之后，ladder 在 it 1000–2000 之间还会不会塌。
-- 结果：待补。
+- 结果（12-13，已跑完 10000）：还是塌，梯子 L0 m1000 .25 → m2000 .03 → m3000 / m4000 0，失败全是超时（摔下来躺在梯子底下，见 12-13 改动记录 f412cc1）。
 
 #### S3LGOFF-EO75 + LGOAL A/B（12-12，5090D-17）
 - LGOAL A/B（21:24 / 21:28 起，GPU2 / GPU0，worktree `/data/miku/work/InstinctMJ-S3ADAPT-G1` @f5ef24e，脚本 `/data/miku/work/lgoal_ab.sh`）：`rp1AcpStage3V1_LGOAL-{on,off}`，从 EO75 S2 m10000 起 1000 iter、每 250 存，只差 `ACP_S3_LADDER_GOAL`。ladder L0/L1/L2（平台终点、100 eps、20 s）：S2 起点 34/21/3 %；开 m1000 1/1/4 %（m750 已 1/2/0）；关 m1000 22/9/10 %（m250 0/0/0 后回升）。结论：子目标课程开着时 L0 塌掉，改成默认关（e5dd767）。结果 `runs/instinctmj/eval/s2exp_g1/lgoal_ab`。
