@@ -1,7 +1,8 @@
 """Switches of the contact fix "plan B" (``docs/plans/stage2_fix_12_9_plan.md``), read from the environment of this process.
 
-``ACP_PLANB=1`` turns every part on; each part has its own variable that overrides it (``0`` / ``1`` or a value). All default off: runs started
-before 2026-12-09 reproduce unchanged. The env parts (command, labels, scans, env reward terms) are read when the env config is built and are
+``ACP_PLANB`` turns every part on; each part has its own variable that overrides it (``0`` / ``1`` or a value). ``ACP_PLANB`` defaults ON since
+2026-12-12 (user: every switch of the EO75 runs is a default; they all ran with ``ACP_PLANB=1``): ``ACP_PLANB=0`` reproduces the runs started without
+it (before 2026-12-09 and the other non-plan-B runs). The env parts (command, labels, scans, env reward terms) are read when the env config is built and are
 recorded in ``params/env.yaml``; the runner parts (hysteresis, memory) are read when the runner is built and printed once."""
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ _OFF = ("0", "off", "false", "no", "")
 def _on(name: str) -> bool:
     v = os.environ.get(name)
     if v is None:
-        return os.environ.get("ACP_PLANB", "0").strip().lower() not in _OFF
+        return os.environ.get("ACP_PLANB", "1").strip().lower() not in _OFF
     return v.strip().lower() not in _OFF
 
 
@@ -200,11 +201,12 @@ def summary() -> str:
             f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()} hs_foot_min={hs_foot_min()}")
 
 
-def label_keep(default: bool = False) -> bool:
-    """``ACP_LABEL_KEEP=1`` (2026-12-12, yzq's PartyMimic ``--label_keep``; default off, NOT turned on by ``ACP_PLANB``): ``track_contact_label`` (the
+def label_keep(default: bool = True) -> bool:
+    """``ACP_LABEL_KEEP`` (2026-12-12, yzq's PartyMimic ``--label_keep``; default ON in Stages 2 and 3 since 2026-12-12 (user: the EO75 switches are the
+    defaults), ``ACP_LABEL_KEEP=0`` turns it off; not tied to ``ACP_PLANB``): ``track_contact_label`` (the
     reference contact labels) keeps its full weight through the Stage 2 reward hand-over and on the Stage 3 reference envs instead of fading with
     ``1 - eta_rew``; the other reference-only terms (contact positions, ``track_body_pos_anchor``) still fade. Read when the env config and the
     runner's MDP are built (Stage 3: the env weight of ``track_contact_label`` is kept, recorded in ``params/env.yaml``). ``default``: the value when the
-    variable is unset (Stage 3 passes True since 2026-12-12, user: the S3ARM-EO75 settings are the Stage 3 default; Stage 2 keeps False)."""
+    variable is unset (True)."""
     v = os.environ.get("ACP_LABEL_KEEP")
     return default if v is None else v.strip().lower() not in _OFF

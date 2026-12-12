@@ -69,6 +69,7 @@ class G1AcpStage2RunnerCfg(G1AcpTrackRunnerCfg):
     planner_updates_per_iter: int = 1  # one planner optimizer step per iteration (v1 decision; the ``ACPRunnerCfg`` default is 10, Table S5)
     restart_iteration: bool = True
     wm_only_iters: int = 0  # the world model comes from Stage 1
+    eta_obs_max: float = 0.75  # 2026-12-12 (user): the EO75 switches are the defaults: 1 - 0.75 of the env steps keep the reference command
 
     def __post_init__(self):
         super().__post_init__()
