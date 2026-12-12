@@ -697,6 +697,15 @@
 
 ## 二、训练 / 评测记录
 
+#### S3ARM：binscw / EO75 的 S3 加手臂接触改动的对比（12-12 14:08 起，5090D-17 GPU0 / GPU1）
+- 原因：12-12 测量（scratch `20261212_arm_target_use`，结果 `eval/s2exp_g1/arm_target_use_m10000`）：binscw 和 EO75 的 S3 m10000 都不执行 planner 的手目标，去掉手肘目标（arms_none）成功率不降（binscw 0.554 vs 0.506，EO75 0.347 vs 0.349）；binscw 手目标出现时 52–96 % 离手 > 0.5 m，在目标附近接触 0–3 %（梯子 13 %）。S2 frozen m6000 还能在参考位置 0.15 m 内做出 56–81 % 的参考手接触（S1 72–94 %，`eval/s2exp_g1/arm_contact_s1s2`），手是在 S3 丢的。原因之一：label 项是 c_meas × (±1)，不碰不扣分、碰错扣 1；距离项 σ 0.2 / 截断 0.5 m，远处没有梯度。
+- 代码：`2c033c5`（三个开关，默认关）：`ACP_S3_LABEL_NONEG=1` 碰错位置 0 分；`ACP_S3_MISS=5` 新项 `commanded_contact_miss`，手 / 肘的目标消失（超过 frozen memory）而期间没碰到任何东西，扣 5（乘 dt 后）；`ACP_S3_ARM_CMD=3,0.5,1.0` 手肘 body 权重 3、σ 0.5、截断 1.0。原定的“目标跳 > 0.25 m 也算结束”在冒烟里因 planner 解码在扫描点间跳变，错过次数虚高约 100 倍（想象里每步 −31 vs −0.2），改为默认关（第二个参数可开）。
+- 固定 worktree `/data/miku/work/InstinctMJ-S3ARM-G1` @2c033c5，两条都 10000 次迭代、只训 S3：
+  - `rp1AcpStage3V1_S3ARM-binscw`（GPU0，脚本 `/data/miku/work/s3arm_binscw.sh`）：= `-binscw`（S2 frozen m6000 起，planner 冻结）+ 三个开关。对照 `-binscw` m10000。
+  - `rp1AcpStage3V1_S3ARM-EO75`（GPU1，脚本 `/data/miku/work/s3arm_eo75.sh`）：= `EO75-G1-burst-dc`（EO75 S2 m10000 起，eta_obs_max 0.75、ACP_LABEL_KEEP、planner bursts）+ 三个开关。对照 EO75 S3 m10000。
+- `-binscw` 续训到 20000 的那条按用户要求 12-12 13:4x 停在 model_15456。
+- 结果：待补（看 arms_none 与 planner 的差、手目标附近接触率、S3 各地形成功率）。
+
 #### EO75H-G1：EO75-G1 的 S3 加手接触准入闸的对照（12-12 排队，5090D-17）
 - 原因：用户 12-12 要求把 yzq 的手接触准入闸（`--admit_hand_types` 等）做成开关，打开后和 EO75-G1 的 S3 对照。要打断的循环：不用手也成功的梯子 / 攀爬回合进入 planner 缓冲 → planner 手召回下降（S3 里梯子 1.00 → 0.19）。
 - 代码：`b1546a2`（agent 参数 `planner_admit_hand_types / _min / _min_rise / _min_z`，默认关），固定 worktree `/data/miku/work/InstinctMJ-EO75H-G1`。脚本 `/data/miku/work/eo75h_g1.sh`，日志同 EO75-G1（`pipelines/EO75-G1/pipeline.log`）。
