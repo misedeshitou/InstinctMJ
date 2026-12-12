@@ -725,6 +725,14 @@
 
 ## 二、训练 / 评测记录
 
+#### SCAN-G1：扫描模型（max 池化 + 结构噪声 + 遮挡洞）从 S1 起的三阶段（12-12 20:46 起，5090D-17 GPU1）
+- 原因：用户 12-12 要求在扫描模型默认打开（589c90f）的代码上从 S1 重新训练到 S3，其余设置用默认值（EO75：`ACP_PLANB`、`ACP_LABEL_KEEP`、S2 `eta_obs_max` 0.75、三个阶段都有 DC 电机，S3 bursts / bins / 20 s / 地形自适应）。
+- 用户定的设置：S1 30000；S2 前先在新扫描下采集并预训练 planner（`pretrain_planner.py collect --labels command` + `train --tag s30`）；S2 从第 0 轮起更新 planner（代码默认，和 EO75-G1 的冻结 planner 不同）；S2 / S3 各 10000。
+- 和 EO75-G1 的差别：扫描模型；S1 有 DC 电机（EO75-G1 的 S1 来自 S2EXP-G1 @5b9298f，没有）；S2 planner 不冻结；S1 30000（EO75 是 50000）。
+- 第一次启动（@589c90f，20:10）S1 第 500 次迭代 OOM：池化时想象里每条子射线单独投射，(B, K × 9) 的中间张量留在 compile 后的 CUDA graph pool 里；三个开关全关时 4096 env 不 OOM。修复 `a8fd9d4`（投射、retry、取最高点合进一个 custom op，分块投射；parity 与 f81015d 相同）。S1 速度 1.3 it/s（全关 1.9 it/s）。
+- 固定 worktree `/data/miku/work/InstinctMJ-SCAN-G1` @a8fd9d4；脚本 `/data/miku/work/scan_g1.sh`；日志 `runs/instinctmj/pipelines/SCAN-G1/pipeline.log`、`runs/launch/SCAN-G1.log`；实验名 `rp1AcpTrackV1_SCAN-G1` → `rp1AcpStage2V1_SCAN-G1` → `rp1AcpStage3V1_SCAN-G1`；预训练输出 `runs/instinctmj/eval/scan_g1_pretrain/`。
+- 结果：待补。
+
 #### S3ARM：binscw / EO75 的 S3 加手臂接触改动的对比（12-12 14:08 起，5090D-17 GPU0 / GPU1）
 - 原因：12-12 测量（scratch `20261212_arm_target_use`，结果 `eval/s2exp_g1/arm_target_use_m10000`）：binscw 和 EO75 的 S3 m10000 都不执行 planner 的手目标，去掉手肘目标（arms_none）成功率不降（binscw 0.554 vs 0.506，EO75 0.347 vs 0.349）；binscw 手目标出现时 52–96 % 离手 > 0.5 m，在目标附近接触 0–3 %（梯子 13 %）。S2 frozen m6000 还能在参考位置 0.15 m 内做出 56–81 % 的参考手接触（S1 72–94 %，`eval/s2exp_g1/arm_contact_s1s2`），手是在 S3 丢的。原因之一：label 项是 c_meas × (±1)，不碰不扣分、碰错扣 1；距离项 σ 0.2 / 截断 0.5 m，远处没有梯度。
 - 代码：`2c033c5`（三个开关，默认关）：`ACP_S3_LABEL_NONEG=1` 碰错位置 0 分；`ACP_S3_MISS=5` 新项 `commanded_contact_miss`，手 / 肘的目标消失（超过 frozen memory）而期间没碰到任何东西，扣 5（乘 dt 后）；`ACP_S3_ARM_CMD=3,0.5,1.0` 手肘 body 权重 3、σ 0.5、截断 1.0。原定的“目标跳 > 0.25 m 也算结束”在冒烟里因 planner 解码在扫描点间跳变，错过次数虚高约 100 倍（想象里每步 −31 vs −0.2），改为默认关（第二个参数可开）。
