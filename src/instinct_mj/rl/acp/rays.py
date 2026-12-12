@@ -21,6 +21,7 @@ from instinct_mj.rl.supermimic.render import _VEC6, Worlds
 from instinct_mj.tasks.acp.mdp.observations import SCAN_NUM_X as SCAN_NX
 from instinct_mj.tasks.acp.mdp.observations import SCAN_NUM_Y as SCAN_NY
 from instinct_mj.tasks.acp.mdp.observations import fill_scan_misses
+from instinct_mj.tasks.acp.mdp import scan_view
 from instinct_mj.rl.supermimic.rotations import mm, yaw_mat
 from instinct_mj.rl.supermimic.terrain import HeightScanner
 
@@ -51,6 +52,18 @@ def _(origins: torch.Tensor, scanner: int) -> tuple[torch.Tensor, torch.Tensor]:
     return origins.new_empty(origins.shape[:2]), origins.new_empty(origins.shape)
 
 
+@torch.library.custom_op("instinct_mj::ray_cast_dir", mutates_args=())
+def _ray_cast_dir(origins: torch.Tensor, dirs: torch.Tensor, scanner: int) -> torch.Tensor:
+    """Hit distance (B, K) of the rays ``origins + t dirs`` (B, K, 3), unit ``dirs``, -1 = no hit within ``max_distance`` (the occlusion rays of
+    ``ExactHeightScanner.visibility``). No gradient."""
+    return _SCANNERS[scanner]._cast_dir_impl(origins, dirs)
+
+
+@_ray_cast_dir.register_fake
+def _(origins: torch.Tensor, dirs: torch.Tensor, scanner: int) -> torch.Tensor:
+    return origins.new_empty(origins.shape[:2])
+
+
 class ExactHeightScanner(HeightScanner):
     """``HeightScanner`` whose ground heights are exact ray casts (see the module docstring); same interface (``offsets``, ``height_scan``)."""
 
@@ -62,6 +75,12 @@ class ExactHeightScanner(HeightScanner):
         assert cfg.include_geom_groups == (TERRAIN_GROUP,) and cfg.ray_alignment == "yaw"
         self.ray_offset, self.cast_max_distance, self.retry_shift = cfg.ray_offset, cfg.max_distance, cfg.retry_shift
         device = str(heightmap_scanner.offsets.device)
+        # ``ACP_SCAN_POOL``: the k x k sub-rays of every cell, the highest hit (as ``PelvisRayCastSensor``; all scans of the env share the setting)
+        for name in ("height_scanner", "pi_scanner"):
+            if name in env.scene.sensors and (env.scene[name].cfg.sub_rays, env.scene[name].cfg.sub_span) != (cfg.sub_rays, cfg.sub_span):
+                raise ValueError(f"the scan pooling of {name} differs from {sensor_name}'s: the exact scans use one setting")
+        self.sub = scan_view.sub_offsets(cfg.sub_rays, cfg.sub_span, device) if cfg.sub_rays > 1 else None
+        self.sub_rank = scan_view.sub_rank(cfg.sub_rays, device) if cfg.sub_rays > 1 else None
         mjm = copy.deepcopy(env.sim.mj_model)
         terrain = mjm.geom_bodyid == mjm.body("terrain").id
         mjm.geom_group[~terrain] = TERRAIN_GROUP + 5  # the robot is not part of the scene (the sensor excludes it)
@@ -92,6 +111,62 @@ class ExactHeightScanner(HeightScanner):
             self.x0, self.y0 = x0, y0
             self._heightmap_loader = None
         return super().ground_height(xy)
+
+    @torch.no_grad()
+    def _cast_dir_impl(self, origins: torch.Tensor, dirs: torch.Tensor) -> torch.Tensor:
+        B, K = origins.shape[:2]
+        with wp.ScopedStream(wp.stream_from_torch(torch.cuda.current_stream(self.device)), sync_enter=False), wp.ScopedDevice(self.device):
+            dist, _, _ = self.worlds.cast(origins.reshape(1, -1, 3).contiguous(), dirs.reshape(1, -1, 3).contiguous())
+        dist = dist.view(B, K)
+        return torch.where(dist > self.cast_max_distance, -1.0, dist)
+
+    def _rays(self, p: torch.Tensor, R: torch.Tensor, offsets: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Horizontal cell positions (B, K, 2, with the gradient of ``p`` and ``R``) and the ray origins (B, K * k2, 3), ``ray_offset`` above the pelvis,
+        cell-major: the centre ray of every cell, or its k x k sub-rays (``ACP_SCAN_POOL``)."""
+        H = yaw_mat(R)[..., :2, :2].transpose(-1, -2)
+        xy = p[:, None, :2] + mm(self.offsets if offsets is None else offsets, H)  # (B, K, 2), as HeightScanner.height_scan
+        rxy = xy if self.sub is None else (xy.unsqueeze(2) + mm(self.sub, H).unsqueeze(1)).flatten(1, 2)
+        origins = torch.cat((rxy, (p[:, None, 2:3] + self.ray_offset).expand(-1, rxy.shape[1], 1)), -1)
+        return xy, origins
+
+    def _pool(self, dist: torch.Tensor, *extra: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        """Per cell the highest hit of the sub-rays: ``dist`` (B, K * k2) -> (B, K) and the same sub-ray of every ``extra`` (B, K * k2, ...). Identity
+        without sub-rays."""
+        if self.sub is None:
+            return (dist, *extra)
+        B, k2 = dist.shape[0], self.sub.shape[0]
+        d = dist.view(B, -1, k2)
+        idx = scan_view.pool_argmin(d, self.sub_rank).unsqueeze(-1)  # (B, K, 1)
+        out = [d.gather(-1, idx).squeeze(-1)]
+        for x in extra:
+            xv = x.reshape(B, d.shape[1], k2, -1)
+            out.append(xv.gather(2, idx.unsqueeze(-1).expand(-1, -1, 1, xv.shape[-1])).squeeze(2).view(B, d.shape[1], *x.shape[2:]))
+        return tuple(out)
+
+    def exact_cells(self, p: torch.Tensor, R: torch.Tensor, offsets: torch.Tensor | None = None, shape: tuple[int, int] = (SCAN_NY, SCAN_NX)
+                    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Raw scan ``p_z - hit_z`` (B, K) with the env's miss fill, the hit mask (B, K) and the top point (B, K, 3) of every cell (the hit of its
+        highest sub-ray; the ray origin where it missed), as ``PelvisRayCastSensor``. No gradient."""
+        _, origins = self._rays(p, R, offsets)
+        dist = self._cast(origins)
+        if self.retry_misses:
+            dist = torch.where(dist < 0, self._cast(origins + self.retry_shift3), dist)
+        dist, origins = self._pool(dist, origins.detach())
+        top = origins - torch.stack((torch.zeros_like(dist), torch.zeros_like(dist), dist.clamp(min=0.0)), -1)
+        saturated = self.cast_max_distance - self.ray_offset
+        height = (dist - self.ray_offset).view(-1, *shape)  # p_z - hit_z = ray length - ray_offset
+        return fill_scan_misses(height, (dist < 0).view(-1, *shape), saturated).flatten(1), dist >= 0, top
+
+    def visibility(self, p: torch.Tensor, R: torch.Tensor, top: torch.Tensor, hit: torch.Tensor, origin: torch.Tensor, max_range: float) -> torch.Tensor:
+        """Visible cells (B, K) from a virtual sensor at ``origin`` in the yaw frame of the pelvis pose ``(p, R)`` (``scan_view.visibility``, the env
+        sensor's ``_visibility``): one ray per cell towards its top point ``top`` (``exact_cells``); ``origin`` (3,) on the device (made once: no host-to-device
+        copy in a captured graph). No gradient."""
+        o = p.detach() + mm(origin, yaw_mat(R.detach()).transpose(-1, -2)).view(-1, 3)
+        vec = top - o.unsqueeze(1)
+        length = vec.norm(dim=-1)
+        dirs = vec / length.clamp(min=1e-6).unsqueeze(-1)
+        occ = _ray_cast_dir(o.unsqueeze(1).expand_as(top).contiguous(), dirs.contiguous(), self.scanner_id)
+        return scan_view.visibility(occ, length, hit, self.cast_max_distance, max_range)
 
     def _cast(self, origins: torch.Tensor) -> torch.Tensor:
         """Hit distance (B, K) of straight-down rays from ``origins`` (B, K, 3), -1 = no hit within the sensor's ``max_distance``: a custom op, so that the compiled
@@ -126,7 +201,10 @@ class ExactHeightScanner(HeightScanner):
     def exact_height(self, p: torch.Tensor, R: torch.Tensor, offsets: torch.Tensor | None = None, shape: tuple[int, int] = (SCAN_NY, SCAN_NX)) -> torch.Tensor:
         """``p_z - ground`` (B, K) of the straight-down rays of the pelvis pose ``(p, R)``, saturated at ``p_z`` minus the sensor's range
         (a ray without a hit); the rays that still miss after the shifted second cast are filled as in the env's observation. No gradient.
-        ``offsets`` / ``shape`` (ny, nx): another yaw-frame grid than the planner scan (the wide world-model / critic scan)."""
+        ``offsets`` / ``shape`` (ny, nx): another yaw-frame grid than the planner scan (the wide world-model / critic scan). With ``ACP_SCAN_POOL`` the
+        highest hit of the k x k sub-rays of every cell."""
+        if self.sub is not None:
+            return self.exact_cells(p, R, offsets, shape)[0]
         xy = p[:, None, :2] + mm(self.offsets if offsets is None else offsets, yaw_mat(R)[..., :2, :2].transpose(-1, -2))  # (B, K, 2), as HeightScanner.height_scan
         origins = torch.cat((xy, (p[:, None, 2:3] + self.ray_offset).expand(-1, xy.shape[1], 1)), -1)
         dist = self._cast(origins)
@@ -139,13 +217,13 @@ class ExactHeightScanner(HeightScanner):
     def exact_height_and_slope(self, p: torch.Tensor, R: torch.Tensor, offsets: torch.Tensor | None = None, shape: tuple[int, int] = (SCAN_NY, SCAN_NX)) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """``exact_height`` (B, K), the horizontal positions of the rays (B, K, 2) with the gradient of ``p`` and ``R``, and the slope (B, K, 2) of the ground at the hits: dz/dx = -n_x / n_z, dz/dy = -n_y / n_z of the hit
         normal; zero where the ray misses and on near-vertical faces (|n_z| < 0.2: the ground height is not a function of the position there)."""
-        xy = p[:, None, :2] + mm(self.offsets if offsets is None else offsets, yaw_mat(R)[..., :2, :2].transpose(-1, -2))
-        origins = torch.cat((xy, (p[:, None, 2:3] + self.ray_offset).expand(-1, xy.shape[1], 1)), -1)
+        xy, origins = self._rays(p, R, offsets)
         dist, normal = _ray_cast_normal(origins.detach(), self.scanner_id)
         if self.retry_misses:
             dist2, normal2 = _ray_cast_normal((origins + self.retry_shift3).detach(), self.scanner_id)
             miss = dist < 0
             dist, normal = torch.where(miss, dist2, dist), torch.where(miss.unsqueeze(-1), normal2, normal)
+        dist, normal = self._pool(dist, normal)  # (ACP_SCAN_POOL: the normal of the highest sub-ray)
         saturated = self.cast_max_distance - self.ray_offset
         height = (dist - self.ray_offset).view(-1, *shape)
         height = fill_scan_misses(height, (dist < 0).view(-1, *shape), saturated).flatten(1)

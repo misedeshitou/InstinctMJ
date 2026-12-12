@@ -30,6 +30,7 @@ from .motion import NUM_CONTACT, PELVIS, ACPMotion
 from .robot_profile import CONTACT_BODIES, FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import PI_SCANNER, PI_WIDE_SHAPE, WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, pi_scan_dim, pi_wide_offsets, wide_scan_offsets
+from instinct_mj.tasks.acp.mdp import scan_view
 from instinct_mj.tasks.acp.mdp import failure
 from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance
 
@@ -432,6 +433,21 @@ class ACPMDP:
         self.planner_z_noise = float(env.cfg.observations["planner"].terms["planner_height_scan"].params["z_noise_std"])
         # plan B (ACP_PLANNER_SCAN=wide): the planner reads the wide tracker scan (PI_SCANNER, x in [-0.4, 1.2]) instead of the centred planner scan
         self.planner_wide = env.cfg.observations["planner"].terms["planner_height_scan"].params["sensor_name"] == PI_SCANNER
+        # scan model (``tasks/acp/scan_cfg.py``): the pooling lives in the exact scanner; the actor view (occlusion holes, structured noise) of the actor
+        # sensors is mirrored by ``actor_scans``
+        acfg = env.scene["height_scanner"].cfg
+        if PI_SCANNER in env.scene.sensors:
+            pcfg = env.scene[PI_SCANNER].cfg
+            if (pcfg.struct_noise, pcfg.occlusion_origin, pcfg.occlusion_range) != (acfg.struct_noise, acfg.occlusion_origin, acfg.occlusion_range):
+                raise ValueError("the actor view of pi_scanner differs from height_scanner's")
+        self.view_noise = acfg.struct_noise
+        self.view_occ = None if acfg.occlusion_origin is None else torch.tensor(acfg.occlusion_origin, device=device)
+        self.view_range = acfg.occlusion_range
+        self.actor_view = self.view_noise is not None or self.view_occ is not None
+        if (self.actor_view or acfg.sub_rays > 1) and not hasattr(scanner, "exact_cells"):
+            raise ValueError("ACP_SCAN_POOL / ACP_SCAN_NOISE / ACP_SCAN_OCCLUSION need the exact ray-cast scanner (exact_scan): the height map cannot mirror them")
+        self.pelvis_idx_scan = scan_view.pelvis_cell(scanner.offsets, (SCAN_NY, SCAN_NX))
+        self.pelvis_idx_pi = scan_view.pelvis_cell(self.pi_offsets, PI_WIDE_SHAPE)
         # plan B (ACP_CMD_PERTURB): the dropouts / fake targets of the observed reference targets, as the env's command term (``TargetPerturbation``,
         # the parameters of its cfg)
         from instinct_mj.tasks.acp.mdp.commands import TargetPerturbation
@@ -519,6 +535,32 @@ class ACPMDP:
             xy = base_p[:, None, :2] + mm(self.pi_offsets, yaw_mat(base_R)[..., :2, :2].transpose(-1, -2))
             height = torch.clamp(base_p[:, 2:3] - sc.ground_height(xy), max=sc.max_distance)
         return height - SCAN_OFFSET
+
+    def actor_scans(self, base_p: torch.Tensor, base_R: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """The actor-side scans of an (estimated) pelvis pose: the planner-grid scan and the tracker scan (``scan`` and ``pi_scan``), with the actor view
+        of the env's actor sensors (occlusion holes and structured noise, ``PelvisRayCastSensor.actor_height``) when it is on. The structured noise is
+        drawn per call: the frame offset from its stationary distribution (the env's AR(1) process has no state in the imagination)."""
+        if not self.actor_view:
+            scan = self.scan(base_p, base_R)
+            return scan, self.pi_scan(base_p, base_R, scan)
+        scan = self._actor_grid(base_p, base_R, None, (SCAN_NY, SCAN_NX), self.pelvis_idx_scan)
+        if self.pi_scan_grid != "wide":
+            return scan, self.tracker_scan(scan)
+        return scan, self._actor_grid(base_p, base_R, self.pi_offsets, PI_WIDE_SHAPE, self.pelvis_idx_pi)
+
+    def _actor_grid(self, base_p, base_R, offsets, shape, pelvis_idx) -> torch.Tensor:
+        """One actor-view grid (B, K): the values of ``scan_view.actor_view`` on the exact cells, the pose gradient of ``height_scan``."""
+        sc = self.scanner
+        raw, hit, top = sc.exact_cells(base_p, base_R, offsets, shape)
+        visible = None if self.view_occ is None else sc.visibility(base_p, base_R, top, hit, self.view_occ, self.view_range).view(-1, *shape)
+        offset = None if self.view_noise is None else self.view_noise[0] * torch.randn_like(raw[:, 0])
+        h = scan_view.actor_view(raw.view(-1, *shape), visible, self.view_noise, offset, pelvis_idx).flatten(1)
+        if torch.is_grad_enabled() and (base_p.requires_grad or base_R.requires_grad) and (sc.soft_width > 0 or sc.slope_gradient):
+            base = sc.height_scan(base_p, base_R, offsets, shape)
+            h = base + (h - base).detach()
+        else:
+            h = h + (base_p[:, 2:3] - base_p[:, 2:3].detach())  # d/dp_z = 1, as height_scan
+        return torch.clamp(h, max=sc.max_distance) - SCAN_OFFSET
 
     def proprio(self, base_R, base_w, q, qd, a_prev, xi) -> torch.Tensor:
         """Noise-free one-step proprioception (..., proprio_dim; 75 for the G1): pelvis ang vel (pelvis frame), projected gravity, biased joint pos

@@ -150,10 +150,16 @@ def hs_foot_min() -> int:
 
 
 def config() -> dict:
-    """The switches of this process as a plain dict (lists, numbers, None): recorded in the runner checkpoints and the planner pretraining outputs."""
-    return {"contact_hold": contact_hold(), "footprint": [list(b) for b in footprint()], "planner_scan_wide": planner_scan_wide(),
-            "cmd_perturb": cmd_perturb(), "contact_terms": contact_terms(), "hysteresis": planner_hysteresis(), "frozen_memory": frozen_memory(),
-            "hs_foot_min": hs_foot_min()}
+    """The switches of this process as a plain dict (lists, numbers, None): recorded in the runner checkpoints and the planner pretraining outputs.
+    ``scan``: the scan switches (``scan_cfg.config()``), present only when one is on (the recordings before 2026-12-12 compare equal when all are off)."""
+    from instinct_mj.tasks.acp import scan_cfg
+
+    cfg = {"contact_hold": contact_hold(), "footprint": [list(b) for b in footprint()], "planner_scan_wide": planner_scan_wide(),
+           "cmd_perturb": cmd_perturb(), "contact_terms": contact_terms(), "hysteresis": planner_hysteresis(), "frozen_memory": frozen_memory(),
+           "hs_foot_min": hs_foot_min()}
+    if scan_cfg.config() != scan_cfg.OFF_CONFIG:
+        cfg["scan"] = scan_cfg.config()
+    return cfg
 
 
 PLANNER_KEYS = ("planner_scan_wide", "footprint", "contact_hold")
@@ -170,6 +176,9 @@ def check_planner(recorded: dict | None, what: str) -> None:
     ``recorded`` None (trained before 2026-12-10): a notice only."""
     if recorded is None:
         print(f"[planb] {what}: no recorded plan-B switches (trained before 2026-12-10); assuming they match {summary()}", flush=True)
+        from instinct_mj.tasks.acp import scan_cfg
+
+        scan_cfg.check(None, what)  # (trained on the single-ray scan)
         return
     cur = config()
     rec = {k: recorded.get(k, RECORDED_DEFAULTS.get(k)) for k in PLANNER_KEYS + LABEL_KEYS}
@@ -180,6 +189,9 @@ def check_planner(recorded: dict | None, what: str) -> None:
     ldiff = {k: (rec[k], cur[k]) for k in LABEL_KEYS if rec[k] != cur[k]}
     if ldiff:
         print(f"[planb] {what}: trained on labels of other switches, (recorded, now): {ldiff}; its new labels follow this process", flush=True)
+    from instinct_mj.tasks.acp import scan_cfg
+
+    scan_cfg.check(recorded.get("scan"), what)  # (a planner of another scan model works but sees other inputs: a warning)
 
 
 def check_labels(recorded: dict | None, what: str) -> None:
@@ -191,13 +203,20 @@ def check_labels(recorded: dict | None, what: str) -> None:
     keys = PLANNER_KEYS + LABEL_KEYS
     rec = {k: recorded.get(k, RECORDED_DEFAULTS.get(k)) for k in keys}
     diff = {k: (rec[k], cur[k]) for k in keys if rec[k] != cur[k]}
+    from instinct_mj.tasks.acp import scan_cfg
+
+    if recorded.get("scan", scan_cfg.OFF_CONFIG) != scan_cfg.config():  # the stored planner points are scans of the recorded model
+        diff["scan"] = (recorded.get("scan", scan_cfg.OFF_CONFIG), scan_cfg.config())
     if diff:
         raise ValueError(f"{what}: labelled under other plan-B switches than this process, (recorded, now): {diff}")
 
 
 def summary() -> str:
+    from instinct_mj.tasks.acp import scan_cfg
+
     return (f"[planb] contact_hold={contact_hold()} footprint={footprint()} planner_scan_wide={planner_scan_wide()} cmd_perturb={cmd_perturb()} "
-            f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()} hs_foot_min={hs_foot_min()}")
+            f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()} hs_foot_min={hs_foot_min()}\n"
+            + scan_cfg.summary())
 
 
 def label_keep(default: bool = False) -> bool:

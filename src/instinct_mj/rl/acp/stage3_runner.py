@@ -338,8 +338,8 @@ class ACPStage3Runner(ACPRunner):
                 hist = mdp.push_pose(hist, bp, bR)
             ep_, eyaw = mdp.estimated_pose(hist, odo_delay, odo_drift)
             eR = mdp.yaw_rotation(eyaw)
-            scan = mdp.scan(ep_, eR)
-            return scan, mdp.goal_command(ep_, eR, gpos, gyaw), hist, mdp.pi_scan(ep_, eR, scan)
+            scan, pscan = mdp.actor_scans(ep_, eR)  # (the actor view of ACP_SCAN_NOISE / ACP_SCAN_OCCLUSION when on)
+            return scan, mdp.goal_command(ep_, eR, gpos, gyaw), hist, pscan
 
         fk = self.fk_all(S)  # forward kinematics of the current state, computed once (the next one comes out of ``step_wm``)
         hy = {"state": (s["hy_open"], s["hy_low"])} if "hy_open" in s else None  # plan B: the planner hysteresis of the start state (before its observation)

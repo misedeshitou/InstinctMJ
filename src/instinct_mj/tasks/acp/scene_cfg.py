@@ -15,6 +15,7 @@ from mjlab.sensor import ContactMatch, ContactSensorCfg, GridPatternCfg, ObjRef,
 from mjlab.utils.spec_config import MaterialCfg, TextureCfg
 
 import instinct_mj.tasks.acp.mdp as acp_mdp
+from instinct_mj.tasks.acp import scan_cfg
 from instinct_mj.motion_reference.motion_reference_cfg import MotionReferenceManagerCfg
 from instinct_mj.rl.acp.robot_profile import G1, AcpRobotProfile
 from instinct_mj.tasks.acp.terrain_layout import TILE_BORDER_WIDTH, TILE_SIZE, CompactFiledTerrainGenerator
@@ -207,6 +208,7 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg, profi
             ray_offset=5.0,
             use_estimated_pose=True,
             debug_vis=False,
+            **scan_cfg.sensor_kwargs(actor=True),  # ACP_SCAN_POOL / ACP_SCAN_NOISE / ACP_SCAN_OCCLUSION (default off)
         ),
         # critic scan: the same grid from the true pelvis pose (no delay, no drift)
         acp_mdp.PelvisRayCastSensorCfg(
@@ -220,6 +222,7 @@ def make_acp_scene_sensors(*, motion_reference: MotionReferenceManagerCfg, profi
             ray_offset=5.0,
             use_estimated_pose=False,
             debug_vis=False,
+            **scan_cfg.sensor_kwargs(actor=False),  # privileged: ACP_SCAN_POOL only (no noise, no occlusion)
         ),
         motion_reference,
     ) + _pi_scanner(profile)
@@ -242,6 +245,7 @@ def _pi_scanner(profile: AcpRobotProfile) -> tuple[SensorCfg, ...]:
             ray_offset=5.0,
             use_estimated_pose=True,
             debug_vis=False,
+            **scan_cfg.sensor_kwargs(actor=True),
         ),
     )
 

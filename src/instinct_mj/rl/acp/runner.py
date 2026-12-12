@@ -888,10 +888,10 @@ class ACPRunner:
             ep_, eyaw = mdp.estimated_pose(hist, delay, drift)
             eR = mdp.yaw_rotation(eyaw)
             gpos, gyaw, gt = mdp.goal_update(f, phase, origin, gpos, gyaw, gt)
-            scan = mdp.scan(ep_, eR)
+            scan, pscan = mdp.actor_scans(ep_, eR)  # (the actor view of ACP_SCAN_NOISE / ACP_SCAN_OCCLUSION when on)
             tgt, valid = mdp.targets(ep_, eR, f, phase, origin)
             goal = mdp.goal(ep_, eR, gpos, gyaw)
-            return bp, bR, bw, scan, tgt, valid, goal, gpos, gyaw, gt, hist, mdp.pi_scan(ep_, eR, scan)
+            return bp, bR, bw, scan, tgt, valid, goal, gpos, gyaw, gt, hist, pscan
 
         def _push(o_hist, S, fk, a_prev, xi):
             bp, bR, _, bw = mdp.base_of(fk)

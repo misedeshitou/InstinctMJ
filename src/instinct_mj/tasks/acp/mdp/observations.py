@@ -69,12 +69,16 @@ def pi_wide_offsets(device="cpu") -> torch.Tensor:
 MISS_FILL_VALID_FRACTION = 0.75
 
 
-def _scan_height(env: ManagerBasedRlEnv, sensor_name: str, offset: float, shape: tuple[int, int] = (SCAN_NUM_Y, SCAN_NUM_X)) -> torch.Tensor:
+def _scan_height(env: ManagerBasedRlEnv, sensor_name: str, offset: float, shape: tuple[int, int] = (SCAN_NUM_Y, SCAN_NUM_X), actor: bool = False) -> torch.Tensor:
     """pelvis_z - hit_z - offset of every ray, (N, SCAN_NUM_Y, SCAN_NUM_X).
 
     The rays start ``ray_offset`` above the pelvis (deploy: 5 m) and the frame z of the sensor data is the pelvis z: the
-    true one for the critic scanner, the estimated (delayed, drifted) one for the actor / planner scanner."""
+    true one for the critic scanner, the estimated (delayed, drifted) one for the actor / planner scanner. With ``ACP_SCAN_POOL`` every value is the
+    highest hit of the k x k sub-rays of the cell (inside the sensor). ``actor``: the actor / planner view of the sensor (occlusion holes and
+    structured noise, ``ACP_SCAN_OCCLUSION`` / ``ACP_SCAN_NOISE``; ``PelvisRayCastSensor.actor_height``) when it has one."""
     sensor: PelvisRayCastSensor = env.scene[sensor_name]
+    if actor and sensor.has_actor_view:
+        return sensor.actor_height().view(-1, *shape) - offset
     data = sensor.data
     height = data.frame_pos_w[:, 0, 2].unsqueeze(-1) - data.hit_pos_w[..., 2] - offset
     miss_height = sensor.cfg.max_distance - sensor.cfg.ray_offset - offset
@@ -127,8 +131,8 @@ def tracker_height_scan(env: ManagerBasedRlEnv, sensor_name: str = "height_scann
     """Tracker scan, y-major (y outer, x inner): ``grid="scan"`` the 9 x 7 central block of the planner scan (N, 63); "wide" the full 17 x 11 grid
     of the ``PI_SCANNER`` sensor (N, 187; ``sensor_name`` must be it)."""
     if grid == "wide":
-        return _scan_height(env, sensor_name, offset, PI_WIDE_SHAPE).flatten(1)
-    return _scan_height(env, sensor_name, offset)[:, TRACKER_Y_SLICE, TRACKER_X_SLICE].flatten(1)
+        return _scan_height(env, sensor_name, offset, PI_WIDE_SHAPE, actor=True).flatten(1)
+    return _scan_height(env, sensor_name, offset, actor=True)[:, TRACKER_Y_SLICE, TRACKER_X_SLICE].flatten(1)
 
 
 def planner_height_scan(
@@ -139,9 +143,10 @@ def planner_height_scan(
 ) -> torch.Tensor:
     """Planner input: 17 x 11 points (x, y, base_z - hit_z - offset), (N, 561), y-major; Gaussian noise on z only."""
     sensor: PelvisRayCastSensor = env.scene[sensor_name]
-    height = _scan_height(env, sensor_name, offset).flatten(1)
+    shape = sensor.grid_shape  # (the centred planner grid or the wide tracker grid, both 11 x 17)
+    height = _scan_height(env, sensor_name, offset, shape, actor=True).flatten(1)
     height = height + z_noise_std * torch.randn_like(height)
-    xy = sensor.cfg.pattern.generate_rays(None, env.device)[0][:, :2]  # (rays, 2) in the yaw-aligned base frame
+    xy = sensor.cell_offsets[:, :2]  # (cells, 2) in the yaw-aligned base frame (the cell centres, also with ``ACP_SCAN_POOL``)
     return torch.cat((xy.unsqueeze(0).expand(height.shape[0], -1, -1), height.unsqueeze(-1)), dim=-1).flatten(1)
 
 

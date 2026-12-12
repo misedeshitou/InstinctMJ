@@ -31,6 +31,27 @@
 
 ## 一、改动记录
 
+### 2026-12-12
+
+#### 高度扫描：每格取最高 + 结构化噪声 + 遮挡空洞（本提交，分支 g1_scan_reconstract）
+- 改动：按 `logs/plans/scan_maxpool_noise_occlusion_12_12.md` 实现第 3.1–3.3 节，三个开关，默认全关：
+  - `ACP_SCAN_POOL=max[:k[:span]]`：每格打 k × k 条子射线（默认 3 × 3，span 0.067 m），取最高的击中点。三套 env 扫描（`height_scanner`、`pi_scanner`、`critic_height_scanner`）都生效，想象里的 `ExactHeightScanner`（planner / tracker 扫描、critic 和 world model 的宽扫描）也同样生效。传感器输出仍然每格一个值，网络输入的形状不变。平局（高度差 1 mm 以内）选最靠近格子中心的子射线，env 和想象选到的是同一条。
+  - `ACP_SCAN_NOISE=struct[:z_sigma,tau,edge_p,drop_p]`（默认 0.02, 0.5, 0.1, 0.02）：只加在 actor / planner 扫描上，在原有的逐格噪声之外再加三种：整帧 z 偏移（AR(1)，0.5 s 时间常数）、边缘抖动（3 × 3 邻域高差 > 0.1 m 的格子按概率取随机邻格的值）、随机空洞。想象里没有状态，整帧偏移每步按平稳分布重新抽。
+  - `ACP_SCAN_OCCLUSION=head[:x,y,z[,range]]`（默认虚拟传感器在估计骨盆 yaw 系的 (0.05, 0, 0.5)，量程 5 m）：从传感器向每格的最高点打一条射线，在到达前 3 cm 以上被挡住、或者超出量程，这一格就是空洞。空洞（包括噪声产生的随机空洞）的填法：3 × 3 邻域多数可见时取可见邻格的最高值，否则取骨盆所在格的值。critic 和 world model 只做"每格取最高"，不加噪声和遮挡。
+  - 同一步里 tracker 和 planner 读同一个传感器时，看到的是同一张图（结果按 sense 缓存）。
+  - 开关写在传感器 cfg 里（会记进 `params/env.yaml`），开着时也写进 checkpoint 的 `planb.config()["scan"]`。加载扫描设置不同的 checkpoint 或 planner 时打警告；用别的扫描设置采的预训练数据，`check_labels` 直接报错（存下来的扫描点不一样）。
+  - 加载没有 `.planb.json` 的旧 planner 时也打扫描警告。
+  - 新增 `scripts/acp/check_scan_model.py`：同一批位姿下比较 env 和想象的扫描、遮挡掩码，统计被抬高 / 被遮挡的格子，测耗时。
+- 原因：梯子横杆 4 cm 宽，竖直单射线只有约 1/4 能打中，planner 的脚落点约一半落在梯子下面的地面上（计划第 1.2 节）。另外真机用的是建图结果，不是精确的射线投射（第 1.3 节）。
+- 开关 / 默认：上面三个环境变量，默认全关；全关时和改动前逐位一致（check_scan_model 全关时 env 和想象的最大差 2.4e-7，和以前一样）。还没实现：计划第 3.4 节"planner 点坐标用击中点 xy"、第 3.3 节第二版的跨帧地图、第 3.5 节的预计算地图。
+- 验证（5090D-17 GPU1，G1 数据 v9，64 env × 8 组随机位姿 = 95744 格）：
+  - env 和想象逐点对照（关噪声）：只开 POOL、只开 OCC、POOL+OCC、POOL+OCC+`ACP_PLANB=1`（planner 用宽扫描）四种情况下，critic / tracker / planner 扫描都没有格子差超过 1 cm（最大 2.8e-5 m），遮挡掩码不一致 0 %。第一版没有平局规则时 POOL+OCC 有 0.037 % 的掩码不一致（平地上 argmin 选到了不同的子射线）。
+  - 随机位姿下：被抬高 2 cm 以上的格子约 1–1.6 %，被遮挡的格子约 0.4–0.9 %。
+  - 耗时：64 env 的 `sim.sense()` 从 5.6 ms 到 7.0–7.4 ms（三个都开）。想象里 `actor_scans` 在 B=4096 时从 1.9 ms 到 4.9 ms（POOL+OCC）。边缘抖动改用切片实现后，开噪声多出约 0.4 ms（原来用 `F.unfold` 要 17 ms）。
+  - `edge_jitter` 用 `F.pad(mode="replicate")` 时，torch.compile（inductor）会报错，已经改成手工拼边，编译测试（静态和动态形状）都通过。
+  - 三阶段冒烟（`ACP_PLANB=1` + 三个开关全开）：S1 20 轮 → S2 40 轮（planner_w1，压缩的 eta 日程）→ S3 60 轮全部跑完（SMOKE_OK）：compile 和 CUDA graph 下的想象路径能跑，`params/env.yaml` 记下了三套传感器的新字段。S3 0.79 it/s，冒烟没有做同配置的关开关对照，训练速度的影响等正式 run 再量。脚本 `/data/miku/runs/instinctmj/debug/20261212_scan_smoke/smoke.sh`。
+- 实验效果：待补（下一步按计划第 6 节：先画梯子 / gap / 梅花桩上的新旧扫描图，统计梯下地面点比例；再用 S1 m50000 做零样本参考跟踪评测）。
+
 ### 2026-12-11
 
 #### Stage 3 的 reset bins 用片段权重先验 return_clip_weights=True（本提交）
