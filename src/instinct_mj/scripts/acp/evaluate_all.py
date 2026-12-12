@@ -4,8 +4,8 @@ evaluated over many runs and rendered to video.
 Course (default ``--course``, 2026-12-12 user): getup -> gap -> climb_over -> stairs_up -> stairs_down -> beam -> stepping_stones -> ladder. Every segment is the
 arena tile (type, level) of ``goal_terrains`` (``--arena-seed`` 0 and difficulty d = level / 9: for the arena types exactly the tile of training;
 a type not in the training arena (vault) uses its builder as is), cut from its spawn point to its goal point; the goal point of a segment is the
-start point of the next one (the next tile is shifted so that its spawn point lands on it; the surfaces must meet at the same height, which is
-why stairs_down follows stairs_up and the ladder comes last). The first segment gets ``RUN_UP`` m of ground behind the start, the last one
+start point of the next one (the next tile is shifted, in z too, so that its spawn point lands on it: with different levels, e.g. stairs_down
+of a higher level than stairs_up, the rest of the course ends up higher / lower than the start; fall heights move with their tile). The first segment gets ``RUN_UP`` m of ground behind the start, the last one
 ``TAIL`` m of its own surface behind the goal. getup keeps its tile flags: the robot is dropped lying (face up or down, as in training) whenever
 it is reset to the start of the getup segment, and passes it by standing up at the goal (0 m away at level 0, 2.5 m at level 9).
 
@@ -155,9 +155,8 @@ def build_course(names: list[str], levels: list[int], seed: int) -> tuple[list[B
         tile = all_tiles[name][level]
         sp, gl = np.array(tile.spawn[0].center), np.array(tile.goal[0].center)
         shift = cursor - sp
-        if abs(shift[2]) > 1e-6:
-            prev = segs[-1]["name"] if segs else "start"
-            raise SystemExit(f"course: {name} starts at surface height {sp[2]:.2f} m but {prev} ends at {cursor[2]:.2f} m (the surfaces must meet)")
+        if abs(cursor[2] - sp[2]) > 1e-6 and segs:  # e.g. stairs_down of a higher level than stairs_up: the tile is moved up / down to meet
+            print(f"course: {name} (level {level}) moved by {shift[2]:+.2f} m in z to start where {segs[-1]['name']} ends ({cursor[2]:.2f} m)")
         lo, hi = sp[0] - (0.0 if i == 0 else JOIN), gl[0] + (TAIL if i == len(names) - 1 else JOIN)
         if i == 0:  # run-up: flat ground behind the start, the tile's own ground may be shorter
             boxes.append(block(cursor[0] - RUN_UP, cursor[0] + JOIN, -HY, HY, cursor[2] - 1.0, cursor[2]))
