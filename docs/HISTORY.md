@@ -33,6 +33,13 @@
 
 ### 2026-12-12
 
+#### 梯子：出生点 / 目标点放到中线上、正对梯子；横杆 3.0 m、平台 5.0 m 宽（b746ce9）
+- 改动：`build_ladder` 的出生点和目标点 y 都放在梯子中线 ±0.05 m（`LINE_Y_JITTER`），出生 / 目标朝向 = 正对梯子 ±0.05 rad（`LINE_YAW_RANGE`）；横杆长 `LADDER_RUNG_LENGTH` 1.5 → 3.0 m，平台宽 `LADDER_PLATFORM_WIDTH` 2.4 → 5.0 m。倾角、横杆间距、第一根横杆、各级高度都不变。
+- 原因：用户 12-12 在渲染里看到起点 → 终点的连线相对梯子是斜的。9aa5571 只修了过坑的地形，梯子还是 y 各自 ±0.8 m 独立抽、朝向 ±0.4 rad，L0 上连线最多偏离梯子法线约 18°。加宽是用户要求（斜着或偏一点上梯时手脚不会踩出横杆两端）。
+- 开关 / 默认：没有开关（bug fix + 用户定的几何），之后所有 S3 run 都用。复现之前的 run 用之前的提交。
+- 验证：`check_goal_terrains` 190 个 tile 全部通过。`check_stage3 --task Instinct-ACP-Stage3-RP1-v1`：参考 tile 和训练场不重叠 OK；梯子子目标课程项在默认关时报 FAIL（e5dd767 起课程默认关，检查脚本按开着写），设 `ACP_S3_LADDER_GOAL=1` 通过；retention / 课程重置两项在改动前的 e5dd767 上同样 FAIL（检查脚本没跟上地形自适应和 20 s 回合），不是本次引入。
+- 实验效果：待补（S3LADW-EO75）。
+
 #### 梯子子目标课程 ACP_S3_LADDER_GOAL 默认关（本提交）
 - 改动：`goal.py` 的 `ladder_goal_enabled()` 在变量没设时返回 False。Stage 3 梯子的训练目标一律是平台上的终点，和 eval 一样。
 - 原因：S3 里 goal-ladder 在头 1000 iter 塌掉。课程开着时 ladder 的 success_ema 一直约 0，所有梯子 goal env 的目标都钉在最低子目标（梯子中线上 0.99 m 的一个点，没有参考片段在那里结束），渲染里 m1000 的策略往平台边扑，不再一级一级爬。
@@ -705,6 +712,12 @@
 ---
 
 ## 二、训练 / 评测记录
+
+#### S3LADW-EO75（12-12 23:4x 起，5090D-17 GPU0）
+- 代码：b746ce9（worktree `/data/miku/work/InstinctMJ-S3LADW-G1`，脚本 `/data/miku/work/s3ladw_eo75.sh`）；开关全用默认（梯子子目标课程关、梯子正对 + 加宽）；从 EO75 S2 m10000 起，S3 10000 iter。
+- 之前的 S3LGOFF-EO75 用户 12-12 23:2x 要求停掉，停在 it 3481（`model_3481.pt`）。它的梯子 eval（L0/L1/L2）：m1000 24/20/14 %，m2000 0/2/0 %；m1000 成功的样子是冲上去胸口压到平台边、手撑平台、抬膝翻上去，m2000 胸口压在边上抬不了膝（渲染 `eval/s2exp_g1/s3lgoff_ladder_L0`）。
+- 验证什么：梯子正对 + 加宽之后，ladder 在 it 1000–2000 之间还会不会塌。
+- 结果：待补。
 
 #### S3LGOFF-EO75 + LGOAL A/B（12-12，5090D-17）
 - LGOAL A/B（21:24 / 21:28 起，GPU2 / GPU0，worktree `/data/miku/work/InstinctMJ-S3ADAPT-G1` @f5ef24e，脚本 `/data/miku/work/lgoal_ab.sh`）：`rp1AcpStage3V1_LGOAL-{on,off}`，从 EO75 S2 m10000 起 1000 iter、每 250 存，只差 `ACP_S3_LADDER_GOAL`。ladder L0/L1/L2（平台终点、100 eps、20 s）：S2 起点 34/21/3 %；开 m1000 1/1/4 %（m750 已 1/2/0）；关 m1000 22/9/10 %（m250 0/0/0 后回升）。结论：子目标课程开着时 L0 塌掉，改成默认关（e5dd767）。结果 `runs/instinctmj/eval/s2exp_g1/lgoal_ab`。
