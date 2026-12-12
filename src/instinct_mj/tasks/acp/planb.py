@@ -80,6 +80,38 @@ COMMANDED_WEIGHTS = {"commanded_contact_label": 2.5, "track_commanded_contact": 
 COMMANDED_PARAMS = {"sigma": 0.2, "radius": 0.1, "clip": 0.5}
 
 
+def s3_arm_cmd() -> dict | None:
+    """``ACP_S3_ARM_CMD=<body weight>,<sigma>,<clip>`` (2026-12-12, user; default off): Stage 3 commanded-contact terms with these values for the elbows
+    and hands (the other bodies keep weight 1, sigma 0.2, clip 0.5), e.g. ``3,0.5,1.0``."""
+    v = os.environ.get("ACP_S3_ARM_CMD", "").strip().lower()
+    if v in ("", "0", "off", "false", "no"):
+        return None
+    w, s, c = (float(x) for x in v.split(","))
+    if w <= 0 or s <= 0 or c <= 0:
+        raise ValueError(f"ACP_S3_ARM_CMD={v!r}: weight, sigma and clip must be > 0")
+    return {"arm_w": w, "arm_sigma": s, "arm_clip": c}
+
+
+def s3_label_noneg() -> bool:
+    """``ACP_S3_LABEL_NONEG=1`` (2026-12-12, user; default off): the Stage 3 ``commanded_contact_label`` gives 0 instead of -1 to an off-target contact."""
+    return _on("ACP_S3_LABEL_NONEG")
+
+
+def s3_miss() -> tuple[float, float | None] | None:
+    """``ACP_S3_MISS=<penalty per missed contact>[,<move m>]`` (2026-12-12, user; default off): the Stage 3 term ``commanded_contact_miss``, the reward
+    loses <penalty> (after dt) for every commanded elbow / hand contact the body did not make (``rl/acp/mdp.advance_miss``): a target that vanishes (beyond the
+    frozen-target memory) without a contact of the body since it appeared; ``move`` (optional, default off): a pending target that jumps further than this
+    in one step has ended as well (off by default: the planner decode hops between scan points, the 12-12 smoke counted ~100x spurious misses with 0.25). E.g. ``5``."""
+    v = os.environ.get("ACP_S3_MISS", "").strip().lower()
+    if v in ("", "0", "off", "false", "no"):
+        return None
+    parts = [float(x) for x in v.split(",")]
+    pen, move = parts[0], (parts[1] if len(parts) > 1 else None)
+    if pen <= 0 or (move is not None and move <= 0):
+        raise ValueError(f"ACP_S3_MISS={v!r}: penalty and move must be > 0")
+    return pen, move
+
+
 def planner_hysteresis() -> dict | None:
     """``ACP_PLANNER_HYST``: occupancy hysteresis of the planner decode: on above ``on``; an open body closes below ``off`` or after ``k`` steps below ``on``."""
     if not _on("ACP_PLANNER_HYST"):

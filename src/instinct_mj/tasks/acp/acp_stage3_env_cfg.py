@@ -88,6 +88,19 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
             rewards[name].weight = 0.0
     # plan B: the commanded-contact terms replace the planned-contact term (the runner evaluates them with the planner targets on every row)
     rewards["track_planned_contact"].weight = 0.0 if "commanded_contact_label" in rewards else 1.5
+    # 2026-12-12 (user): Stage 3 options of the commanded-contact terms, all default off: arm body weight / sigma / clip (``ACP_S3_ARM_CMD``), the label
+    # without the off-target penalty (``ACP_S3_LABEL_NONEG``), the missed-arm-contact penalty (``ACP_S3_MISS``); recorded in params/env.yaml
+    arm, noneg, miss = planb.s3_arm_cmd(), planb.s3_label_noneg(), planb.s3_miss()
+    if arm is not None or noneg or miss is not None:
+        if "commanded_contact_label" not in rewards:
+            raise ValueError("ACP_S3_ARM_CMD / ACP_S3_LABEL_NONEG / ACP_S3_MISS need the plan-B commanded-contact terms (ACP_PLANB)")
+        extra = {**(arm or {}), "label_noneg": noneg, **({"miss_move": miss[1]} if miss is not None and miss[1] is not None else {})}
+        for name in planb.COMMANDED_WEIGHTS:
+            rewards[name].params.update(extra)
+        if miss is not None:  # (the env reward is weight x value x dt: a weight of -penalty / dt costs <penalty> per missed contact)
+            dt = 0.02  # (policy step: AcpTrackEnvCfg.decimation 4 x 0.005 s)
+            rewards["commanded_contact_miss"] = RewTermCfg(func=acp_mdp.commanded_contact_miss, weight=-miss[0] / dt,
+                                                           params=dict(rewards["commanded_contact_label"].params))
     rewards.update({
         "move2goal": RewTermCfg(func=goal_mdp.move2goal, weight=40.0, params={"radius": 0.5, "min_speed": 0.1, "z_speed": 0.1,
                                                                               "z_tolerance": 0.2, "stair_speed_cap": 0.8, "speed_cap": 2.0}),

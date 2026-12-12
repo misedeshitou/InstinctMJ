@@ -211,7 +211,7 @@ def track_planned_contact(env: ManagerBasedRlEnv, command_name: str, sigma: floa
     return torch.exp(-err / (sigma**2 * mask.sum(-1).clamp(min=1.0)))
 
 
-def _commanded_values(env: ManagerBasedRlEnv, command_name: str, sigma: float, radius: float, clip: float, memory: int) -> tuple[torch.Tensor, ...]:
+def _commanded_values(env: ManagerBasedRlEnv, command_name: str, sigma: float, radius: float, clip: float, memory: int, opts: dict | None = None) -> tuple[torch.Tensor, ...]:
     """The three commanded-contact terms (plan B; ``rl/acp/mdp.commanded_contact_terms``) of the env against the REFERENCE contact targets (true pose,
     unperturbed; ``select_targets``), evaluated once per env step (the three reward terms share it) with frozen landing targets and last-valid-target
     memory (``advance_frozen``, ``ACP_FROZEN_MEMORY``: the ``memory`` parameter) kept on the command term; an env whose episode length did not grow starts
@@ -225,7 +225,7 @@ def _commanded_values(env: ManagerBasedRlEnv, command_name: str, sigma: float, r
     from mjlab.utils.lab_api.math import matrix_from_quat
 
     from instinct_mj.rl.acp.link_surface import link_surface
-    from instinct_mj.rl.acp.mdp import advance_frozen, commanded_contact_terms, frozen_clear
+    from instinct_mj.rl.acp.mdp import advance_frozen, commanded_contact_terms, commanded_opts, frozen_clear
     from instinct_mj.rl.acp.robot_profile import env_profile
 
     robot: Entity = term.robot
@@ -241,7 +241,9 @@ def _commanded_values(env: ManagerBasedRlEnv, command_name: str, sigma: float, r
     term._cmd_length = length.clone()
     ids = term.contact_body_ids
     body_R = matrix_from_quat(robot.data.body_link_quat_w[:, ids])
-    values = commanded_contact_terms(robot.data.body_link_pos_w[:, ids], body_R, tgt_w, mask, frozen, kappa, kappa, surf, sigma, radius, clip)
+    o = commanded_opts({"sigma": sigma, "clip": clip, **(opts or {})}, env.device)  # (Stage 3 options, 2026-12-12; no missed-contact bookkeeping on the reference side)
+    values = commanded_contact_terms(robot.data.body_link_pos_w[:, ids], body_R, tgt_w, mask, frozen, kappa, kappa, surf, o["sigma"], radius, o["clip"], o["body_w"],
+                                     None, o["label_noneg"])
     term._cmd_cache = (step, values)
     return values
 
@@ -260,19 +262,38 @@ def commanded_restart(env: ManagerBasedRlEnv, command_name: str, env_ids: torch.
     term._cmd_frozen = frozen_clear(frozen, ended)
 
 
-def commanded_contact_label(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0) -> torch.Tensor:
-    """Plan B: contact at the commanded landing point +1 (0 once the command moved on), unplanned contact -1, mean over the nine bodies (``_commanded_values``)."""
-    return _commanded_values(env, command_name, sigma, radius, clip, memory)[0]
+def _opts(arm_w, arm_sigma, arm_clip, label_noneg, miss_move) -> dict:
+    return {"arm_w": arm_w, "arm_sigma": arm_sigma, "arm_clip": arm_clip, "label_noneg": label_noneg, "miss_move": miss_move}
 
 
-def track_commanded_contact(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0) -> torch.Tensor:
+def commanded_contact_label(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0,
+                            arm_w: float | None = None, arm_sigma: float | None = None, arm_clip: float | None = None, label_noneg: bool = False,
+                            miss_move: float | None = None) -> torch.Tensor:
+    """Plan B: contact at the commanded landing point +1 (0 once the command moved on), unplanned contact -1 (0 with ``label_noneg``), mean over the nine bodies
+    (``_commanded_values``; ``arm_*`` / ``label_noneg`` / ``miss_move``: the Stage 3 options of ``rl/acp/mdp.commanded_opts``)."""
+    return _commanded_values(env, command_name, sigma, radius, clip, memory, _opts(arm_w, arm_sigma, arm_clip, label_noneg, miss_move))[0]
+
+
+def track_commanded_contact(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0,
+                            arm_w: float | None = None, arm_sigma: float | None = None, arm_clip: float | None = None, label_noneg: bool = False,
+                            miss_move: float | None = None) -> torch.Tensor:
     """Plan B: per-body kernel of the distance of the commanded target (in contact: the frozen landing target) to the link surface (``_commanded_values``)."""
-    return _commanded_values(env, command_name, sigma, radius, clip, memory)[1]
+    return _commanded_values(env, command_name, sigma, radius, clip, memory, _opts(arm_w, arm_sigma, arm_clip, label_noneg, miss_move))[1]
 
 
-def commanded_contact_dist(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0) -> torch.Tensor:
+def commanded_contact_dist(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0,
+                           arm_w: float | None = None, arm_sigma: float | None = None, arm_clip: float | None = None, label_noneg: bool = False,
+                           miss_move: float | None = None) -> torch.Tensor:
     """Plan B: capped distance of the commanded target (in contact: the frozen landing target) to the link surface, a penalty (``_commanded_values``)."""
-    return _commanded_values(env, command_name, sigma, radius, clip, memory)[2]
+    return _commanded_values(env, command_name, sigma, radius, clip, memory, _opts(arm_w, arm_sigma, arm_clip, label_noneg, miss_move))[2]
+
+
+def commanded_contact_miss(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0,
+                           arm_w: float | None = None, arm_sigma: float | None = None, arm_clip: float | None = None, label_noneg: bool = False,
+                           miss_move: float | None = None) -> torch.Tensor:
+    """Stage 3 (``ACP_S3_MISS``, 2026-12-12): number of missed commanded arm contacts of the step. The env side (the REFERENCE targets) is 0: the term exists
+    for the planner side, which the runner evaluates (``ACPRunner.sync_env_reward`` / ``ACPMDP.reward``; Stage 3 has eta_rew = 1, no reference side)."""
+    return torch.zeros(env.num_envs, device=env.device)
 
 
 def track_contact_target(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, target: str = "link") -> torch.Tensor:

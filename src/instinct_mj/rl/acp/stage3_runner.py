@@ -370,7 +370,7 @@ class ACPStage3Runner(ACPRunner):
         return {"S0": unflatten_state(s["s"]), "S": S, "Ss": Ss, "As": As, "Aps": Aps, "Aps2": Aps2, "Ls": Ls, "Pw": Pw, "Pb": Pb, "Hard": Hard, "Fks": Fks,
                 "lp_hist": lp_hist, "ep0": s["ep_step"].float(), "xi": xi, "xi_n": xi_n, "gpos": gpos, "gyaw": gyaw, "tile": s["tile"],
                 "f0": s["f"], "phase": s["phase"], "origin": s["origin"], "contact_prev0": s["contact_prev"],
-                "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ())) if "frz_w" in s else None}  # fmt: skip
+                "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ()) + ((s["frz_sv"],) if "frz_sv" in s else ())) if "frz_w" in s else None}  # fmt: skip
 
     # ------------------------------------------------------------------------------------------------
     def _fit_critic(self, critic, opt, X: torch.Tensor, targets: torch.Tensor, graph: bool = False) -> torch.Tensor:

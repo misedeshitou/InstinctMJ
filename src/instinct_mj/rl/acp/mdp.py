@@ -27,7 +27,7 @@ from instinct_mj.rl.supermimic.terrain import HeightScanner
 
 from .kinematics import ACPKinematics
 from .motion import NUM_CONTACT, PELVIS, ACPMotion
-from .robot_profile import FEET, env_profile
+from .robot_profile import CONTACT_BODIES, FEET, env_profile
 from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, get_violation_sdf
 from instinct_mj.tasks.acp.mdp.observations import PI_SCANNER, PI_WIDE_SHAPE, WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, pi_scan_dim, pi_wide_offsets, wide_scan_offsets
 from instinct_mj.tasks.acp.mdp import failure
@@ -254,7 +254,56 @@ def advance_frozen(state, targets_w, mask, kappa, memory: int) -> tuple[torch.Te
     return torch.where(free.unsqueeze(-1), cand_w, cbar), torch.where(free, cand_m, mbar), last_w, last_age
 
 
-def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_switch, kappa_label, surface, sigma: float, radius: float, clip: float):
+ARM_BODIES = tuple(CONTACT_BODIES.index(n) for n in ("left_elbow", "right_elbow", "left_hand", "right_hand"))
+"""Contact-body indices of the elbows and hands (the Stage 3 arm options of the commanded-contact terms)."""
+
+
+def commanded_opts(p: dict, device) -> dict:
+    """Options of the commanded-contact terms from the params of ``commanded_contact_label`` (2026-12-12, Stage 3 only, set by
+    ``acp_stage3_env_cfg`` from ``ACP_S3_ARM_CMD`` / ``ACP_S3_LABEL_NONEG`` / ``ACP_S3_MISS``; absent = the plain terms, scalar sigma / clip, no body weights):
+    ``body_w`` (9,) per-body weight (arms ``arm_w``), ``sigma`` / ``clip`` (9,) per body (arms ``arm_sigma`` / ``arm_clip``), ``label_noneg`` (the label
+    term without the -1 of an off-target contact), ``miss_move`` [m] (a pending target that jumps further than this in one step has ended; default inf: only a
+    target that vanishes ends, since the planner decode hops between scan points and a jump test counted ~100x spurious misses in the 12-12 smoke) and
+    ``miss_mask`` (9,) bool (the bodies whose missed commanded contacts are counted: the arms)."""
+    arm = list(ARM_BODIES)
+    plain = p.get("arm_w") is None and p.get("arm_sigma") is None and p.get("arm_clip") is None
+    out = dict(plain=plain, sigma=float(p["sigma"]), clip=float(p["clip"]), body_w=None, label_noneg=bool(p.get("label_noneg", False)),
+               miss_move=float("inf") if p.get("miss_move") is None else float(p["miss_move"]), miss_mask=torch.zeros(NUM_CONTACT, dtype=torch.bool, device=device))
+    out["miss_mask"][arm] = True
+    if not plain:
+        bw = torch.ones(NUM_CONTACT, device=device)
+        sig = torch.full((NUM_CONTACT,), float(p["sigma"]), device=device)
+        clip = torch.full((NUM_CONTACT,), float(p["clip"]), device=device)
+        if p.get("arm_w") is not None:
+            bw[arm] = float(p["arm_w"])
+        if p.get("arm_sigma") is not None:
+            sig[arm] = float(p["arm_sigma"])
+        if p.get("arm_clip") is not None:
+            clip[arm] = float(p["arm_clip"])
+        out.update(body_w=bw, sigma=sig, clip=clip)
+    return out
+
+
+def advance_miss(served, prev_cbar, prev_mbar, cbar, mbar, kappa, move: float, bodies) -> tuple[torch.Tensor, torch.Tensor]:
+    """One step of the missed-commanded-contact bookkeeping (2026-12-12, ``ACP_S3_MISS``) on the frozen landing targets of ``advance_frozen``:
+    ``prev_cbar`` / ``prev_mbar`` before and ``cbar`` / ``mbar`` after the step's advance, ``kappa`` (B, 9) the contact of the step (< 0.5 free).
+    A pending target (a valid frozen target of a free body, incl. the last-valid-target memory) ENDS when the body is still free and the target is gone
+    or jumped further than ``move``; it is MISSED when the body did not touch anything since the target appeared (or since its last contact).
+    ``served`` (B, 9) bool: a contact since then. Returns (served, miss (B, 9) bool restricted to ``bodies`` (9,) bool)."""
+    free = kappa < 0.5
+    jumped = (cbar - prev_cbar).norm(dim=-1) > move
+    ended = prev_mbar & free & (~mbar | jumped)
+    miss = ended & ~served & bodies
+    served = torch.where(ended, torch.zeros_like(served), served | (~free & (prev_mbar | mbar)))
+    return served, miss
+
+
+def _cap(d: torch.Tensor, clip) -> torch.Tensor:
+    return torch.minimum(d, clip) if torch.is_tensor(clip) else d.clamp(max=clip)
+
+
+def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_switch, kappa_label, surface, sigma, radius: float, clip, body_w=None, miss=None,
+                            label_noneg: bool = False):
     """Values (B,) of the three commanded-contact terms (plan B, ``ACP_CONTACT_TERMS=commanded``; ``docs/plans/stage2_fix_12_9_plan.md`` 4.4) of the
     nine contact links at world poses ``body_pos_w`` (B, 9, 3) / ``body_R`` (B, 9, 3, 3) for the commanded targets ``targets_w`` (B, 9, 3) / ``mask`` (B, 9)
     (the reference contact targets in Stage 1, the planner's in Stages 2 / 3) and their frozen landing targets ``frozen`` = (cbar, mbar, ...)
@@ -267,7 +316,11 @@ def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_s
     - ``commanded_contact_dist``: sum_b w_b min(d_b, clip) / max(1, sum_b w_b), same weights and targets (a penalty: negative weight).
 
     ``kappa_switch`` (B, 9): the contact as a switch (detached by the caller); ``kappa_label`` (B, 9): the contact as the factor of the label term (the
-    measured flags in the env, the world model's contact probability in the imagination, with its gradient as ``track_contact_label``)."""
+    measured flags in the env, the world model's contact probability in the imagination, with its gradient as ``track_contact_label``).
+
+    Stage 3 options (2026-12-12, ``commanded_opts``): ``sigma`` / ``clip`` may be (9,) per body; ``body_w`` (9,) multiplies the body weights of the
+    track / dist terms and is the weight of every body in the label mean; ``label_noneg``: s_b = -1 becomes 0 (no penalty for an off-target contact); ``miss`` (B, 9) bool
+    (``advance_miss``): a fourth value ``commanded_contact_miss`` = the number of missed commanded contacts of the step (a penalty: negative weight)."""
     cbar, mbar = frozen[0], frozen[1].float()
     R_T = body_R.transpose(-1, -2)
     d_cur = surface.distance_local(mv(R_T, targets_w - body_pos_w))
@@ -275,17 +328,23 @@ def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_s
     k = kappa_switch.float()
     m = mask.float()
     w_cur, w_frz = (1.0 - k) * m, k * mbar
+    if body_w is not None:
+        w_cur, w_frz = w_cur * body_w, w_frz * body_w
     den = (w_cur + w_frz).sum(-1).clamp(min=1.0)
     track = 1.0 - (w_cur * (1.0 - torch.exp(-d_cur**2 / sigma**2)) + w_frz * (1.0 - torch.exp(-d_frz**2 / sigma**2))).sum(-1) / den
-    dist = (w_cur * d_cur.clamp(max=clip) + w_frz * d_frz.clamp(max=clip)).sum(-1) / den
+    dist = (w_cur * _cap(d_cur, clip) + w_frz * _cap(d_frz, clip)).sum(-1) / den
     at_frozen = (mbar > 0) & (d_frz <= radius)
     still = mask.bool() & ((targets_w - cbar).norm(dim=-1) <= radius)
-    s = torch.where(at_frozen, still.float(), -torch.ones_like(d_frz))
-    label = (kappa_label * s.detach()).mean(-1)
+    s = torch.where(at_frozen, still.float(), torch.zeros_like(d_frz) if label_noneg else -torch.ones_like(d_frz))
+    # (with body_w: the weighted mean, so that the value stays in [-1, 1] like the plain mean: the value bound of the critics assumes it)
+    label = (kappa_label * s.detach()).mean(-1) if body_w is None else (kappa_label * s.detach() * body_w).sum(-1) / body_w.sum()
+    if miss is not None:
+        return label, track, dist, miss.float().sum(-1)
     return label, track, dist
 
 
-COMMANDED_TERMS = ("commanded_contact_label", "track_commanded_contact", "commanded_contact_dist")
+COMMANDED_TERMS = ("commanded_contact_label", "track_commanded_contact", "commanded_contact_dist", "commanded_contact_miss")
+"""(the fourth only with ``ACP_S3_MISS``: the zips over this tuple stop at the values a call returns)"""
 
 
 def heading(R: torch.Tensor) -> torch.Tensor:
@@ -316,6 +375,9 @@ class ACPMDP:
         # (the env's value when it registers the commanded-contact terms: recorded in params/env.yaml)
         self.commanded_planner_only = False  # Stage 3 (eta_rew = 1): the reference side of the commanded-contact terms has weight 0 and is skipped
         self.frozen_memory = int(self.p["commanded_contact_label"].get("memory", planb.frozen_memory())) if self.commanded else planb.frozen_memory()
+        # Stage 3 options of the commanded-contact terms (2026-12-12; the params recorded in params/env.yaml) and the missed-contact term
+        self.cmd_opts = commanded_opts(self.p["commanded_contact_label"], device) if self.commanded else None
+        self.cmd_miss = "commanded_contact_miss" in self.p
         if self.commanded and self.planned_form != "surface":
             raise ValueError("the commanded-contact terms need the surface form of track_planned_contact (ACP_PLANNED_CONTACT=surface)")
         if self.p.get("track_contact_target", {}).get("target") == "surface" or self.planned_form == "surface":  # the collision surface of the contact links (``link_surface.py``)
@@ -618,14 +680,25 @@ class ACPMDP:
         if self.planned_form != "surface":
             return tw.flatten(0, 1), tv.flatten(0, 1)
         contact = contact.detach()
-        frozen, F, M = frozen0, [], []
+        served = None  # ``ACP_S3_MISS``: ``frozen0`` = (cbar, mbar, last_w, last_age, served) of the start state
+        if frozen0 is not None and len(frozen0) > 4:
+            frozen0, served = tuple(frozen0[:4]), frozen0[4]
+        frozen, F, M, MISS = frozen0, [], [], []
         for t in range(tw.shape[0]):
+            prev = frozen
             if self.frozen_memory > 0 or self.commanded:  # plan B: with the last-valid-target memory, ``frozen0`` = (cbar, mbar, last_w, last_age)
                 frozen = advance_frozen(frozen, tw[t], tv[t], contact[t], self.frozen_memory)
             else:
                 frozen = freeze_targets(frozen, tw[t], tv[t], contact[t])
             F.append(frozen[0]), M.append(frozen[1])
-        return tw.flatten(0, 1), tv.flatten(0, 1), torch.stack(F).flatten(0, 1), torch.stack(M).flatten(0, 1)
+            if getattr(self, "cmd_miss", False):
+                if served is None:
+                    served = torch.zeros_like(frozen[1])
+                pc, pm = (prev[0], prev[1]) if prev is not None else (torch.zeros_like(frozen[0]), torch.zeros_like(frozen[1]))
+                served, mi = advance_miss(served, pc, pm, frozen[0], frozen[1], contact[t], self.cmd_opts["miss_move"], self.cmd_opts["miss_mask"])
+                MISS.append(mi)
+        out = (tw.flatten(0, 1), tv.flatten(0, 1), torch.stack(F).flatten(0, 1), torch.stack(M).flatten(0, 1))
+        return out + ((torch.stack(MISS).flatten(0, 1),) if MISS else ())
 
     def commanded_reference(self, pel_p, pel_R, f, phase, origin, contact, H: int, frozen0=None) -> tuple:
         """The reference side of the commanded-contact terms for (H * B) step-major rows: the reference contact targets of every row (``select_targets``,
@@ -708,16 +781,18 @@ class ACPMDP:
         t["track_planned_contact"] = planned_contact_reward(bp, bR, pel_R, tgt_w, mask, P["track_planned_contact"]["sigma"], self.planned_form,
                                                             getattr(self, "link_surface", None), frozen, contact.detach() if self.planned_form == "surface" else None)
         if self.commanded:  # plan B: (1 - eta_rew) x the terms of the reference targets + eta_rew x those of the planner targets (the reference only: eta_rew None / no planner)
-            c = P["commanded_contact_label"]
-            cmd = lambda tw_, tv_, F_, M_: commanded_contact_terms(bp, bR, tw_, tv_, (F_, M_), contact.detach(), contact, self.link_surface,  # noqa: E731
-                                                                   c["sigma"], c["radius"], c["clip"])
+            c, o = P["commanded_contact_label"], self.cmd_opts
+            cmd = lambda tw_, tv_, F_, M_, miss_=None: commanded_contact_terms(bp, bR, tw_, tv_, (F_, M_), contact.detach(), contact, self.link_surface,  # noqa: E731
+                                                                               o["sigma"], c["radius"], o["clip"], o["body_w"], miss_, o["label_noneg"])
             mix = planned is not None and len(planned) > 2 and eta_rew is not None
             vals = None
             # (eta_rew = 1: no reference side. Stage 3 passes eta_rew as a tensor and sets ``commanded_planner_only`` instead of a host sync here)
             if not (mix and (self.commanded_planner_only or (not torch.is_tensor(eta_rew) and float(eta_rew) >= 1.0))):
                 vals = cmd(*self.commanded_reference(pel_p, pel_R, f, phase, origin, contact, H, cmd_ref0))
+                if self.cmd_miss:  # (the reference side has no missed-contact bookkeeping: 0; Stage 3 evaluates the planner side only)
+                    vals = vals + (torch.zeros_like(vals[0]),)
             if mix:
-                pv = cmd(*planned[:4])
+                pv = cmd(*planned[:4], planned[4] if len(planned) > 4 else (torch.zeros_like(planned[3]) if self.cmd_miss else None))
                 vals = pv if vals is None else tuple((1 - eta_rew) * r_ + eta_rew * p_ for r_, p_ in zip(vals, pv))
             for n, v_ in zip(COMMANDED_TERMS, vals):
                 t[n] = v_

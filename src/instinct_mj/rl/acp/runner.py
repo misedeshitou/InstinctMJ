@@ -51,7 +51,7 @@ from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
 from .buffer import ACPReplayBuffer
 from .geo_contact import GeometricContact
 from .sdf_contact import get_sdf_contact
-from .mdp import (COMMANDED_TERMS, NO_TARGET_AGE, ODO_HIST, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, AcpDims, acp_dims, advance_frozen, commanded_contact_terms,
+from .mdp import (COMMANDED_TERMS, NO_TARGET_AGE, ODO_HIST, SCAN_NX, SCAN_NY, TRACKER_X, TRACKER_Y, AcpDims, acp_dims, advance_frozen, advance_miss, commanded_contact_terms,
                   freeze_targets, frozen_clear, frozen_init, planned_contact_reward, targets_to_world)
 
 FRZR_KEYS = ("frzr_w", "frzr_m", "frzr_lw", "frzr_la")
@@ -480,6 +480,13 @@ class ACPRunner:
             self.buffer.data["frz_lw"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, 3, device=device)
             self.buffer.data["frz_la"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, dtype=torch.long, device=device)
             self.buffer.start_keys += ("frz_lw", "frz_la")
+        if getattr(self.mdp, "cmd_miss", False):  # ``ACP_S3_MISS``: the missed-contact bookkeeping of the planner's frozen targets (``advance_miss``), a start-state field
+            if not self.frozen_mem:
+                raise ValueError("ACP_S3_MISS needs the plan-B frozen targets (ACP_PLANB, ACP_PLANNED_CONTACT=surface)")
+            self.frz_sv = torch.zeros(self.N, NUM_CONTACT, dtype=torch.bool, device=device)
+            self.frz_miss = torch.zeros(self.N, NUM_CONTACT, dtype=torch.bool, device=device)
+            self.buffer.data["frz_sv"] = torch.zeros(c["buffer_steps"], self.N, NUM_CONTACT, dtype=torch.bool, device=device)
+            self.buffer.start_keys += ("frz_sv",)
         if self.mdp.commanded:
             self.frzr = frozen_init(self.N, device)
             for k, x in zip(FRZR_KEYS, self.frzr):
@@ -1020,6 +1027,10 @@ class ACPRunner:
             frz0 = (self.frz_w.clone(), self.frz_m.clone()) if self.frozen_surface else None  # the frozen targets of the start state s (the replay's imagination starts)
             if self.frozen_mem:
                 frz0 = frz0 + (self.frz_lw.clone(), self.frz_la.clone())
+            miss_on = getattr(self.mdp, "cmd_miss", False)
+            if miss_on:
+                frz0 = frz0 + (self.frz_sv.clone(),)
+                self.frz_miss = torch.zeros_like(self.frz_miss)
             frzr0 = tuple(x.clone() for x in self.frzr) if self.mdp.commanded else None
             hy0 = tuple(x.clone() for x in self.hy_prev) if self.hyst is not None else None  # the hysteresis before the advance on the start state's observation
             if self.mdp.commanded:  # plan B: the reference side of the commanded-contact terms at S1 (true pose, pre-reset; = the env's own state)
@@ -1046,8 +1057,12 @@ class ACPRunner:
             if self.frozen_surface and planned1 is not None:  # advanced at every step of every stage with a planner (until 2026-12-02 only inside the reward sync,
                 # which Stage 3 never runs: its buffer held no frozen targets)
                 if self.frozen_mem:
+                    prev_w, prev_m = self.frz_w, self.frz_m
                     self.frz_w, self.frz_m, self.frz_lw, self.frz_la = advance_frozen((self.frz_w, self.frz_m, self.frz_lw, self.frz_la), planned1[0], planned1[1], contact,
                                                                                         self.mdp.frozen_memory)
+                    if miss_on:
+                        o = self.mdp.cmd_opts
+                        self.frz_sv, self.frz_miss = advance_miss(self.frz_sv, prev_w, prev_m, self.frz_w, self.frz_m, contact, o["miss_move"], o["miss_mask"])
                 else:
                     self.frz_w, self.frz_m = freeze_targets((self.frz_w, self.frz_m), planned1[0], planned1[1], contact)
             if self.planner is not None and self.env_reward:  # Stages 2 / 3: the env reward of the stage's own weights (eta_rew) and of the planner's targets, as the imagination (bins)
@@ -1093,6 +1108,8 @@ class ACPRunner:
                 self.frz_w = torch.where((done | inj).view(-1, 1, 1), torch.zeros_like(self.frz_w), self.frz_w)
             if self.frozen_mem:
                 _, _, self.frz_lw, self.frz_la = frozen_clear((self.frz_w, self.frz_m, self.frz_lw, self.frz_la), done | inj)
+            if miss_on:
+                self.frz_sv = self.frz_sv & ~(done | inj).unsqueeze(-1)
             if self.mdp.commanded:
                 self.frzr = frozen_clear(self.frzr, done | inj)
             if self.hyst is not None:  # a new episode (or a teleport) starts with every body closed
@@ -1104,6 +1121,7 @@ class ACPRunner:
                 **({"hy_open": hy0[0], "hy_low": hy0[1]} if self.hyst is not None else {}),
                 **({"frz_w": frz0[0], "frz_m": frz0[1]} if self.frozen_surface else {}),
                 **({"frz_lw": frz0[2], "frz_la": frz0[3]} if self.frozen_mem else {}),
+                **({"frz_sv": frz0[4]} if miss_on else {}),
                 **(dict(zip(FRZR_KEYS, frzr0)) if self.mdp.commanded else {}),
                 "s": flatten_state(S), "s1": flatten_state(S1), "a": a, "a_prev": a_prev, "a_prev2": a_prev2, "contact": contact,
                 "origin": origin, "r": r_sim, "f": f, "phase": phase, "ep_step": ep_step.int(), "done": done | inj,
@@ -1185,7 +1203,9 @@ class ACPRunner:
             bp, bR = self.kin.forward(*S1)[:2]
             kappa = (self.no_contact if contact is None else contact).float()
             pc = mdp.p["commanded_contact_label"]
-            vals = commanded_contact_terms(bp, bR, tgt_w, valid, (self.frz_w, self.frz_m), kappa, kappa, mdp.link_surface, pc["sigma"], pc["radius"], pc["clip"])
+            o = mdp.cmd_opts
+            vals = commanded_contact_terms(bp, bR, tgt_w, valid, (self.frz_w, self.frz_m), kappa, kappa, mdp.link_surface, o["sigma"], pc["radius"], o["clip"], o["body_w"],
+                                           self.frz_miss if mdp.cmd_miss else None, o["label_noneg"])
             commanded = dict(zip(COMMANDED_TERMS, vals))
         for n, v in terms.items():
             if n == "track_planned_contact":
@@ -1488,7 +1508,7 @@ class ACPRunner:
             Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
         return {"S0": S0, "f0": f0, "S": S, "f": f, "phase": phase, "origin": origin, "xi": xi, "xi_n": xi_n, "Ss": Ss, "As": As,
                 "Aps": Aps, "Aps2": Aps2, "Fs": Fs, "Ls": Ls, "Gs": Gs, "Ptgt": Ptgt, "Hard": Hard, "lp_hist": lp_hist, "ep0": ep0, "eta_rew": eta_rew, "plan_rew": plan_rew,
-                "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ())) if "frz_w" in s else None,
+                "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ()) + ((s["frz_sv"],) if "frz_sv" in s else ())) if "frz_w" in s else None,
                 "frzr0": tuple(s[k] for k in FRZR_KEYS) if FRZR_KEYS[0] in s else None,
                 "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc}  # fmt: skip
 
