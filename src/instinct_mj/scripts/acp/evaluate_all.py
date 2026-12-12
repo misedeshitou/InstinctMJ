@@ -14,7 +14,8 @@ segment is passed and the goal command switches to the next segment's goal at on
 ``--segment-timeout`` s (default 20) is cut off (``timeout``): ``--on-timeout reset`` (default; 2026-12-12, user) resets the robot to the start
 of the next segment (the reset of training on that point: heading +-0.4 rad, joints +-0.2 rad, zero velocity, fresh observation history) and the
 run goes on there; ``stop`` ends the run; ``next`` switches to the next goal from wherever the robot is. A failure termination of the task (``goal_fall``: pelvis below the lowest surface of the segment, or tilted /
-low on the foot terrains; or a non-finite state) ends the run (``fall``). While a segment runs, the goal command uses that segment's tile flags
+low on the foot terrains; or a non-finite state) fails the segment (``fall``): ``--on-fall reset`` (default; 2026-12-12, user) resets the robot to
+the start of the next segment as after a timeout, ``stop`` ends the run. A run ends after the last segment (passed, timed out or fallen). While a segment runs, the goal command uses that segment's tile flags
 (fall height, foot terrain), as on its own tile. The terrain curriculum, the goal time-out and the episode cap are off.
 
 Modes as eval_goal: ``paper`` = the Play cfg (no randomization / observation noise / action delay, no action noise); ``robust`` = the training
@@ -28,7 +29,7 @@ blue, hands orange, knees purple, elbows yellow, pelvis cyan) and the actual rob
 both); the last frame (outcome) is held 1.5 s.
 
     python -m instinct_mj.scripts.acp.evaluate_all <run>/model_<it>.pt --out <dir> [--task Instinct-ACP-Stage3-RP1-v1] [--mode paper]
-        [--course gap,climb_over,...] [--level 0] [--levels gap:3,ladder:1] [--segment-timeout 20] [--on-timeout reset|stop|next]
+        [--course gap,climb_over,...] [--level 0] [--levels gap:3,ladder:1] [--segment-timeout 20] [--on-timeout reset|stop|next] [--on-fall reset|stop]
         [--episodes 32] [--render 2] [--gpu 0]
 
 ``--gpu`` is the CUDA index (within CUDA_VISIBLE_DEVICES if set).
@@ -52,6 +53,8 @@ parser.add_argument("--levels", default="", help="per-type level overrides, e.g.
 parser.add_argument("--segment-timeout", type=float, default=20.0, help="a segment not passed within this time [s] is cut off")
 parser.add_argument("--on-timeout", default="reset", choices=("reset", "stop", "next"),
                     help="after a timeout: reset the robot to the next segment's start (default), end the run, or go on to the next goal from where it is")
+parser.add_argument("--on-fall", default="reset", choices=("reset", "stop"),
+                    help="after a fall: reset the robot to the next segment's start (default), or end the run")
 parser.add_argument("--episodes", type=int, default=32, help="course runs (one env each)")
 parser.add_argument("--render", type=int, default=2, help="render the first this many runs (0: none)")
 parser.add_argument("--arena-seed", type=int, default=0)
@@ -328,7 +331,11 @@ def main() -> None:
                 why = [n for n in term_names if bool(fired[n][e])] + (["nonfinite"] if bool(bad[e]) else [])
                 fell = bool(env.reset_terminated[e]) or bool(bad[e])
                 result[e][k] = dict(outcome="fall" if fell else "ended", time_s=ts, ended_by=why)
-                finished.append(e)
+                if args.on_fall == "reset" and k + 1 < S and not bool(bad[e]):
+                    seg[e], seg_t0[e] = k + 1, steps
+                    teleport.append((e, "FALL"))
+                else:
+                    finished.append(e)
             elif bool(ok[e]):
                 result[e][k] = dict(outcome="passed", time_s=ts)
                 if k + 1 >= S:
@@ -340,7 +347,7 @@ def main() -> None:
                 result[e][k] = dict(outcome="timeout", time_s=ts)
                 if args.on_timeout == "reset" and k + 1 < S:
                     seg[e], seg_t0[e] = k + 1, steps
-                    teleport.append(e)
+                    teleport.append((e, "TIMEOUT"))
                 elif args.on_timeout == "next" and k + 1 < S:
                     seg[e], seg_t0[e] = k + 1, steps
                     set_segment(torch.tensor([e], device=device), seg[e : e + 1])
@@ -354,13 +361,13 @@ def main() -> None:
             env.reset(env_ids=fin)  # auto_reset is off: park the finished envs at the start (their later steps are not used)
             set_segment(fin, torch.zeros_like(fin))
         if teleport:  # reset on the start of the next segment: level k = segment k, its spawn patch is the segment start
-            tp = torch.tensor(teleport, device=device)
+            tp = torch.tensor([e for e, _ in teleport], device=device)
             gt.level[tp] = seg[tp]
             env.reset(env_ids=tp)
             set_segment(tp, seg[tp])
-            for e in teleport:
+            for e, why in teleport:
                 if e < R:
-                    rec[e]["reset_at"].append(len(rec[e]["qpos"]) - 1)
+                    rec[e]["reset_at"].append((len(rec[e]["qpos"]) - 1, why))
         if finished or teleport or bool(parked.any()):
             obs, extras = vec.get_observations()
             planner_obs = extras["observations"]["planner"]
@@ -448,13 +455,13 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
     for i, (r, run) in enumerate(zip(rec, runs)):
         frames, look = [], None
         n = len(r["qpos"])
-        resets = sorted(r["reset_at"])  # frame j = resets[m] is the last state before a reset to the next segment start
+        resets = dict(r["reset_at"])  # frame j = resets[m] is the last state before a reset to the next segment start
         banner_until, banner_txt = -1, ""
         for j in range(0, n, stride):
             jumped = [ra for ra in resets if j - stride < ra + 1 <= j]
             if jumped:
                 k_new = r["seg"][min(jumped[-1] + 1, n - 1)]
-                banner_until, banner_txt = j + int(round(1.2 / dt)), f"TIMEOUT -> reset to the start of {segs[k_new]['name']}"
+                banner_until, banner_txt = j + int(round(1.2 / dt)), f"{resets[jumped[-1]]} -> reset to the start of {segs[k_new]['name']}"
 
             d.qpos[:] = r["qpos"][j]
             d.qvel[:] = 0.0
@@ -510,8 +517,8 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
         attempted = sum(sg["outcome"] != "not_attempted" for sg in run["segments"])
         if run["passed"] == S:
             msg, col = f"COURSE COMPLETE  ({run['length_s']:.1f} s)", (0, 110, 0)
-        elif attempted == S and last["outcome"] == "passed":
-            msg, col = f"course end reached, {run['passed']}/{S} segments passed (the rest timed out)  ({run['length_s']:.1f} s)", (150, 90, 0)
+        elif attempted == S:
+            msg, col = f"course end reached, {run['passed']}/{S} segments passed  ({run['length_s']:.1f} s)", (150, 90, 0)
         else:
             why = f"{last['type']}: {last['outcome']}" + (" (" + ", ".join(last.get("ended_by", [])) + ")" if last.get("ended_by") else "")
             msg, col = f"{run['passed']}/{S} segments passed  ({run['length_s']:.1f} s)   ended at {why}", (150, 0, 0)
