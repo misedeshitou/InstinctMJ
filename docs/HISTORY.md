@@ -719,6 +719,7 @@
 - 结果：待补
 - 结论 / 后续：待补
 - 产物：服务器 worktree `logs/instinct_rl/rp1AcpStage3V1_S2EXP-G1-frozen6k-binscw/`
+- 续训到 20000（用户 12-12：S3 level 2.25 → 3.35 → 4.60 → 5.09，到 m10000 还在涨）：12-12 12:04 起，5090D-17 GPU0（用户同意第 3 张卡，FLEET_CARD_CAP=3）。脚本 `/data/miku/work/s2exp_s3binscw_r20k.sh`，日志 `runs/launch/S2EXP-s3binscw-r20k.log`；同一 worktree、同样开关（planner 冻结），从 m10000 同阶段续训（迭代计数接着 10000 算，reset bins 399/399 恢复），新 run 目录在同一实验名下。
 
 #### S2EXP-G1-frozen6k-bins：S3 参考 env 用 reset bins 起步（12-11 23:49 起，5090D-17 GPU7；12-12 00:17 停在 m1598：先验按 bin 均匀（return_clip_weights=False，gaps 占 44.6 %），改跑上面的 -binscw）
 - 代码：`f5ffdac`，固定 worktree `/data/miku/work/InstinctMJ-S3BINS-G1`；和 `-paperdc` 相同（planner 冻结、论文 move2goal、qd_excess 10,8、电机曲线），只多了默认的 `ACP_S3_REF_START=bins`。脚本 `/data/miku/work/s2exp_s3bins.sh`，日志 `runs/launch/S2EXP-s3bins.log`，实验名 `rp1AcpStage3V1_S2EXP-G1-frozen6k-bins`，10000 次迭代，起点 S2EXP-G1 frozen `model_6000.pt`。
