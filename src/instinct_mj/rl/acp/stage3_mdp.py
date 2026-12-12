@@ -257,13 +257,18 @@ class ACPStage3MDP(ACPMDP):
         T = self.tables
         bp, bR = (self.kin.forward(*S) if fk is None else fk)[:2]
         pel_p, pel_R = bp[:, PELVIS], bR[:, PELVIS]
-        z_low = T.z_low[tile] + T.origin[tile][:, 2] - FALL_MARGIN
+        floor = T.z_low[tile] + T.origin[tile][:, 2]
+        z_low = floor - FALL_MARGIN
+        ff = T.fall_floor[tile]
+        has_ff = ~torch.isnan(ff)
+        z_ff = floor + torch.nan_to_num(ff, nan=0.0)  # ``GoalTile.fall_floor`` (2026-12-13, the ladder): pelvis this low above the floor = fall
         tilt = (-pel_R[:, 2, :] - self.down).norm(dim=-1)
         clr = pel_p[:, 2] - self.scanner.ground_height(pel_p[:, None, :2]).squeeze(-1)
         foot = T.foot[tile].float()
         if hard:
-            return ((pel_p[:, 2] < z_low) | ((foot > 0) & ((tilt > tilt_threshold) | (clr < clearance)))).float()
+            return ((pel_p[:, 2] < z_low) | (has_ff & (pel_p[:, 2] < z_ff)) | ((foot > 0) & ((tilt > tilt_threshold) | (clr < clearance)))).float()
         alive = (1 - torch.sigmoid((z_low - pel_p[:, 2]) / tz)) * (1 - foot * torch.sigmoid((tilt - tilt_threshold) / tt)) * (1 - foot * torch.sigmoid((clearance - clr) / tz))
+        alive = alive * (1 - has_ff.float() * torch.sigmoid((z_ff - pel_p[:, 2]) / tz))
         return 1 - alive
 
     # ---------------- value bound ----------------

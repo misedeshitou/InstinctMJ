@@ -141,6 +141,10 @@ class GoalTile:
     yaw_range: float | None = None
     """Spawn heading and goal heading = ``face`` +- this [rad] on this tile (None: the env's ``reset_yaw_range`` and ``FORWARD_HEADING_RANGE``);
     ``LINE_YAW_RANGE`` on the pit crossings."""
+    fall_floor: float | None = None
+    """2026-12-13 (user): the episode also terminates (``goal_fall``) when the pelvis is lower than this [m] above the floor of the tile
+    (``z_low``), on any tile (None: off). The ladder (``ladder_fall_floor``): a robot that fell off the ladder used to sit / lie under it until the goal
+    time-out, because the tilt / clearance checks are off there (``foot=False``)."""
     params: dict = field(default_factory=dict)
 
 
@@ -439,7 +443,7 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     # fix as 9aa5571 for the pit crossings): before, both y were drawn +-0.8 m independently and the heading +-0.4 rad, so the robot often
     # reached the ladder at an angle (spawn -> goal line up to ~18 deg off the ladder normal at level 0)
     return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, LINE_Y_JITTER))], [Patch((x_t + 1.8, 0.0, height), (0.9, LINE_Y_JITTER))], foot=False,
-                    stumble=False, slip=False, heading_any=False, yaw_range=LINE_YAW_RANGE,
+                    stumble=False, slip=False, heading_any=False, yaw_range=LINE_YAW_RANGE, fall_floor=ladder_fall_floor(),
                     params=dict(height=height, inclination_deg=LADDER_INCLINATION_DEG, rung_distance=pitch, rung_length=length, rungs=n,
                                 first_rung=height - (n - 1) * pitch * math.sin(theta), edge=LADDER_EDGE))  # fmt: skip
 
@@ -670,6 +674,20 @@ def goal_v_max_override() -> float:
     return 0.0 if raw in ("", "0", "off", "false", "no") else float(raw)
 
 
+LADDER_FALL_FLOOR = 0.45
+"""Default of ``ladder_fall_floor`` [m]: the G1 ladder / climb clips of sets/g1_main/v9 keep the pelvis >= 0.68 m above the floor (standing 0.75);
+sitting on the bottom rung or lying under the ladder is below it."""
+
+
+def ladder_fall_floor() -> float | None:
+    """``ACP_S3_LADDER_FALL`` [m] (2026-12-13, user; default on, ``LADDER_FALL_FLOOR`` 0.45): pelvis height above the floor of a ladder tile below which
+    a goal env has fallen (``GoalTile.fall_floor``). ``0`` / ``off`` restores the old ladder (no fall termination short of the floor - 0.25 m)."""
+    raw = os.environ.get("ACP_S3_LADDER_FALL", "").strip().lower()
+    if raw == "":
+        return LADDER_FALL_FLOOR
+    return None if raw in ("0", "off", "false", "no") else float(raw)
+
+
 class GoalArenaTables:
     """Per-tile sampling data on the device: patches, headings and the style / termination masks."""
 
@@ -705,6 +723,8 @@ class GoalArenaTables:
             self.v_max = self.v_max.clamp(max=cap)
         self.foot, self.stumble, self.slip = col(lambda t: t.foot), col(lambda t: t.stumble), col(lambda t: t.slip)
         self.foot_miss = col(lambda t: t.foot_miss)
+        self.fall_floor = col(lambda t: float("nan") if t.fall_floor is None else t.fall_floor).float()
+        """Per tile ``GoalTile.fall_floor`` [m above ``z_low``], NaN = off."""
         self.getup, self.lying, self.heading_any = col(lambda t: t.getup), col(lambda t: t.lying), col(lambda t: t.heading_any)
         self.yaw_range = col(lambda t: float("nan") if t.yaw_range is None else t.yaw_range).float()
         """Per tile spawn / goal heading range [rad] (``GoalTile.yaw_range``), NaN = the defaults."""
