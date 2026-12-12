@@ -31,6 +31,15 @@
 
 ## 一、改动记录
 
+### 2026-12-12
+
+#### 梯子子目标课程 ACP_S3_LADDER_GOAL 默认关（本提交）
+- 改动：`goal.py` 的 `ladder_goal_enabled()` 在变量没设时返回 False。Stage 3 梯子的训练目标一律是平台上的终点，和 eval 一样。
+- 原因：S3 里 goal-ladder 在头 1000 iter 塌掉。课程开着时 ladder 的 success_ema 一直约 0，所有梯子 goal env 的目标都钉在最低子目标（梯子中线上 0.99 m 的一个点，没有参考片段在那里结束），渲染里 m1000 的策略往平台边扑，不再一级一级爬。
+- 开关 / 默认：`ACP_S3_LADDER_GOAL` 默认关；`on` / `1` 恢复子目标课程（12-12 之前启动的 run 都是开着的，复现它们要设 `ACP_S3_LADDER_GOAL=1`）。
+- 验证：LGOAL A/B（12-12，5090D-17 GPU0 / GPU2，代码 f5ef24e，从 EO75 S2 m10000 起跑 1000 iter，只差这个开关；eval ladder L0/L1/L2，平台终点，每级 100 个 episode，20 s）：S2 起点 34/21/3 %；开：m250 17/9/4，m500 14/3/0，m750 1/2/0，m1000 1/1/4；关：m250 0/0/0，m500 9/3/1，m750 9/10/5，m1000 22/9/10。单个 seed。结果在 `runs/instinctmj/eval/s2exp_g1/lgoal_ab`。
+- 实验效果：待补（新的 S3 run 见训练记录）。
+
 ### 2026-12-11
 
 #### Stage 3 的 reset bins 用片段权重先验 return_clip_weights=True（本提交）

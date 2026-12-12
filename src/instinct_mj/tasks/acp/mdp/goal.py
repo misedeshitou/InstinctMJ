@@ -75,11 +75,14 @@ def arm_posture_weight(default: float = ARM_POSTURE_WEIGHT) -> float:
 
 
 def ladder_goal_enabled() -> bool:
-    """Whether the ladder terrain's per-env goal-height curriculum is active (``ACP_S3_LADDER_GOAL``; default on). off / 0 restores the old
-    goal (always the platform at the top of the climb, every level); see :class:`AcpStage3GoalCommand`."""
+    """Whether the ladder terrain's per-env goal-height curriculum is active (``ACP_S3_LADDER_GOAL``; default OFF since 2026-12-12, user, after the
+    LGOAL A/B: with it on, the ladder success_ema stays ~0, so every ladder goal env trains toward the lowest sub-goal (a point on the ladder at
+    0.99 m that no reference clip ends at) and goal-ladder L0 falls from 34 % (S2 start) to 1 % by S3 it 750; with it off L0 dips and recovers to
+    22 % at it 1000). Off: the goal is always the platform at the top of the climb, every level; on / 1 restores the sub-goal curriculum (the
+    default of the runs started before 2026-12-12); see :class:`AcpStage3GoalCommand`."""
     raw = os.environ.get("ACP_S3_LADDER_GOAL", "").strip().lower()
     if raw == "":
-        return True
+        return False
     if raw in ("off", "0", "false", "no"):
         return False
     if raw in ("on", "1", "true", "yes"):
