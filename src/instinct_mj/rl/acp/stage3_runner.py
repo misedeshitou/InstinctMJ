@@ -220,6 +220,18 @@ class ACPStage3Runner(ACPRunner):
             self.s3_acc.setdefault("goal/retention_success", []).append(success[kept].float().mean())
         self.contact_prev = torch.where(done[:, None], torch.zeros_like(contact), contact)  # the env's slippage timer restarts with the episode
 
+    def foot_land(self, kappa: torch.Tensor) -> torch.Tensor | None:
+        """``ACP_S3_FOOT_MISS``: the contact onsets of the feet of the step (contact now, none at the previous step; not on the first step of an episode,
+        where the spawn puts the feet down) of the goal envs on the ``foot_miss`` tiles, (N, 9) with 0 for the other bodies (``sync_env_reward``)."""
+        if not self.mdp.foot_miss:
+            return None
+        fresh = (self.unwrapped.episode_length_buf <= 1).unsqueeze(-1)
+        prev = torch.where(fresh, torch.ones_like(self.contact_prev), self.contact_prev)
+        land = (kappa > 0.5).float() * (prev < 0.5).float() * self.goal_term.flag("foot_miss").float().unsqueeze(-1)
+        acc = self.s3_acc.setdefault("goal/foot_landings", [])
+        acc.append(land[:, self.mdp.feet].sum() / self.is_goal.sum().clamp(min=1))
+        return land * self.mdp.feet_mask
+
     def recorder_fields(self, progress: torch.Tensor, ctx: dict) -> dict:
         """Goal envs report the goal distance / offset, terrain type and level and the positive mechanical work of the step (power at the end of
         the step x dt) to the recorder; reference envs report their clip's terrain type and tile (the strata of the reference partition)."""

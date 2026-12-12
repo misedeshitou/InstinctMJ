@@ -134,6 +134,10 @@ class ACPStage3MDP(ACPMDP):
             self.gp["qd_excess"] = gw("qd_excess").params
         self.arm_q = [torch.tensor(ids, device=device) for ids in arm_joint_ids(list(env.scene["robot"].joint_names), self.act_ids.tolist())]
         self.arm_links = [torch.tensor(links, device=device) for links in ARMS]
+        # ``ACP_S3_FOOT_MISS`` (2026-12-12, user): missed footholds count in ``commanded_contact_miss`` (needs ``ACP_S3_MISS``)
+        self.foot_miss = bool(getattr(self, "cmd_miss", False)) and bool(self.p["commanded_contact_miss"].get("foot_miss", False))  # (the env cfg's value)
+        self.feet_mask = torch.zeros(NUM_CONTACT, device=device)
+        self.feet_mask[list(FEET)] = 1.0
         self.feet = torch.tensor(list(FEET), device=device)  # (a device tensor: indexing with a Python list copies the indices from the host, not allowed inside a CUDA graph capture)
         # the torso's rotation / angular velocity come out of the tracked-body FK when the motion tracks the torso (rows of ``kin.forward_all``), else of ``kin_torso``
         profile = env_profile(env)
@@ -228,7 +232,13 @@ class ACPStage3MDP(ACPMDP):
     ):  # fmt: skip
         """Per-step reward (weights and ``dt`` applied) of the Stage 3 task for a batch of mixed rows: the tracking terms on the reference
         rows, the goal terms on the goal rows, the regularizers on all (``ACPMDP.reward`` + ``goal_terms``). Returns (reward, terms). ``fk``: ``kin.forward_all(*S)`` when the caller has it already."""
-        _, t = super().reward(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H, planned, eta_rew, terms=True, fk=fk)
+        land = None
+        if self.foot_miss and planned is not None and len(planned) > 2:  # missed footholds: the soft foot landings of the rows (detached), first episode step excluded
+            step = ep0.unsqueeze(0) + torch.arange(H, device=ep0.device).unsqueeze(1)  # (H, B) episode step of each row's start state
+            prev = torch.where((step == 0).flatten().unsqueeze(-1), torch.ones_like(contact_prev), contact_prev)
+            gate = (self.tables.foot_miss[tile] & is_goal).float().unsqueeze(-1)
+            land = (contact * (1.0 - prev)).detach() * gate * self.feet_mask
+        _, t = super().reward(S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H, planned, eta_rew, terms=True, fk=fk, cmd_land=land)
         ref, gol = (~is_goal).float(), is_goal.float()
         # ``track_planned_contact`` applies to all envs with the planner targets (``planned``); the env itself only knows the reference targets
         # (``planned is None``): there it is evaluated on the reference envs only

@@ -267,7 +267,11 @@ def commanded_opts(p: dict, device) -> dict:
     ``miss_mask`` (9,) bool (the bodies whose missed commanded contacts are counted: the arms)."""
     arm = list(ARM_BODIES)
     plain = p.get("arm_w") is None and p.get("arm_sigma") is None and p.get("arm_clip") is None
-    out = dict(plain=plain, sigma=float(p["sigma"]), clip=float(p["clip"]), body_w=None, label_noneg=bool(p.get("label_noneg", False)),
+    noneg = None
+    if p.get("label_noneg", False):  # (2026-12-12 evening, user: the arms only, the feet / knees / pelvis keep the -1 of an off-target contact)
+        noneg = torch.zeros(NUM_CONTACT, dtype=torch.bool, device=device)
+        noneg[arm] = True
+    out = dict(plain=plain, sigma=float(p["sigma"]), clip=float(p["clip"]), body_w=None, label_noneg=noneg,
                miss_move=float("inf") if p.get("miss_move") is None else float(p["miss_move"]), miss_mask=torch.zeros(NUM_CONTACT, dtype=torch.bool, device=device))
     out["miss_mask"][arm] = True
     if not plain:
@@ -302,8 +306,12 @@ def _cap(d: torch.Tensor, clip) -> torch.Tensor:
     return torch.minimum(d, clip) if torch.is_tensor(clip) else d.clamp(max=clip)
 
 
+FOOT_MISS_TAU = 0.01
+"""Width [m] of the soft threshold of a missed foothold: sigmoid((d - radius) / tau), 0.95 at radius + 3 cm (a gradient towards the target near the radius)."""
+
+
 def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_switch, kappa_label, surface, sigma, radius: float, clip, body_w=None, miss=None,
-                            label_noneg: bool = False):
+                            label_noneg=None, land=None):
     """Values (B,) of the three commanded-contact terms (plan B, ``ACP_CONTACT_TERMS=commanded``; ``docs/plans/stage2_fix_12_9_plan.md`` 4.4) of the
     nine contact links at world poses ``body_pos_w`` (B, 9, 3) / ``body_R`` (B, 9, 3, 3) for the commanded targets ``targets_w`` (B, 9, 3) / ``mask`` (B, 9)
     (the reference contact targets in Stage 1, the planner's in Stages 2 / 3) and their frozen landing targets ``frozen`` = (cbar, mbar, ...)
@@ -320,7 +328,10 @@ def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_s
 
     Stage 3 options (2026-12-12, ``commanded_opts``): ``sigma`` / ``clip`` may be (9,) per body; ``body_w`` (9,) multiplies the body weights of the
     track / dist terms and is the weight of every body in the label mean; ``label_noneg``: s_b = -1 becomes 0 (no penalty for an off-target contact); ``miss`` (B, 9) bool
-    (``advance_miss``): a fourth value ``commanded_contact_miss`` = the number of missed commanded contacts of the step (a penalty: negative weight)."""
+    (``advance_miss``): a fourth value ``commanded_contact_miss`` = the number of missed commanded contacts of the step (a penalty: negative weight).
+    ``label_noneg`` may be a (9,) bool mask of the bodies it applies to (``commanded_opts``: the arms). ``land`` (B, 9) (``ACP_S3_FOOT_MISS``): the foot
+    landings of the step (contact onset, gated by the tile, 0 for the other bodies, detached); each one with a frozen target farther than ``radius``
+    (soft: sigmoid((d - radius) / FOOT_MISS_TAU)) adds a missed contact."""
     cbar, mbar = frozen[0], frozen[1].float()
     R_T = body_R.transpose(-1, -2)
     d_cur = surface.distance_local(mv(R_T, targets_w - body_pos_w))
@@ -335,11 +346,18 @@ def commanded_contact_terms(body_pos_w, body_R, targets_w, mask, frozen, kappa_s
     dist = (w_cur * _cap(d_cur, clip) + w_frz * _cap(d_frz, clip)).sum(-1) / den
     at_frozen = (mbar > 0) & (d_frz <= radius)
     still = mask.bool() & ((targets_w - cbar).norm(dim=-1) <= radius)
-    s = torch.where(at_frozen, still.float(), torch.zeros_like(d_frz) if label_noneg else -torch.ones_like(d_frz))
+    if torch.is_tensor(label_noneg):
+        off = torch.where(label_noneg, torch.zeros_like(d_frz), -torch.ones_like(d_frz))
+    else:
+        off = torch.zeros_like(d_frz) if label_noneg else -torch.ones_like(d_frz)
+    s = torch.where(at_frozen, still.float(), off)
     # (with body_w: the weighted mean, so that the value stays in [-1, 1] like the plain mean: the value bound of the critics assumes it)
     label = (kappa_label * s.detach()).mean(-1) if body_w is None else (kappa_label * s.detach() * body_w).sum(-1) / body_w.sum()
     if miss is not None:
-        return label, track, dist, miss.float().sum(-1)
+        n_miss = miss.float().sum(-1)
+        if land is not None:
+            n_miss = n_miss + (land * mbar * torch.sigmoid((d_frz - radius) / FOOT_MISS_TAU)).sum(-1)
+        return label, track, dist, n_miss
     return label, track, dist
 
 
@@ -728,7 +746,7 @@ class ACPMDP:
         return w
 
     def reward(self, S, qd0, f, phase, origin, a, a_prev, a_prev2, xi, contact, lp_hist, ep0, H: int, planned=None, eta_rew=None, terms: bool = False, use_geo_contact: bool = False, fk=None,
-               cmd_ref0=None):
+               cmd_ref0=None, cmd_land=None):
         """Per-step reward (weights and ``dt`` applied) of the task for the transitions ending in ``S``. The batch is (H * B) laid out
         step-major (``stack(xs).flatten(0, 1)``). ``contact``: c_meas (B*H, 9) (probabilities in imagination), ``lp_hist`` (2, B, 9, 3): world
         positions (velocities with ``contact_acc`` mode vel1) of the contact links at the two states before the start (for ``contact_acc``), ``ep0`` (B,): episode step of the start
@@ -782,8 +800,8 @@ class ACPMDP:
                                                             getattr(self, "link_surface", None), frozen, contact.detach() if self.planned_form == "surface" else None)
         if self.commanded:  # plan B: (1 - eta_rew) x the terms of the reference targets + eta_rew x those of the planner targets (the reference only: eta_rew None / no planner)
             c, o = P["commanded_contact_label"], self.cmd_opts
-            cmd = lambda tw_, tv_, F_, M_, miss_=None: commanded_contact_terms(bp, bR, tw_, tv_, (F_, M_), contact.detach(), contact, self.link_surface,  # noqa: E731
-                                                                               o["sigma"], c["radius"], o["clip"], o["body_w"], miss_, o["label_noneg"])
+            cmd = lambda tw_, tv_, F_, M_, miss_=None, land_=None: commanded_contact_terms(bp, bR, tw_, tv_, (F_, M_), contact.detach(), contact, self.link_surface,  # noqa: E731
+                                                                                           o["sigma"], c["radius"], o["clip"], o["body_w"], miss_, o["label_noneg"], land_)
             mix = planned is not None and len(planned) > 2 and eta_rew is not None
             vals = None
             # (eta_rew = 1: no reference side. Stage 3 passes eta_rew as a tensor and sets ``commanded_planner_only`` instead of a host sync here)
@@ -792,7 +810,7 @@ class ACPMDP:
                 if self.cmd_miss:  # (the reference side has no missed-contact bookkeeping: 0; Stage 3 evaluates the planner side only)
                     vals = vals + (torch.zeros_like(vals[0]),)
             if mix:
-                pv = cmd(*planned[:4], planned[4] if len(planned) > 4 else (torch.zeros_like(planned[3]) if self.cmd_miss else None))
+                pv = cmd(*planned[:4], planned[4] if len(planned) > 4 else (torch.zeros_like(planned[3]) if self.cmd_miss else None), cmd_land)
                 vals = pv if vals is None else tuple((1 - eta_rew) * r_ + eta_rew * p_ for r_, p_ in zip(vals, pv))
             for n, v_ in zip(COMMANDED_TERMS, vals):
                 t[n] = v_

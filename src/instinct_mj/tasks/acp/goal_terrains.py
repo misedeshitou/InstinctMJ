@@ -133,6 +133,11 @@ class GoalTile:
     uniform heading the policy turned to the goal heading early and walked backwards / sideways to the goal (``move2goal`` rewards the
     velocity towards the goal whatever the body faces, ``standatgoal`` needs the goal heading), so all terrains are crossed facing forward."""
     v_max: float = 2.0
+    """Speed cap [m/s] of ``move2goal``'s gate: 0.8 on the stairs and (2026-12-12, user: crossed by speed instead of footholds) on beam and
+    stepping_stones, 2.0 elsewhere."""
+    foot_miss: bool = False
+    """2026-12-12 (user): a foot landing farther than the commanded-contact radius (0.1 m) from its frozen planner target is a missed foothold, counted
+    by ``commanded_contact_miss`` (``ACP_S3_FOOT_MISS``, Stage 3 default on): gap, beam, stepping_stones, stairs up / down."""
     yaw_range: float | None = None
     """Spawn heading and goal heading = ``face`` +- this [rad] on this tile (None: the env's ``reset_yaw_range`` and ``FORWARD_HEADING_RANGE``);
     ``LINE_YAW_RANGE`` on the pit crossings."""
@@ -211,7 +216,7 @@ def build_stairs(d: float, rng: np.random.Generator, walled: bool, down: bool) -
     if walled:  # ACP-unspecified wall: 0.2 m thick, 0.9 m above the platform
         boxes.append(block(x_start, 4.5, width / 2, width / 2 + 0.2, -0.5, top + 0.9))
         boxes.append(block(x_start, 4.5, -width / 2 - 0.2, -width / 2, -0.5, top + 0.9))
-    tile = GoalTile(boxes, [Patch((-5.0, 0.0, 0.0), (0.6, 1.0))], [Patch((2.4, 0.0, top), (1.5, width / 2 - 0.25))], v_max=0.8,
+    tile = GoalTile(boxes, [Patch((-5.0, 0.0, 0.0), (0.6, 1.0))], [Patch((2.4, 0.0, top), (1.5, width / 2 - 0.25))], v_max=0.8, foot_miss=not walled,
                     params=dict(step_height=h, num_steps=n, tread=tread, width=width))  # fmt: skip
     return reverse(tile) if down else tile
 
@@ -247,7 +252,7 @@ def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
         if k < n - 1:
             x += plats[k]
     boxes.append(slab(x0, HX))
-    return GoalTile(boxes, [Patch((-4.5, 0.0, 0.0), (0.8, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
+    return GoalTile(boxes, [Patch((-4.5, 0.0, 0.0), (0.8, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False, foot_miss=True,
                     yaw_range=LINE_YAW_RANGE, params=dict(gap=w, num_gaps=n))  # fmt: skip
 
 
@@ -269,7 +274,7 @@ def build_beam(d: float, rng: np.random.Generator) -> GoalTile:
     x = length / 2
     boxes = [slab(-HX, -x), slab(x, HX), pit_floor(), block(-x, x, cy - b / 2, cy + b / 2, -0.15, 0.0)]
     return GoalTile(boxes, [Patch((-4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], heading_any=False,
-                    yaw_range=LINE_YAW_RANGE, params=dict(width=b, length=length, center_y=cy))  # fmt: skip
+                    v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE, params=dict(width=b, length=length, center_y=cy))  # fmt: skip
 
 
 def build_pallets(d: float, rng: np.random.Generator) -> GoalTile:
@@ -362,7 +367,7 @@ def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
     boxes += [slab(-HX, x0 + s / 2), slab(x_end - s / 2, HX)]
     ly = float(np.mean([c[1] for c in centers]))  # the line of the row (the stones are jittered around it)
     return GoalTile(boxes, [Patch((-4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], z_low=min(0.0, min(tops)),
-                    heading_any=False, yaw_range=LINE_YAW_RANGE, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
+                    heading_any=False, v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
                                                    centers=centers, start_edge=x0 + s / 2, end_edge=x_end - s / 2))  # fmt: skip
 
 
@@ -699,6 +704,7 @@ class GoalArenaTables:
         if cap > 0:  # ``ACP_S3_VMAX`` (2026-12-10, yzq's ``--goal_v_max``): walking pace on every tile (the stair tiles keep min(0.8, cap))
             self.v_max = self.v_max.clamp(max=cap)
         self.foot, self.stumble, self.slip = col(lambda t: t.foot), col(lambda t: t.stumble), col(lambda t: t.slip)
+        self.foot_miss = col(lambda t: t.foot_miss)
         self.getup, self.lying, self.heading_any = col(lambda t: t.getup), col(lambda t: t.lying), col(lambda t: t.heading_any)
         self.yaw_range = col(lambda t: float("nan") if t.yaw_range is None else t.yaw_range).float()
         """Per tile spawn / goal heading range [rad] (``GoalTile.yaw_range``), NaN = the defaults."""

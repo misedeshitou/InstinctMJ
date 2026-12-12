@@ -290,7 +290,7 @@ def commanded_contact_dist(env: ManagerBasedRlEnv, command_name: str, sigma: flo
 
 def commanded_contact_miss(env: ManagerBasedRlEnv, command_name: str, sigma: float = 0.2, radius: float = 0.1, clip: float = 0.5, memory: int = 0,
                            arm_w: float | None = None, arm_sigma: float | None = None, arm_clip: float | None = None, label_noneg: bool = False,
-                           miss_move: float | None = None) -> torch.Tensor:
+                           miss_move: float | None = None, foot_miss: bool = False) -> torch.Tensor:
     """Stage 3 (``ACP_S3_MISS``, 2026-12-12): number of missed commanded arm contacts of the step. The env side (the REFERENCE targets) is 0: the term exists
     for the planner side, which the runner evaluates (``ACPRunner.sync_env_reward`` / ``ACPMDP.reward``; Stage 3 has eta_rew = 1, no reference side)."""
     return torch.zeros(env.num_envs, device=env.device)

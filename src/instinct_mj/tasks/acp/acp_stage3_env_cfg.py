@@ -100,7 +100,8 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
         if miss is not None:  # (the env reward is weight x value x dt: a weight of -penalty / dt costs <penalty> per missed contact)
             dt = 0.02  # (policy step: AcpTrackEnvCfg.decimation 4 x 0.005 s)
             rewards["commanded_contact_miss"] = RewTermCfg(func=acp_mdp.commanded_contact_miss, weight=-miss[0] / dt,
-                                                           params=dict(rewards["commanded_contact_label"].params))
+                                                           params=dict(rewards["commanded_contact_label"].params, foot_miss=planb.s3_foot_miss()))
+            # (``foot_miss``: ``ACP_S3_FOOT_MISS``, 2026-12-12 user, recorded in params/env.yaml: missed footholds on the GoalTile.foot_miss tiles count too)
     rewards.update({
         "move2goal": RewTermCfg(func=goal_mdp.move2goal, weight=40.0, params={"radius": 0.5, "min_speed": 0.1, "z_speed": 0.1,
                                                                               "z_tolerance": 0.2, "stair_speed_cap": 0.8, "speed_cap": 2.0}),

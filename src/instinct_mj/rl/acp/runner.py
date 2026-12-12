@@ -1183,6 +1183,10 @@ class ACPRunner:
         finite = torch.isfinite(tgt_w).all(-1)
         return torch.where(finite.unsqueeze(-1), tgt_w, torch.zeros_like(tgt_w)), valid.bool() & finite
 
+    def foot_land(self, kappa: torch.Tensor) -> torch.Tensor | None:
+        """(N, 9) foot landings of the step for the missed-foothold count (``ACP_S3_FOOT_MISS``, Stage 3 goal envs: ``ACPStage3Runner``); None: none."""
+        return None
+
     @torch.no_grad()
     def sync_env_reward(self, obs1: torch.Tensor, planner_obs1: torch.Tensor, S1, contact: torch.Tensor | None = None, planned1=None) -> torch.Tensor:
         """Step reward of the real transitions with the SAME objective as the imagination (``ACPMDP.reward`` with ``eta_rew``): the env's weighted per-term rewards are rescaled by
@@ -1205,7 +1209,7 @@ class ACPRunner:
             pc = mdp.p["commanded_contact_label"]
             o = mdp.cmd_opts
             vals = commanded_contact_terms(bp, bR, tgt_w, valid, (self.frz_w, self.frz_m), kappa, kappa, mdp.link_surface, o["sigma"], pc["radius"], o["clip"], o["body_w"],
-                                           self.frz_miss if mdp.cmd_miss else None, o["label_noneg"])
+                                           self.frz_miss if mdp.cmd_miss else None, o["label_noneg"], self.foot_land(kappa) if mdp.cmd_miss else None)
             commanded = dict(zip(COMMANDED_TERMS, vals))
         for n, v in terms.items():
             if n == "track_planned_contact":
