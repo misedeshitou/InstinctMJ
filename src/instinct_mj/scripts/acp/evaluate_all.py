@@ -11,8 +11,9 @@ why stairs_down follows stairs_up and the ladder comes last). The first segment 
 Run: the robot starts at the course start (the reset of training: heading +-0.4 rad, joints +-0.2 rad around the default pose) with the goal of
 segment 0; when the pelvis is within ``--xy-tol`` horizontally and ``--z-tol`` vertically of the segment's goal (eval_goal's reach test) the
 segment is passed and the goal command switches to the next segment's goal at once, the robot keeps going. A segment not passed within
-``--segment-timeout`` s (default 20) is cut off (``timeout``): ``--on-timeout stop`` (default) ends the run there, ``next`` switches to the next
-goal from wherever the robot is. A failure termination of the task (``goal_fall``: pelvis below the lowest surface of the segment, or tilted /
+``--segment-timeout`` s (default 20) is cut off (``timeout``): ``--on-timeout reset`` (default; 2026-12-12, user) resets the robot to the start
+of the next segment (the reset of training on that point: heading +-0.4 rad, joints +-0.2 rad, zero velocity, fresh observation history) and the
+run goes on there; ``stop`` ends the run; ``next`` switches to the next goal from wherever the robot is. A failure termination of the task (``goal_fall``: pelvis below the lowest surface of the segment, or tilted /
 low on the foot terrains; or a non-finite state) ends the run (``fall``). While a segment runs, the goal command uses that segment's tile flags
 (fall height, foot terrain), as on its own tile. The terrain curriculum, the goal time-out and the episode cap are off.
 
@@ -27,7 +28,7 @@ blue, hands orange, knees purple, elbows yellow, pelvis cyan) and the actual rob
 both); the last frame (outcome) is held 1.5 s.
 
     python -m instinct_mj.scripts.acp.evaluate_all <run>/model_<it>.pt --out <dir> [--task Instinct-ACP-Stage3-RP1-v1] [--mode paper]
-        [--course gap,climb_over,...] [--level 0] [--levels gap:3,ladder:1] [--segment-timeout 20] [--on-timeout stop|next]
+        [--course gap,climb_over,...] [--level 0] [--levels gap:3,ladder:1] [--segment-timeout 20] [--on-timeout reset|stop|next]
         [--episodes 32] [--render 2] [--gpu 0]
 
 ``--gpu`` is the CUDA index (within CUDA_VISIBLE_DEVICES if set).
@@ -49,7 +50,8 @@ parser.add_argument("--course", default=DEFAULT_COURSE, help="comma-separated te
 parser.add_argument("--level", type=int, default=0, help="level (0 .. 9) of every segment")
 parser.add_argument("--levels", default="", help="per-type level overrides, e.g. gap:3,ladder:1")
 parser.add_argument("--segment-timeout", type=float, default=20.0, help="a segment not passed within this time [s] is cut off")
-parser.add_argument("--on-timeout", default="stop", choices=("stop", "next"), help="after a timeout: end the run, or go on to the next goal")
+parser.add_argument("--on-timeout", default="reset", choices=("reset", "stop", "next"),
+                    help="after a timeout: reset the robot to the next segment's start (default), end the run, or go on to the next goal from where it is")
 parser.add_argument("--episodes", type=int, default=32, help="course runs (one env each)")
 parser.add_argument("--render", type=int, default=2, help="render the first this many runs (0: none)")
 parser.add_argument("--arena-seed", type=int, default=0)
@@ -171,14 +173,17 @@ def build_course(names: list[str], levels: list[int], seed: int) -> tuple[list[B
 
 def course_arena(scene, boxes: list[Box], segs: list[dict]) -> None:
     """Replace the arena of the (not yet built) scene cfg by the course: one terrain type whose level-0 tile holds all the boxes and whose level k
-    (k < number of segments) carries the flags (fall height, foot terrain, ...) of segment k; the env switches the level with the segment."""
+    (k < number of segments) carries the flags (fall height, foot terrain, ...) of segment k and, as its spawn / goal patches, the start / goal of
+    segment k (in the frame of tile k: ``reset_goal_envs`` on level k spawns the robot at the start of segment k, ``--on-timeout reset``); the env
+    switches the level with the segment."""
     arena_cfg = dataclasses.replace(scene.arena_cfg, types=("gap",))
     arena = GoalArena(arena_cfg, reference_bounds=scene.reference_bounds)
     tiles = []
     for k in range(NUM_LEVELS):
         s = segs[min(k, len(segs) - 1)]
         t: GoalTile = s["tile"]
-        start, goal = segs[0]["start"], segs[0]["goal"]
+        off = np.array([k * TILE_SIZE[0], 0.0, 0.0])  # tile k's origin in the frame of tile 0 (``GoalArena.tile_center``)
+        start, goal = np.array(s["start"]) - off, np.array(s["goal"]) - off
         tiles.append(dataclasses.replace(
             t, boxes=boxes if k == 0 else [], spawn=[Patch(tuple(start), (0.05, 0.1))], goal=[Patch(tuple(goal), (0.01, 0.01))],
             z_low=t.z_low + s["z_shift"], face=0.0, heading_any=False, getup=False, lying=False, params=copy.copy(t.params),
@@ -268,7 +273,7 @@ def main() -> None:
     alive = torch.ones(N, dtype=torch.bool, device=device)
     result = [[None] * S for _ in range(N)]  # per run, per segment: dict(outcome=passed|timeout|fall, time_s, ended_by) or None (not attempted)
     R = min(args.render, N)
-    rec = [dict(qpos=[], plan=[], seg=[], seg_t=[], dist=[]) for _ in range(R)]
+    rec = [dict(qpos=[], plan=[], seg=[], seg_t=[], dist=[], reset_at=[]) for _ in range(R)]
     q0 = env.sim.data.qpos.clone().cpu().numpy()
     for i in range(R):
         rec[i]["qpos"].append(q0[i]), rec[i]["seg"].append(0), rec[i]["seg_t"].append(0.0), rec[i]["dist"].append(float("nan"))
@@ -315,7 +320,7 @@ def main() -> None:
                 planner_obs = extras["observations"]["planner"]
             continue
         fired = {n: tm.get_term(n) for n in term_names}
-        finished = []
+        finished, teleport = [], []
         for e in event.nonzero().squeeze(-1).tolist():
             k = int(seg[e])
             ts = float(t_seg[e]) * dt
@@ -333,7 +338,10 @@ def main() -> None:
                     set_segment(torch.tensor([e], device=device), seg[e : e + 1])
             else:
                 result[e][k] = dict(outcome="timeout", time_s=ts)
-                if args.on_timeout == "next" and k + 1 < S:
+                if args.on_timeout == "reset" and k + 1 < S:
+                    seg[e], seg_t0[e] = k + 1, steps
+                    teleport.append(e)
+                elif args.on_timeout == "next" and k + 1 < S:
                     seg[e], seg_t0[e] = k + 1, steps
                     set_segment(torch.tensor([e], device=device), seg[e : e + 1])
                 else:
@@ -345,7 +353,15 @@ def main() -> None:
                 end_step[e] = steps
             env.reset(env_ids=fin)  # auto_reset is off: park the finished envs at the start (their later steps are not used)
             set_segment(fin, torch.zeros_like(fin))
-        if finished or bool(parked.any()):
+        if teleport:  # reset on the start of the next segment: level k = segment k, its spawn patch is the segment start
+            tp = torch.tensor(teleport, device=device)
+            gt.level[tp] = seg[tp]
+            env.reset(env_ids=tp)
+            set_segment(tp, seg[tp])
+            for e in teleport:
+                if e < R:
+                    rec[e]["reset_at"].append(len(rec[e]["qpos"]) - 1)
+        if finished or teleport or bool(parked.any()):
             obs, extras = vec.get_observations()
             planner_obs = extras["observations"]["planner"]
         if steps % 500 == 0:
@@ -432,7 +448,14 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
     for i, (r, run) in enumerate(zip(rec, runs)):
         frames, look = [], None
         n = len(r["qpos"])
+        resets = sorted(r["reset_at"])  # frame j = resets[m] is the last state before a reset to the next segment start
+        banner_until, banner_txt = -1, ""
         for j in range(0, n, stride):
+            jumped = [ra for ra in resets if j - stride < ra + 1 <= j]
+            if jumped:
+                k_new = r["seg"][min(jumped[-1] + 1, n - 1)]
+                banner_until, banner_txt = j + int(round(1.2 / dt)), f"TIMEOUT -> reset to the start of {segs[k_new]['name']}"
+
             d.qpos[:] = r["qpos"][j]
             d.qvel[:] = 0.0
             if args.no_contacts:
@@ -440,7 +463,7 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
             else:
                 mujoco.mj_forward(m, d)
             p = d.qpos[:3].copy()
-            look = p if look is None else 0.9 * look + 0.1 * p
+            look = p if look is None or jumped else 0.9 * look + 0.1 * p
             cam.lookat[:] = look
             cam.distance, cam.azimuth, cam.elevation = args.distance, 90.0, -18.0  # side view from -y: the +x course runs left to right
             renderer.update_scene(d, cam, opt)
@@ -477,12 +500,18 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
                 for s_, col in legend:
                     dr.text((x0, 89), s_, fill=col, font=font)
                     x0 += int(dr.textlength(s_ + "  ", font=font))
+            if j <= banner_until:
+                dr.rectangle([8, PH - 50, PW - 8, PH - 10], fill=(170, 110, 0))
+                dr.text((16, PH - 42), banner_txt, fill=(255, 255, 255), font=font)
             frames.append(np.asarray(img))
         img = Image.fromarray(frames[-1])
         dr = ImageDraw.Draw(img)
         last = next((sg for sg in reversed(run["segments"]) if sg["outcome"] != "not_attempted"), None)
+        attempted = sum(sg["outcome"] != "not_attempted" for sg in run["segments"])
         if run["passed"] == S:
             msg, col = f"COURSE COMPLETE  ({run['length_s']:.1f} s)", (0, 110, 0)
+        elif attempted == S and last["outcome"] == "passed":
+            msg, col = f"course end reached, {run['passed']}/{S} segments passed (the rest timed out)  ({run['length_s']:.1f} s)", (150, 90, 0)
         else:
             why = f"{last['type']}: {last['outcome']}" + (" (" + ", ".join(last.get("ended_by", [])) + ")" if last.get("ended_by") else "")
             msg, col = f"{run['passed']}/{S} segments passed  ({run['length_s']:.1f} s)   ended at {why}", (150, 0, 0)
