@@ -163,13 +163,13 @@ def make_stage3_curriculum() -> dict[str, CurriculumTermCfg]:
     curriculum["goal_terrain"] = CurriculumTermCfg(
         func=goal_mdp.GoalTerrainCurriculum,
         params={"command_name": acp_cfg.GOAL_COMMAND, "ema_weight": 0.2, "promote_ema": 0.5, "promote_distance": 0.5, "demote_distance": 1.0,
-                "retention_prob": 0.2, "terrain_adapt": "off"},  # ACP-unspecified: retention replay of the learned tiles (``GoalTerrainCurriculum``)
+                "retention_prob": 0.2, "terrain_adapt": "on"},  # ACP-unspecified: adaptive terrain allocation (ACP_S3_TERRAIN_ADAPT)  # ACP-unspecified: retention replay of the learned tiles (``GoalTerrainCurriculum``)
     )
     return curriculum
 
 
 def make_stage3_terminations() -> dict[str, DoneTermCfg]:
-    """The v1 reference terminations (``acp_cfg.make_terminations``) masked to the reference envs; goal envs: the 15 s time-out, the fall and the
+    """The v1 reference terminations (``acp_cfg.make_terminations``) masked to the reference envs; goal envs: the ``goal_episode_s`` (20 s) time-out, the fall and the
     episode cap (``time_out``, 120 s, never reached by them). ``contact_violation`` and ``illegal_reset_contact`` are masked too: the get-up tiles
     start lying, torso and pelvis on the floor, and the goal rows of the imagination end on the fall only (``goal_termination``)."""
     terminations = acp_cfg.make_terminations()

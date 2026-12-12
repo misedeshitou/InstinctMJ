@@ -8,7 +8,7 @@ Terrain types: the training arena (``goal_terrains.ARENA_TYPES``) by default; ``
 ``REMOVED_TYPES`` (box_ascent, box_descent, double_stones: removed from Stage 3 training and evaluation, 2026-12-12).
 
 Episodes: every env is a goal-reaching env (``goal_env_fraction`` = 1) with the spawn / goal / heading / reset noise of training (Table S2,
-``reset_goal_envs``); an episode ends at the 15 s goal time-out or at a termination of the task. ``--episodes`` episodes per (type, level)
+``reset_goal_envs``); an episode ends at the goal time-out (``goal_episode_s``, 20 s; 15 s before 2026-12-12) or at a termination of the task. ``--episodes`` episodes per (type, level)
 cell are queued and stream through the envs: an env that finishes starts the next queued episode, so every cell gets exactly ``--episodes``
 counted episodes, whatever the length of its episodes (no re-run of fast failures, no censoring of long successes). An episode ended by the
 reset guard ``illegal_reset_contact`` (a start inside the terrain) is not counted and queued again (at most ``--max-retries`` times, then it
@@ -161,7 +161,7 @@ def main() -> None:
     tm = env.termination_manager
     robot = env.scene["robot"]
     dt = env.step_dt
-    max_steps = int(round(gt.cfg.goal_episode_s / dt)) + 5  # safety cap per episode (the goal time-out ends it at 15 s)
+    max_steps = int(round(gt.cfg.goal_episode_s / dt)) + 5  # safety cap per episode (the goal time-out ends it at goal_episode_s)
     term_names = [n for n in tm.active_terms if n != ILLEGAL_RESET]
     has_illegal = ILLEGAL_RESET in tm.active_terms
 

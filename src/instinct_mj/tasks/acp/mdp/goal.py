@@ -116,8 +116,9 @@ class AcpStage3GoalCommandCfg(AcpGoalCommandCfg):
     goal_min_distance: float = 0.5
     """Goal scaling radius r of the goal-reaching envs (Table S4: 0.5 m; ``min_distance`` = 0.3 m for the reference envs)."""
 
-    goal_episode_s: float = 15.0
-    """Maximum goal-reaching episode duration (Table S4)."""
+    goal_episode_s: float = 20.0
+    """Maximum goal-reaching episode duration (Table S4: 15 s; 20 s here, user 2026-12-12: more time for the climbing terrains). It also
+    normalises the time feature of the goal critic, so a Stage 3 checkpoint trained with 15 s sees a rescaled time input."""
 
     reset_yaw_range: float = 0.4
     """Reset yaw of the goal-reaching envs U(-0.4, 0.4) rad around the travel direction (Table S2)."""
@@ -358,7 +359,7 @@ class TerrainAdaptCfg:
 _ADAPT_KEYS = {"q": "reassign_prob", "floor": "floor", "cap": "cap", "bonus": "stuck_bonus", "rate": "ema_rate"}
 
 
-def terrain_adapt_cfg(default: str = "off") -> TerrainAdaptCfg | None:
+def terrain_adapt_cfg(default: str = "on") -> TerrainAdaptCfg | None:
     """Adaptive terrain allocation from ``ACP_S3_TERRAIN_ADAPT`` (else ``default``): "off" (None), "on" (the defaults of
     ``TerrainAdaptCfg``) or comma-separated overrides, e.g. "q=0.2,floor=0.5,cap=3,bonus=1,rate=0.01"."""
     raw = os.environ.get("ACP_S3_TERRAIN_ADAPT", "").strip().lower() or str(default).strip().lower()
@@ -408,7 +409,7 @@ class GoalTerrainCurriculum(ManagerTermBase):
     its success is logged as ``retention_success``. ``retention_prob`` = 0 is the plain curriculum. The env var ``ACP_S3_RETENTION``
     overrides it (a float in [0, 1]; "0" / "off" disables).
 
-    Adaptive terrain allocation (ACP-unspecified, off by default; ``ACP_S3_TERRAIN_ADAPT``, ``TerrainAdaptCfg``): instead of the fixed
+    Adaptive terrain allocation (ACP-unspecified, on by default, user 2026-12-12; ``ACP_S3_TERRAIN_ADAPT=off`` disables; ``TerrainAdaptCfg``): instead of the fixed
     balanced terrain types, a resetting goal env redraws its type with probability ``reassign_prob`` from a target distribution that
     favours the types with a low running success rate and those stuck at level 0, within [floor, cap] x the uniform share. An env keeps
     its curriculum state per type (``AcpStage3GoalCommand.switch_type``): it resumes a type at the level it left it."""
@@ -422,7 +423,7 @@ class GoalTerrainCurriculum(ManagerTermBase):
         self.demote_distance: float = p.get("demote_distance", 1.0)
         self.retention_prob: float = retention_prob(p.get("retention_prob", 0.0))
         self.command: AcpStage3GoalCommand = env.command_manager.get_term(p.get("command_name", GOAL_COMMAND))
-        self.adapt: TerrainAdaptCfg | None = terrain_adapt_cfg(p.get("terrain_adapt", "off"))
+        self.adapt: TerrainAdaptCfg | None = terrain_adapt_cfg(p.get("terrain_adapt", "on"))
         if self.adapt is not None:
             print(f"[GoalTerrainCurriculum] adaptive terrain allocation: {self.adapt}", flush=True)
 
@@ -869,7 +870,7 @@ def clip_end_z_far_ref_only(env: ManagerBasedRlEnv, command_name: str, goal_comm
 
 
 def goal_time_out(env: ManagerBasedRlEnv, command_name: str = GOAL_COMMAND) -> torch.Tensor:
-    """Goal envs: the maximum goal-reaching episode duration (15 s, Table S4) is over."""
+    """Goal envs: the maximum goal-reaching episode duration (``goal_episode_s``, 20 s; Table S4: 15 s) is over."""
     term = _goal_term(env, command_name)
     return term.is_goal & (env.episode_length_buf * env.step_dt >= term.cfg.goal_episode_s)
 

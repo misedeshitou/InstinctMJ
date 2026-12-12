@@ -177,7 +177,7 @@ class ACPStage3Runner(ACPRunner):
         return self.mdp.max_step_reward(float(eta)) / (1 - self.cfg["gamma"])
 
     def longest_successful_episode(self) -> int:
-        """The reference episodes (phase 0 to the clip end, ``ACPRunner.longest_successful_episode``) or the goal episodes (``goal_episode_s``, 15 s)."""
+        """The reference episodes (phase 0 to the clip end, ``ACPRunner.longest_successful_episode``) or the goal episodes (``goal_episode_s``, 20 s)."""
         goal_steps = int(round(self.goal_term.cfg.goal_episode_s / self.unwrapped.step_dt)) + 1
         return min(int(self.unwrapped.max_episode_length), max(super().longest_successful_episode(), goal_steps))
 
