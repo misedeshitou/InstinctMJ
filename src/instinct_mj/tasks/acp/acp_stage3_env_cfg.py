@@ -84,11 +84,11 @@ def make_stage3_rewards() -> dict[str, RewTermCfg]:
     from instinct_mj.tasks.acp import planb
 
     for name in ("track_contact_label", "track_contact_pos_base", "track_contact_pos_global", "track_contact_target"):
-        if name in rewards and not (name == "track_contact_label" and planb.label_keep()):  # (``ACP_LABEL_KEEP``: the reference labels keep their weight)
+        if name in rewards and not (name == "track_contact_label" and planb.label_keep(default=True)):  # (``ACP_LABEL_KEEP``, Stage 3 default on: the reference labels keep their weight)
             rewards[name].weight = 0.0
     # plan B: the commanded-contact terms replace the planned-contact term (the runner evaluates them with the planner targets on every row)
     rewards["track_planned_contact"].weight = 0.0 if "commanded_contact_label" in rewards else 1.5
-    # 2026-12-12 (user): Stage 3 options of the commanded-contact terms, all default off: arm body weight / sigma / clip (``ACP_S3_ARM_CMD``), the label
+    # 2026-12-12 (user): Stage 3 options of the commanded-contact terms, default on with the plan-B commanded terms (``planb.S3_DEFAULTS``): arm body weight / sigma / clip (``ACP_S3_ARM_CMD``), the label
     # without the off-target penalty (``ACP_S3_LABEL_NONEG``), the missed-arm-contact penalty (``ACP_S3_MISS``); recorded in params/env.yaml
     arm, noneg, miss = planb.s3_arm_cmd(), planb.s3_label_noneg(), planb.s3_miss()
     if arm is not None or noneg or miss is not None:

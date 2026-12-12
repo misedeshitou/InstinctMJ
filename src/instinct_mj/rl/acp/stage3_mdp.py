@@ -119,6 +119,9 @@ GOAL_CRITIC_EXTRA = 3 + 1 + 1 + 1 + 3 * NUM_CONTACT + NUM_CONTACT
 class ACPStage3MDP(ACPMDP):
     def __init__(self, kin: ACPKinematics, kin_torso: ACPKinematics, motion: ACPMotion, scanner, env, dt: float, device: str, cfg: dict):
         super().__init__(kin, motion, scanner, env, dt, device)
+        from instinct_mj.tasks.acp import planb
+
+        self.label_keep = planb.label_keep(default=True)  # Stage 3 default on (2026-12-12, user: S3ARM-EO75 settings), as the env cfg
         self.kin_torso = kin_torso
         goal = env.command_manager.get_term("acp_goal")
         self.tables = goal.tables

@@ -80,10 +80,22 @@ COMMANDED_WEIGHTS = {"commanded_contact_label": 2.5, "track_commanded_contact": 
 COMMANDED_PARAMS = {"sigma": 0.2, "radius": 0.1, "clip": 0.5}
 
 
+S3_DEFAULTS = {"ACP_S3_ARM_CMD": "3,0.5,1.0", "ACP_S3_LABEL_NONEG": "1", "ACP_S3_MISS": "5"}
+"""Stage 3 defaults of the commanded-contact options (2026-12-12, user: the S3ARM-EO75 settings are the default) when the variable is unset and the
+plan-B commanded-contact terms are on (``contact_terms() == "commanded"``); without them the options default off. "off" disables one."""
+
+
+def _s3_env(name: str) -> str:
+    v = os.environ.get(name)
+    if v is None:
+        v = S3_DEFAULTS[name] if contact_terms() == "commanded" else ""
+    return v.strip().lower()
+
+
 def s3_arm_cmd() -> dict | None:
-    """``ACP_S3_ARM_CMD=<body weight>,<sigma>,<clip>`` (2026-12-12, user; default off): Stage 3 commanded-contact terms with these values for the elbows
-    and hands (the other bodies keep weight 1, sigma 0.2, clip 0.5), e.g. ``3,0.5,1.0``."""
-    v = os.environ.get("ACP_S3_ARM_CMD", "").strip().lower()
+    """``ACP_S3_ARM_CMD=<body weight>,<sigma>,<clip>`` (2026-12-12, user; default ``3,0.5,1.0`` with the commanded-contact terms, ``S3_DEFAULTS``): Stage 3
+    commanded-contact terms with these values for the elbows and hands (the other bodies keep weight 1, sigma 0.2, clip 0.5)."""
+    v = _s3_env("ACP_S3_ARM_CMD")
     if v in ("", "0", "off", "false", "no"):
         return None
     w, s, c = (float(x) for x in v.split(","))
@@ -93,16 +105,17 @@ def s3_arm_cmd() -> dict | None:
 
 
 def s3_label_noneg() -> bool:
-    """``ACP_S3_LABEL_NONEG=1`` (2026-12-12, user; default off): the Stage 3 ``commanded_contact_label`` gives 0 instead of -1 to an off-target contact."""
-    return _on("ACP_S3_LABEL_NONEG")
+    """``ACP_S3_LABEL_NONEG=1`` (2026-12-12, user; default on with the commanded-contact terms, ``S3_DEFAULTS``): the Stage 3 ``commanded_contact_label``
+    gives 0 instead of -1 to an off-target contact."""
+    return _s3_env("ACP_S3_LABEL_NONEG") not in _OFF
 
 
 def s3_miss() -> tuple[float, float | None] | None:
-    """``ACP_S3_MISS=<penalty per missed contact>[,<move m>]`` (2026-12-12, user; default off): the Stage 3 term ``commanded_contact_miss``, the reward
+    """``ACP_S3_MISS=<penalty per missed contact>[,<move m>]`` (2026-12-12, user; default ``5`` with the commanded-contact terms, ``S3_DEFAULTS``): the Stage 3 term ``commanded_contact_miss``, the reward
     loses <penalty> (after dt) for every commanded elbow / hand contact the body did not make (``rl/acp/mdp.advance_miss``): a target that vanishes (beyond the
     frozen-target memory) without a contact of the body since it appeared; ``move`` (optional, default off): a pending target that jumps further than this
     in one step has ended as well (off by default: the planner decode hops between scan points, the 12-12 smoke counted ~100x spurious misses with 0.25). E.g. ``5``."""
-    v = os.environ.get("ACP_S3_MISS", "").strip().lower()
+    v = _s3_env("ACP_S3_MISS")
     if v in ("", "0", "off", "false", "no"):
         return None
     parts = [float(x) for x in v.split(",")]
@@ -187,9 +200,11 @@ def summary() -> str:
             f"contact_terms={contact_terms()} hysteresis={planner_hysteresis()} frozen_memory={frozen_memory()} hs_foot_min={hs_foot_min()}")
 
 
-def label_keep() -> bool:
+def label_keep(default: bool = False) -> bool:
     """``ACP_LABEL_KEEP=1`` (2026-12-12, yzq's PartyMimic ``--label_keep``; default off, NOT turned on by ``ACP_PLANB``): ``track_contact_label`` (the
     reference contact labels) keeps its full weight through the Stage 2 reward hand-over and on the Stage 3 reference envs instead of fading with
     ``1 - eta_rew``; the other reference-only terms (contact positions, ``track_body_pos_anchor``) still fade. Read when the env config and the
-    runner's MDP are built (Stage 3: the env weight of ``track_contact_label`` is kept, recorded in ``params/env.yaml``)."""
-    return os.environ.get("ACP_LABEL_KEEP", "0").strip().lower() not in _OFF
+    runner's MDP are built (Stage 3: the env weight of ``track_contact_label`` is kept, recorded in ``params/env.yaml``). ``default``: the value when the
+    variable is unset (Stage 3 passes True since 2026-12-12, user: the S3ARM-EO75 settings are the Stage 3 default; Stage 2 keeps False)."""
+    v = os.environ.get("ACP_LABEL_KEEP")
+    return default if v is None else v.strip().lower() not in _OFF

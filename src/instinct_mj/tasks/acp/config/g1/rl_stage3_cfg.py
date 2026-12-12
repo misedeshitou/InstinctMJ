@@ -25,6 +25,10 @@ class G1AcpStage3RunnerCfg(G1AcpTrackRunnerCfg, ACPStage3Cfg):
     planner_updates_per_iter: int = 1  # one planner optimizer step per iteration, as Stage 2
     wm_only_iters: int = 0  # the world model comes from Stage 2 (it keeps training on all data)
     lazy_exact_heightmap: bool = False  # Stage 3 keeps the eager auxiliary heightmap (the global default is True)
+    # 2026-12-12 (user): the S3ARM-EO75 settings are the Stage 3 default: reference envs keep the reference command w.p. 0.25 (EO75) and the
+    # planner trains in bursts (5 kept episodes per goal tile, 200 steps, >= 200 iterations apart, half of every batch new, <= 5 passes)
+    eta_obs_max: float = 0.75
+    planner_burst_episodes: int = 5
 
     def __post_init__(self):
         super().__post_init__()
