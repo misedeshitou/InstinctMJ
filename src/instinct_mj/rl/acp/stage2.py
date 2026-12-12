@@ -220,10 +220,12 @@ class EpisodeRecorder:
         is_goal = is_goal.to(self.device, torch.bool)
         phase, goal_xy, goal_dz = (x.to(self.device, torch.float32) for x in (phase, goal_xy, goal_dz))
         self.is_goal = is_goal
+        # terrain type / tile of the episode: the values of its first step (the step that ends an episode is recorded after the env reset,
+        # when the curriculum may already have moved the env to another level or, with the adaptive allocation, terrain type)
         if terrain_type is not None:
-            self.terrain_type = terrain_type.to(self.device, torch.long)
+            self.terrain_type = torch.where(first, terrain_type.to(self.device, torch.long), self.terrain_type)
         if tile is not None:
-            self.tile = tile.to(self.device, torch.long)
+            self.tile = torch.where(first, tile.to(self.device, torch.long), self.tile)
         # running statistics (whole episode)
         self.start_phase = torch.where(first, phase, self.start_phase)
         self.max_phase = torch.where(first, phase, torch.maximum(self.max_phase, phase))

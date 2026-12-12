@@ -4,8 +4,9 @@ curriculum, the reset events, the goal rewards and the terminations of the goal-
 
 A fixed fraction of the envs follows a reference motion on the reference-anchored terrains (the Stage 2 setup, the reference terms are
 masked to these envs); the others reach a goal on the procedural terrains of ``instinct_mj.tasks.acp.goal_terrains`` (the goal terms are
-masked to these envs). The type of an env never changes; a goal env keeps its terrain type and moves along the 10 difficulty levels of the
-curriculum. The reference motion machinery keeps running for the goal envs (it only supplies the unused reference of the env); every
+masked to these envs). The type of an env (reference / goal) never changes; a goal env keeps its terrain type and moves along the 10
+difficulty levels of the curriculum, unless the adaptive terrain allocation (``ACP_S3_TERRAIN_ADAPT``, ``GoalTerrainCurriculum``) moves it
+to another terrain type at a reset. The reference motion machinery keeps running for the goal envs (it only supplies the unused reference of the env); every
 reference reward / termination is masked off for them.
 """
 
@@ -154,7 +155,8 @@ class AcpStage3GoalCommand(AcpGoalCommand):
         self.is_goal = torch.floor((idx + 1) * cfg.goal_env_fraction) > torch.floor(idx * cfg.goal_env_fraction)
         rank = torch.cumsum(self.is_goal.long(), 0) - 1
         self.terrain_type = torch.where(self.is_goal, rank % self.arena.num_types, torch.zeros_like(rank))
-        """Terrain type of every goal env (balanced over the types, constant)."""
+        """Terrain type of every goal env (balanced over the types; constant unless the adaptive allocation of ``GoalTerrainCurriculum``
+        moves envs between the types at their resets)."""
         self.level = torch.zeros(n, dtype=torch.long, device=self.device)
         """Curriculum level (0 .. 9) of every goal env."""
         self.success_ema = torch.zeros(n, device=self.device)
@@ -167,6 +169,17 @@ class AcpStage3GoalCommand(AcpGoalCommand):
         curriculum level and leaves the curriculum unchanged (set by ``GoalTerrainCurriculum``; always False without it, e.g. eval_goal)."""
         self.retain_level = torch.zeros(n, dtype=torch.long, device=self.device)
         """Level of the retention episode (meaningful where ``retain``)."""
+        nt = self.arena.num_types
+        self.type_level = torch.zeros(n, nt, dtype=torch.long, device=self.device)
+        """Adaptive terrain allocation: curriculum level of every goal env on every terrain type, kept while the env is on another type
+        (the entry of the env's current type is stale, the live value is ``level``; :meth:`type_tables` merges them). Level 0 on a type
+        the env has never run."""
+        self.type_success_ema = torch.zeros(n, nt, device=self.device)
+        """``success_ema`` of every goal env on every terrain type (as ``type_level``)."""
+        self.type_max_level = torch.zeros(n, nt, dtype=torch.long, device=self.device)
+        """``max_level`` of every goal env on every terrain type (as ``type_level``)."""
+        self.type_success = torch.zeros(nt, device=self.device)
+        """Adaptive terrain allocation: per-type running success rate of the curriculum episodes (``GoalTerrainCurriculum.adapt_stats``)."""
         self.min_xy_ok = torch.full((n,), float("inf"), device=self.device)
         """Smallest horizontal goal distance of the episode over the steps with |dz| <= 0.1 m (inf if none)."""
         self.metrics["goal_min_xy_ok"] = torch.zeros(n, device=self.device)
@@ -194,6 +207,23 @@ class AcpStage3GoalCommand(AcpGoalCommand):
     @property
     def radius(self) -> torch.Tensor:
         return torch.where(self.is_goal, self.cfg.goal_min_distance, self.cfg.min_distance)
+
+    def type_tables(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(level, success_ema, max_level) of every env on every terrain type, (num_envs, num_types), with the live values of the current
+        type written in."""
+        rows = torch.arange(self.num_envs, device=self.device)
+        lv, ema, mx = self.type_level.clone(), self.type_success_ema.clone(), self.type_max_level.clone()
+        lv[rows, self.terrain_type], ema[rows, self.terrain_type], mx[rows, self.terrain_type] = self.level, self.success_ema, self.max_level
+        return lv, ema, mx
+
+    def switch_type(self, ids: torch.Tensor, new_type: torch.Tensor) -> None:
+        """Move the goal envs ``ids`` (about to reset) to the terrain types ``new_type``: their curriculum state (level, EMA, max level) on
+        the old type is stored, the one on the new type restored (level 0, EMA 0 on a type the env has never run). Not a retention episode."""
+        old = self.terrain_type[ids]
+        self.type_level[ids, old], self.type_success_ema[ids, old], self.type_max_level[ids, old] = self.level[ids], self.success_ema[ids], self.max_level[ids]
+        self.terrain_type[ids] = new_type
+        self.level[ids], self.success_ema[ids], self.max_level[ids] = self.type_level[ids, new_type], self.type_success_ema[ids, new_type], self.type_max_level[ids, new_type]
+        self.retain[ids] = False
 
     def flag(self, name: str) -> torch.Tensor:
         """Per-env tile flag (``foot``, ``stumble``, ``slip``, ``getup``, ``lying``) of the goal envs, False for the reference envs."""
@@ -308,6 +338,63 @@ def retention_prob(default: float) -> float:
     return p
 
 
+@dataclass
+class TerrainAdaptCfg:
+    """Adaptive terrain-type allocation of the goal envs (ACP-unspecified; ``GoalTerrainCurriculum``)."""
+
+    reassign_prob: float = 0.2
+    """Probability that a resetting goal env draws its terrain type anew from the target distribution (the type distribution of the goal
+    envs relaxes to the target at this rate per episode)."""
+    floor: float = 0.5
+    """Lower bound of every type's share, as a fraction of the uniform share 1 / num_types (0.5: at least half of the balanced allocation)."""
+    cap: float = 3.0
+    """Upper bound of every type's share, as a multiple of the uniform share (>= 1)."""
+    stuck_bonus: float = 1.0
+    """Extra weight of a type stuck at level 0 (no goal env has been promoted out of level 0 on it): weight x (1 + stuck_bonus)."""
+    ema_rate: float = 0.01
+    """Per-episode rate of the per-type running success rate."""
+
+
+_ADAPT_KEYS = {"q": "reassign_prob", "floor": "floor", "cap": "cap", "bonus": "stuck_bonus", "rate": "ema_rate"}
+
+
+def terrain_adapt_cfg(default: str = "off") -> TerrainAdaptCfg | None:
+    """Adaptive terrain allocation from ``ACP_S3_TERRAIN_ADAPT`` (else ``default``): "off" (None), "on" (the defaults of
+    ``TerrainAdaptCfg``) or comma-separated overrides, e.g. "q=0.2,floor=0.5,cap=3,bonus=1,rate=0.01"."""
+    raw = os.environ.get("ACP_S3_TERRAIN_ADAPT", "").strip().lower() or str(default).strip().lower()
+    if raw in ("", "off", "0", "false", "no"):
+        return None
+    cfg = TerrainAdaptCfg()
+    if raw not in ("on", "1", "true", "yes"):
+        for item in raw.split(","):
+            k, sep, v = item.partition("=")
+            if not sep or k.strip() not in _ADAPT_KEYS:
+                raise ValueError(f"ACP_S3_TERRAIN_ADAPT: bad item {item!r} (keys: {', '.join(_ADAPT_KEYS)})")
+            setattr(cfg, _ADAPT_KEYS[k.strip()], float(v))
+    if not (0.0 <= cfg.reassign_prob <= 1.0 and 0.0 <= cfg.floor <= 1.0 and cfg.cap >= 1.0 and cfg.stuck_bonus >= 0.0 and 0.0 < cfg.ema_rate <= 1.0):
+        raise ValueError(f"ACP_S3_TERRAIN_ADAPT out of range: {cfg}")
+    return cfg
+
+
+def adaptive_type_probs(success: torch.Tensor, stuck: torch.Tensor, cfg: TerrainAdaptCfg) -> torch.Tensor:
+    """Target terrain-type distribution: weight (1 - success) x (1 + stuck_bonus x stuck), mixed with the floor (``floor`` x uniform) and
+    capped at ``cap`` x uniform (the excess goes to the uncapped types in proportion)."""
+    nt = success.numel()
+    w = (1.0 - success).clamp(min=1e-3) * (1.0 + cfg.stuck_bonus * stuck.float())
+    base = cfg.floor / nt + (1.0 - cfg.floor) * w / w.sum()
+    hi = cfg.cap / nt
+    capped = torch.zeros(nt, dtype=torch.bool, device=success.device)
+    p = base
+    for _ in range(nt):
+        free = base.masked_fill(capped, 0.0)
+        p = torch.where(capped, torch.full_like(base, hi), (1.0 - hi * capped.sum()) * free / free.sum().clamp(min=1e-12))
+        over = (p > hi + 1e-9) & ~capped
+        if not over.any():
+            break
+        capped |= over
+    return p
+
+
 class GoalTerrainCurriculum(ManagerTermBase):
     """Terrain curriculum of the goal-reaching envs (supplement "Terrains and Curriculum", Table S4).
 
@@ -319,7 +406,12 @@ class GoalTerrainCurriculum(ManagerTermBase):
     once runs its next episode with probability ``retention_prob`` on a learned tile of its terrain type, a level drawn uniformly from
     [0, max_level - 1] (``max_level``: the highest level it has reached). A retention episode leaves the curriculum (level, EMA) unchanged;
     its success is logged as ``retention_success``. ``retention_prob`` = 0 is the plain curriculum. The env var ``ACP_S3_RETENTION``
-    overrides it (a float in [0, 1]; "0" / "off" disables)."""
+    overrides it (a float in [0, 1]; "0" / "off" disables).
+
+    Adaptive terrain allocation (ACP-unspecified, off by default; ``ACP_S3_TERRAIN_ADAPT``, ``TerrainAdaptCfg``): instead of the fixed
+    balanced terrain types, a resetting goal env redraws its type with probability ``reassign_prob`` from a target distribution that
+    favours the types with a low running success rate and those stuck at level 0, within [floor, cap] x the uniform share. An env keeps
+    its curriculum state per type (``AcpStage3GoalCommand.switch_type``): it resumes a type at the level it left it."""
 
     def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv):
         super().__init__(env)
@@ -330,6 +422,35 @@ class GoalTerrainCurriculum(ManagerTermBase):
         self.demote_distance: float = p.get("demote_distance", 1.0)
         self.retention_prob: float = retention_prob(p.get("retention_prob", 0.0))
         self.command: AcpStage3GoalCommand = env.command_manager.get_term(p.get("command_name", GOAL_COMMAND))
+        self.adapt: TerrainAdaptCfg | None = terrain_adapt_cfg(p.get("terrain_adapt", "off"))
+        if self.adapt is not None:
+            print(f"[GoalTerrainCurriculum] adaptive terrain allocation: {self.adapt}", flush=True)
+
+    def adapt_stats(self, ended: torch.Tensor, success: torch.Tensor) -> None:
+        """Update the per-type running success rate with the curriculum episodes ``ended`` (indices) and their ``success``."""
+        c, a = self.command, self.adapt
+        nt = c.arena.num_types
+        tt = c.terrain_type[ended]
+        cnt = torch.bincount(tt, minlength=nt).float()
+        hits = torch.bincount(tt, weights=success.float(), minlength=nt)
+        rate = 1.0 - (1.0 - a.ema_rate) ** cnt
+        c.type_success += rate * (hits / cnt.clamp(min=1.0) - c.type_success)
+
+    def type_probs(self) -> torch.Tensor:
+        """Target terrain-type distribution of the goal envs now (``adaptive_type_probs``); stuck = no goal env has left level 0 on the type."""
+        c = self.command
+        _, _, mx = c.type_tables()
+        stuck = mx[c.is_goal].max(0).values == 0
+        return adaptive_type_probs(c.type_success, stuck, self.adapt)
+
+    def reassign(self, ids: torch.Tensor) -> torch.Tensor:
+        """Redraw the terrain type of the resetting goal envs ``ids`` with probability ``reassign_prob``. Returns the target distribution."""
+        c = self.command
+        p = self.type_probs()
+        move = ids[torch.rand(len(ids), device=c.device) < self.adapt.reassign_prob]
+        if len(move) > 0:
+            c.switch_type(move, torch.multinomial(p, len(move), replacement=True))
+        return p
 
     def update(self, ended: torch.Tensor, terminated: torch.Tensor) -> torch.Tensor:
         """Curriculum update of the goal envs ``ended`` (indices, curriculum episodes) given whether they ended in an early termination.
@@ -367,8 +488,14 @@ class GoalTerrainCurriculum(ManagerTermBase):
             if cur.any():
                 success = self.update(ended[cur], terminated[cur])
                 out["episode_success"] = success.float().mean().item()
+                if self.adapt is not None:
+                    self.adapt_stats(ended[cur], success)
         goal_ids = env_ids[c.is_goal[env_ids]]
         if len(goal_ids) > 0:
+            if self.adapt is not None:
+                p = self.reassign(goal_ids)
+                out["adapt_p_max"] = p.max().item()
+                out["adapt_p_min"] = p.min().item()
             self.draw_retention(goal_ids)
         goal = c.is_goal
         out["level_mean"] = c.level[goal].float().mean().item() if goal.any() else 0.0

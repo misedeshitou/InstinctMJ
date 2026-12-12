@@ -163,7 +163,7 @@ def make_stage3_curriculum() -> dict[str, CurriculumTermCfg]:
     curriculum["goal_terrain"] = CurriculumTermCfg(
         func=goal_mdp.GoalTerrainCurriculum,
         params={"command_name": acp_cfg.GOAL_COMMAND, "ema_weight": 0.2, "promote_ema": 0.5, "promote_distance": 0.5, "demote_distance": 1.0,
-                "retention_prob": 0.2},  # ACP-unspecified: retention replay of the learned tiles (``GoalTerrainCurriculum``)
+                "retention_prob": 0.2, "terrain_adapt": "off"},  # ACP-unspecified: retention replay of the learned tiles (``GoalTerrainCurriculum``)
     )
     return curriculum
 

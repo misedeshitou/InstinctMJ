@@ -281,7 +281,7 @@ class ACPStage3Runner(ACPRunner):
             e = env.repeat(rows.shape[0])
             xi_n = self.mdp.normalize_xi(self.xi_of(e, pick("xi_dyn")))
             ps.append(torch.sigmoid(self.stumble_head(StumbleHead.features(S, pick("a"), self.mdp.scan(bp, bR), xi_n, pick("contact_prev")))))
-            ys.append(pick("stumble")), terrain.append(self.goal_term.terrain_type[e])
+            ys.append(pick("stumble")), terrain.append(pick("tile") // goal_mdp.NUM_LEVELS)  # the type of the stored step (the adaptive allocation moves envs)
         p, y, terrain = torch.cat(ps), torch.cat(ys), torch.cat(terrain)
         name = "train"
         out = {f"goal/stumble_{name}_pred_rate": float(p.mean()), f"goal/stumble_{name}_true_rate": float(y.mean())}
@@ -614,6 +614,7 @@ class ACPStage3Runner(ACPRunner):
                 row[f"terrain_level/{name}"] = float(gt.level[sel].float().mean())
                 row[f"terrain_success_ema/{name}"] = float(gt.success_ema[sel].mean())
                 row[f"terrain_max_level/{name}"] = float(gt.max_level[sel].float().mean())
+            row[f"terrain_envs/{name}"] = float(sel.sum()) / max(int(goal.sum()), 1)
         row["terrain_level/mean"] = float(gt.level[goal].float().mean())
         row["terrain_retention/frac"] = float(gt.retain[goal].float().mean())
         if self.writer is not None:
@@ -635,6 +636,7 @@ class ACPStage3Runner(ACPRunner):
             "critic_goal": self.critic_goal.state_dict(), "opt_vg": self.opt_vg.state_dict(), "ret_std": self.ret_std,
             "stumble_head": self.stumble_head.state_dict(), "opt_stumble": self.opt_stumble.state_dict(),
             "goal_level": gt.level.cpu(), "goal_success_ema": gt.success_ema.cpu(), "goal_max_level": gt.max_level.cpu(), "goal_terrain_type": gt.terrain_type.cpu(),
+            "goal_is_goal": gt.is_goal.cpu(), "goal_type_tables": tuple(x.cpu() for x in gt.type_tables()), "goal_type_success": gt.type_success.cpu(),
         })  # fmt: skip
         torch.save(ck, sidecar)
 
@@ -654,7 +656,15 @@ class ACPStage3Runner(ACPRunner):
             self.stumble_head.load_state_dict(ck["stumble_head"]), self.opt_stumble.load_state_dict(ck["opt_stumble"])
         self.ret_std = {k: (v.to(self.device) if v is not None else None) for k, v in ck["ret_std"].items()}
         gt = self.goal_term
-        if torch.equal(ck["goal_terrain_type"].to(self.device), gt.terrain_type):  # same env layout: the curriculum continues
+        tabs = ck.get("goal_type_tables")
+        if (tabs is not None and tabs[0].shape == gt.type_level.shape and torch.equal(ck["goal_is_goal"].to(self.device), gt.is_goal)):
+            # same envs and types, per-type curriculum saved: the curriculum continues, with the terrain types of the checkpoint (the adaptive
+            # allocation may have moved envs between the types)
+            gt.terrain_type = ck["goal_terrain_type"].to(self.device)
+            gt.level, gt.success_ema, gt.max_level = (ck[k].to(self.device) for k in ("goal_level", "goal_success_ema", "goal_max_level"))
+            gt.type_level, gt.type_success_ema, gt.type_max_level = (x.to(self.device) for x in tabs)
+            gt.type_success = ck["goal_type_success"].to(self.device)
+        elif torch.equal(ck["goal_terrain_type"].to(self.device), gt.terrain_type):  # same env layout: the curriculum continues
             gt.level, gt.success_ema = ck["goal_level"].to(self.device), ck["goal_success_ema"].to(self.device)
             # (a checkpoint saved before the retention replay: the levels reached so far are at least the current ones)
             gt.max_level = ck["goal_max_level"].to(self.device) if "goal_max_level" in ck else gt.level.clone()
