@@ -704,7 +704,13 @@
   - `rp1AcpStage3V1_S3ARM-binscw`（GPU0，脚本 `/data/miku/work/s3arm_binscw.sh`）：= `-binscw`（S2 frozen m6000 起，planner 冻结）+ 三个开关。对照 `-binscw` m10000。
   - `rp1AcpStage3V1_S3ARM-EO75`（GPU1，脚本 `/data/miku/work/s3arm_eo75.sh`）：= `EO75-G1-burst-dc`（EO75 S2 m10000 起，eta_obs_max 0.75、ACP_LABEL_KEEP、planner bursts）+ 三个开关。对照 EO75 S3 m10000。
 - `-binscw` 续训到 20000 的那条按用户要求 12-12 13:4x 停在 model_15456。
-- 结果：待补（看 arms_none 与 planner 的差、手目标附近接触率、S3 各地形成功率）。
+- 结果（12-12，各地形 50 回合 × m0..m10000，`eval/s2exp_g1/s3arm_curve/curve.json`，15 s 超时）：总体 binscw-arm .29 → .47（m10k），EO75-arm .27 → .53（m2k 起 .51–.59，最好 m9k .59）。EO75-arm 的 box_ascent / climb_over / getup / gap 好得多；梯子两条都从起点 .06 / .03 掉到 0（m2k 起），beam / stones 一直 ≤ .12。
+
+#### S3ADAPT-EO75：S3 新默认（EO75-arm 设置 + 20 s + 地形自适应分配）（12-12 18:54 起，5090D-17 GPU0）
+- 原因：用户 12-12 要求：S3 目标超时 15 → 20 s；目标 env 按地形学习进度自适应分配（卡在 0 级的地形多给 env，保留下限）并默认打开；EO75-arm 的设置设为 S3 默认，开新 run。
+- 代码：`676411e`（`ACP_S3_TERRAIN_ADAPT`：reset 时以 q=0.2 按 (1 − 该地形成功率) × (1 + 卡 0 级 ? 1 : 0) 重抽地形，份额限在均分的 0.5–3 倍；每个 env 分地形记住课程状态；checkpoint 存地形和分地形表；recorder 的地形 / tile 改取回合第一步）、`397ea2a`（goal_episode_s 20 s，自适应默认开）、`f5ef24e`（S3 默认：eta_obs_max 0.75、planner bursts 5/200/200/0.5/5、ACP_LABEL_KEEP 开；有 plan-B commanded 项时 `ACP_S3_ARM_CMD=3,0.5,1.0`、`ACP_S3_LABEL_NONEG=1`、`ACP_S3_MISS=5` 默认开，`off` 关）。
+- 固定 worktree `/data/miku/work/InstinctMJ-S3ADAPT-G1` @f5ef24e；`rp1AcpStage3V1_S3ADAPT-EO75`，脚本 `/data/miku/work/s3adapt_eo75.sh`，日志 `runs/launch/S3ADAPT-EO75.log`；从 `rp1AcpStage2V1_EO75-G1-frozen` model_10000 起 10000 次迭代，只设 ACP_PLANB=1（同 S2 planner），其他全用默认。对照 S3ARM-EO75（但 S3 训练场现在是 8 类地形、超时 20 s，评测不能直接和 15 s 的曲线比）。
+- 结果：待补。
 
 #### EO75H-G1：EO75-G1 的 S3 加手接触准入闸的对照（12-12 排队，5090D-17）
 - 原因：用户 12-12 要求把 yzq 的手接触准入闸（`--admit_hand_types` 等）做成开关，打开后和 EO75-G1 的 S3 对照。要打断的循环：不用手也成功的梯子 / 攀爬回合进入 planner 缓冲 → planner 手召回下降（S3 里梯子 1.00 → 0.19）。
