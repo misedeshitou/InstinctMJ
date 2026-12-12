@@ -791,11 +791,69 @@ class ACPRunner:
         None before ``planner_update_start_iter`` (the planner stays as it is)."""
         if self.it < self.cfg["planner_update_start_iter"]:
             return None
+        if self.cfg.get("planner_burst_period", 0) > 0:
+            return self.planner_burst_periodic()
         if self.cfg["planner_burst_episodes"] > 0:
             return self.planner_burst()
         losses = self.planner_trainer.update(self.replay)
         self.planner.eval()
         return losses
+
+    def planner_burst_periodic(self) -> dict | None:
+        """``planner_burst_period`` (Stage 2 "S2-B", 2026-12-13): ``planner_burst_steps`` planner steps on the whole replay every
+        ``planner_burst_period`` iterations, the first ``planner_burst_period`` iterations after ``planner_update_start_iter``; else None."""
+        c = self.cfg
+        if self.it - max(int(c["planner_update_start_iter"]), self.burst_last_it) < c["planner_burst_period"]:
+            return None
+        tr = self.planner_trainer
+        steps0, k0 = tr.num_updates, tr.updates_per_iter
+        tr.updates_per_iter = c["planner_burst_steps"]
+        try:
+            losses = tr.update(self.replay)
+        finally:
+            tr.updates_per_iter = k0
+        self.planner.eval()
+        if losses is None:  # (the replay is below ``planner_min_entries``: try again at the next iteration)
+            return None
+        self.burst_last_it, self.burst_count = self.it, self.burst_count + 1
+        print(f"[planner burst {self.burst_count}] it {self.it}: {tr.num_updates - steps0} steps (periodic, every {c['planner_burst_period']}) on "
+              f"{len(self.replay)} replay samples | aff {losses.get('affordance', float('nan')):.3f} occ {losses.get('occupancy', float('nan')):.4f} "
+              f"acc {losses.get('occ_acc', float('nan')):.3f}", flush=True)
+        return dict(losses)
+
+    def save_replays(self, prefix: str) -> None:
+        """``save_replays_on_finish``: the transition replay to ``<prefix>_transitions.pt`` and the planner replay to ``<prefix>_planner.pt``."""
+        b = self.buffer
+        is_goal = getattr(b, "is_goal", None)
+        torch.save(dict(T=b.T, N=b.N, ptr=b.ptr, size=b.size, it=self.it, data={k: v.cpu() for k, v in b.data.items()},
+                        is_goal=None if is_goal is None else is_goal.cpu()), prefix + "_transitions.pt")
+        msg = f"[replays] transitions: {b.size} x {b.N} -> {prefix}_transitions.pt"
+        if getattr(self, "replay", None) is not None:
+            from instinct_mj.tasks.acp import planb
+
+            rp = self.replay
+            rings = [dict(type=int(tt), tile=int(tile), data={k: v[: len(r)].cpu() for k, v in r.data.items()})
+                     for tt, d in rp.ref_tiles.items() for tile, r in d.items() if len(r) > 0]
+            plain = {k: v[: len(rp.ref)].cpu() for k, v in rp.ref.data.items()} if len(rp.ref) > 0 else None  # (samples without a terrain identity)
+            goal = [dict(type=int(tt), tile=int(tile), data={k: v.cpu() for k, v in t.data.items()}, quality=list(t.quality), sizes=list(t.sizes))
+                    for tt, d in rp.tiles.items() for tile, t in d.items() if t.total > 0]
+            torch.save(dict(group_names=list(self.group_names), group_datasets={g: sorted(v) for g, v in self.group_datasets.items()},
+                            clip_names=list(self.clip_names), rings=rings, plain_ring=plain, goal_tiles=goal, planb=planb.config(),
+                            labels=self.cfg["planner_label_source"], it=self.it), prefix + "_planner.pt")
+            msg += f"; planner: {rp.ref_size} reference + {rp.goal_size} goal samples -> {prefix}_planner.pt"
+        print(msg, flush=True)
+
+    def load_transition_replay(self, path: str) -> None:
+        """``transition_replay_init``: copy a saved transition replay (``save_replays``) into the empty buffer."""
+        saved = torch.load(path, map_location="cpu", weights_only=False)
+        b = self.buffer
+        if (saved["T"], saved["N"]) != (b.T, b.N) or set(saved["data"]) != set(b.data):
+            raise ValueError(f"{path}: replay (T {saved['T']}, N {saved['N']}, {sorted(saved['data'])}) does not match this run's "
+                             f"(T {b.T}, N {b.N}, {sorted(b.data)})")
+        for k, v in saved["data"].items():
+            b.data[k].copy_(v.to(b.data[k].device))
+        b.ptr, b.size = int(saved["ptr"]), int(saved["size"])
+        print(f"[replays] transitions restored from {path}: {b.size} x {b.N} (saved at it {saved.get('it')})", flush=True)
 
     def planner_burst(self) -> dict | None:
         """``planner_burst_episodes``: ``planner_burst_steps`` planner steps in one go when a goal tile is due and the last burst is at least
@@ -1760,6 +1818,8 @@ class ACPRunner:
             store_code_state(self.log_dir, self.git_status_repos)
         c = self.cfg
         stats = {"ep_len": [], "term": [], "done": [], "jl_soft": [], "rec_episodes": [], "rec_samples": []}
+        if c.get("transition_replay_init", ""):
+            self.load_transition_replay(os.path.expanduser(c["transition_replay_init"]))
         self.collect(c["warmup_steps"], stats)  # also refills the (unsaved) replay buffer after a resume
         t_start = time.time() - self.wall_offset
         t_log = time.time()
@@ -1942,6 +2002,8 @@ class ACPRunner:
                     self.save(os.path.join(self.log_dir, f"model_{self.it}.pt"))
                 print(f"[INFO] Stop requested: saved model_{self.it}.pt, leaving learn.", flush=True)
                 break
+        if c.get("save_replays_on_finish", False) and self.log_dir is not None:
+            self.save_replays(os.path.join(self.log_dir, f"replay_{self.it}"))
 
     # ------------------------------------------------------------------------------------------------
     @staticmethod
