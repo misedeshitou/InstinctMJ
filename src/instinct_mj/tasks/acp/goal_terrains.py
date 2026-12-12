@@ -45,14 +45,37 @@ TERRAIN_TYPES = (
     "getup",
 )  # fmt: skip
 NUM_TYPES = len(TERRAIN_TYPES)
-ARENA_TYPES = ("stairs_up", "stairs_down", "gap", "beam", "box_ascent", "box_descent", "ladder", "stepping_stones", "climb_over", "getup")
+ARENA_TYPES = ("stairs_up", "stairs_down", "gap", "beam", "ladder", "stepping_stones", "climb_over", "getup")
 """The terrain types of the training arena (``GoalArenaCfg.types``, in the order of ``TERRAIN_TYPES``), branch ``acp_origin_reconstruct_g1``
 (2026-12-07, user): only the terrains of the reference data acp_origin_reconstruct_g1_v1, with the parameter ranges of its clips (see the
-builders): stairs (``stairs``), gaps (``precision_stepping/gaps``), beam (``balance_beams``), box up / down (``steps``), one-row stepping stones
-(``precision_stepping/stepping_stones``), climbing over a high box (``climbing``), ladder (``ladder_climbing``, added in v2), get-up
-(``ground_recovery``; back in the arena now that the data has get-up clips). Not in the arena (builders kept): platform, walled stairs, walk-up
-ramp, pallets, double stones, discrete platforms, uneven climb, vault (no such data)."""
+builders): stairs (``stairs``), gaps (``precision_stepping/gaps``), beam (``balance_beams``), one-row stepping stones (``precision_stepping/stepping_stones``), climbing over a high
+box (``climbing``), ladder (``ladder_climbing``, added in v2), get-up (``ground_recovery``; back in the arena now that the data has get-up clips).
+Not in the arena (builders kept): platform, walled stairs, walk-up ramp, pallets, discrete platforms, uneven climb, vault (no such data), and
+``REMOVED_TYPES`` (box up / down, double stones: removed from Stage 3 training and evaluation, 2026-12-12, user)."""
+REMOVED_TYPES = ("double_stones", "box_ascent", "box_descent")
+"""Terrain types removed from Stage 3 training AND evaluation (2026-12-12, user): not in ``ARENA_TYPES``, and ``eval_goal`` /
+``eval_planner_use`` / ``render_goal`` refuse them (``select_eval_types``). The builders are kept (``check_goal_terrains``)."""
 assert all(t in TERRAIN_TYPES for t in ARENA_TYPES) and list(ARENA_TYPES) == sorted(ARENA_TYPES, key=TERRAIN_TYPES.index)
+assert not set(REMOVED_TYPES) & set(ARENA_TYPES)
+
+
+def select_eval_types(pattern: str | None) -> tuple[str, ...]:
+    """Terrain types of an evaluation: ``ARENA_TYPES`` when ``pattern`` is None (the training arena), else the types of ``TERRAIN_TYPES``
+    whose name matches the regex ``pattern``, without ``REMOVED_TYPES``. Raises ``SystemExit`` when nothing matches."""
+    import re
+
+    if pattern is None:
+        return ARENA_TYPES
+    types = tuple(t for t in TERRAIN_TYPES if re.search(pattern, t) and t not in REMOVED_TYPES)
+    if not types:
+        raise SystemExit(f"no terrain type matches {pattern!r} (removed: {REMOVED_TYPES}): {TERRAIN_TYPES}")
+    return types
+
+
+def arena_draw_order() -> tuple[str, ...]:
+    """Order in which an evaluation draws the tiles of every type from one generator: ``ARENA_TYPES`` first (the order of ``GoalArena``, so
+    with the training seed and difficulties every arena tile is the one of training), then the other types."""
+    return ARENA_TYPES + tuple(t for t in TERRAIN_TYPES if t not in ARENA_TYPES)
 STAIR_TYPES = ("stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down")
 
 ARENA_GEOM_PREFIX = "arena_"
@@ -399,8 +422,8 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
 
 LADDER_GOAL_MIN_RUNGS = 5
 """ACP-unspecified: rung count of a ladder's lowest training sub-goal (``goal_mdp``'s per-env goal-height curriculum, ``ACP_S3_LADDER_GOAL``).
-A low sub-goal must not be reachable by stepping or climbing without the ladder: ``box_ascent`` trains up to 0.85 m and ``climb_over`` up to
-0.95 m, so the lowest sub-goal is the 5th rung (``LADDER_GOAL_MIN_HEIGHT`` = 0.99 m), below every level's platform (level 0, 6 rungs: 1.18 m)."""
+A low sub-goal must not be reachable by stepping or climbing without the ladder: ``climb_over`` trains up to 0.95 m (``box_ascent``, up to
+0.85 m, was in the arena until 2026-12-12), so the lowest sub-goal is the 5th rung (``LADDER_GOAL_MIN_HEIGHT`` = 0.99 m), below every level's platform (level 0, 6 rungs: 1.18 m)."""
 LADDER_GOAL_MIN_HEIGHT = ladder_height(LADDER_GOAL_MIN_RUNGS)
 """Height [m] of the lowest training sub-goal: the height of the ``LADDER_GOAL_MIN_RUNGS``-th rung (the platform convention: level with the top
 rung): 0.22 + 4 x 0.25 x sin(50 deg) ~= 0.99 m."""

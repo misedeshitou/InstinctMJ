@@ -217,7 +217,7 @@ class ACPRunnerCfg:
     """N_ann of Eq. (3): shared transition duration in iterations (ACP-unspecified; default 1, Stage 2 sets it)."""
     planner_admit_hand_types: str = ""
     """Stage 3 hand admission gate (2026-12-12, yzq's PartyMimic ``--admit_hand_types`` / ``--admit_hand_min`` / ``--admit_hand_min_h`` /
-    ``--admit_hand_min_z``): comma-separated goal terrain types (arena type names, e.g. "ladder,box_ascent,climb_over") whose successful goal episodes
+    ``--admit_hand_min_z``): comma-separated goal terrain types (arena type names, e.g. "ladder,climb_over") whose successful goal episodes
     enter the planner replay only with at least ``planner_admit_hand_min`` steps of upper-body contact (a hand or elbow with force > 1 N at
     ``planner_admit_hand_min_z`` m or more above the start floor), when the episode climbed ``planner_admit_hand_min_rise`` m or more. "" = off (default)."""
     planner_admit_hand_min: int = 15

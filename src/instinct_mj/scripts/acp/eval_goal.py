@@ -4,6 +4,9 @@ over (terrain type x difficulty level), at a FIXED difficulty per episode (the t
     python -m instinct_mj.scripts.acp.eval_goal <run>/model_<it>.pt [--task Instinct-ACP-Stage3-RP1-v1] [--mode paper|robust]
         [--episodes 100] [--num-envs 2048] [--arena-seed 0] [--difficulty-range 0 1] [--types regex] [--levels 0,1,..] [--out eval.json]
 
+Terrain types: the training arena (``goal_terrains.ARENA_TYPES``) by default; ``--types`` selects by regex among all builders except
+``REMOVED_TYPES`` (box_ascent, box_descent, double_stones: removed from Stage 3 training and evaluation, 2026-12-12).
+
 Episodes: every env is a goal-reaching env (``goal_env_fraction`` = 1) with the spawn / goal / heading / reset noise of training (Table S2,
 ``reset_goal_envs``); an episode ends at the 15 s goal time-out or at a termination of the task. ``--episodes`` episodes per (type, level)
 cell are queued and stream through the envs: an env that finishes starts the next queued episode, so every cell gets exactly ``--episodes``
@@ -49,7 +52,7 @@ import torch
 
 import instinct_mj.tasks  # noqa: F401  (registers the tasks)
 from instinct_mj.rl import InstinctRlVecEnvWrapper
-from instinct_mj.tasks.acp.goal_terrains import BUILDERS, NUM_LEVELS, TERRAIN_TYPES, GoalArena
+from instinct_mj.tasks.acp.goal_terrains import BUILDERS, NUM_LEVELS, GoalArena, arena_draw_order, select_eval_types
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls
 
 GOAL_COMMAND = "acp_goal"
@@ -69,13 +72,15 @@ def wilson(k: float, n: float, z: float = 1.96) -> tuple[float, float]:
 
 def make_arena(scene, seed: int, types: tuple[str, ...], d_lo: float, d_hi: float) -> list[float]:
     """Replace the arena of the (not yet built) scene cfg: the terrain types ``types``, tile randomization ``seed`` and the difficulty of every
-    level from [d_lo, d_hi]. The tiles of all types are drawn in the order of ``TERRAIN_TYPES`` (as ``GoalArena``) and the selected ones kept, so
-    with (0, 1) every tile is exactly the one of the arena of that seed in training, whatever ``types``. Returns the difficulty per level."""
+    level from [d_lo, d_hi]. The tiles of all types are drawn from one generator in ``arena_draw_order()`` (``ARENA_TYPES`` first, as ``GoalArena``,
+    then the other types) and the selected ones kept, so with (0, 1) every arena tile is exactly the one of the arena of that seed in training,
+    whatever ``types`` (until 2026-12-12 the draw followed ``TERRAIN_TYPES``, which differs from training for the random builders). Returns the
+    difficulty per level."""
     arena_cfg = dataclasses.replace(scene.arena_cfg, seed=seed, types=types)
     arena = GoalArena(arena_cfg, reference_bounds=scene.reference_bounds)
     difficulties = [d_lo + (d_hi - d_lo) * level / (NUM_LEVELS - 1) for level in range(NUM_LEVELS)]
     rng = np.random.default_rng(seed)
-    all_tiles = {name: [BUILDERS[name](d, rng) for d in difficulties] for name in TERRAIN_TYPES}
+    all_tiles = {name: [BUILDERS[name](d, rng) for d in difficulties] for name in arena_draw_order()}
     arena.tiles = [all_tiles[name] for name in arena.types]
     scene.arena_cfg, scene.arena = arena_cfg, arena  # ``AcpStage3SceneCfg.edit_spec`` adds ``scene.arena`` to the terrain when the env is built
     return difficulties
@@ -100,7 +105,8 @@ def main() -> None:
     parser.add_argument("--num-envs", type=int, default=2048)
     parser.add_argument("--arena-seed", type=int, default=0, help="tile randomization seed (0: the arena of training)")
     parser.add_argument("--difficulty-range", type=float, nargs=2, default=(0.0, 1.0), metavar=("LO", "HI"))
-    parser.add_argument("--types", default=".*", help="regex: only the terrain types whose name matches")
+    parser.add_argument("--types", default=None, help="regex over the terrain types (default: the training arena, ARENA_TYPES; "
+                        "box_ascent / box_descent / double_stones are never evaluated, REMOVED_TYPES)")
     parser.add_argument("--levels", default=None, help="comma-separated levels (default: all 10)")
     parser.add_argument("--xy-tol", type=float, default=0.5, help="reach: horizontal pelvis distance to the goal below this [m] (curriculum 0.5)")
     parser.add_argument("--z-tol", type=float, default=0.1, help="reach: |pelvis height - goal height| below this [m] (curriculum 0.1)")
@@ -122,9 +128,7 @@ def main() -> None:
     cfg.commands[GOAL_COMMAND].goal_env_fraction = 1.0
     cfg.scene.terrain.terrain_generator.num_rows = 1  # the reference tiles are unused (no reference envs): one tile, as the Play cfg
     cfg.curriculum.pop("goal_terrain", None)  # fixed level per episode
-    types = tuple(t for t in TERRAIN_TYPES if re.search(args.types, t))
-    if not types:
-        raise SystemExit(f"no terrain type matches {args.types!r}: {TERRAIN_TYPES}")
+    types = select_eval_types(args.types)
     levels = list(range(NUM_LEVELS)) if args.levels is None else [int(x) for x in args.levels.split(",")]
     if any(not 0 <= level < NUM_LEVELS for level in levels):
         raise SystemExit(f"levels must be in 0 .. {NUM_LEVELS - 1}")

@@ -71,7 +71,7 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 import instinct_mj.tasks  # noqa: F401, E402
 from instinct_mj.rl import InstinctRlVecEnvWrapper  # noqa: E402
 from instinct_mj.scripts.acp.eval_goal import GOAL_COMMAND, ILLEGAL_RESET, make_arena  # noqa: E402
-from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, TERRAIN_TYPES  # noqa: E402
+from instinct_mj.tasks.acp.goal_terrains import BASE_STAND_HEIGHT, REMOVED_TYPES, TERRAIN_TYPES  # noqa: E402
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls  # noqa: E402
 from instinct_mj.rl.acp.mdp import targets_to_world  # noqa: E402
 from instinct_mj.rl.acp.robot_profile import env_profile  # noqa: E402
@@ -93,8 +93,8 @@ def main() -> None:
     cells = []
     for c in args.cells.split(","):
         t, level = c.strip().rsplit(":", 1)
-        if t not in TERRAIN_TYPES:
-            raise SystemExit(f"unknown terrain type {t!r}: {TERRAIN_TYPES}")
+        if t not in TERRAIN_TYPES or t in REMOVED_TYPES:
+            raise SystemExit(f"unknown or removed terrain type {t!r}: {TERRAIN_TYPES}, removed {REMOVED_TYPES}")
         cells.append((t, int(level)))
     types = tuple(t for t in TERRAIN_TYPES if t in {c[0] for c in cells})
 

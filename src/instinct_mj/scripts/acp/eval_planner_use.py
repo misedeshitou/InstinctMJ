@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import time
 from collections import deque
 
@@ -42,7 +41,7 @@ from instinct_mj.rl.acp.robot_profile import env_profile
 from instinct_mj.rl.acp.runner import SCAN_DIM
 from instinct_mj.rl.acp.sim import CONTACTS_COMMAND, GOAL_COMMAND, ACPSimReader
 from instinct_mj.scripts.acp.eval_goal import ILLEGAL_RESET, make_arena
-from instinct_mj.tasks.acp.goal_terrains import NUM_LEVELS, TERRAIN_TYPES
+from instinct_mj.tasks.acp.goal_terrains import NUM_LEVELS, select_eval_types
 from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
 from instinct_mj.tasks.acp.mdp.observations import TRACKER_X_SLICE, TRACKER_Y_SLICE
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls
@@ -60,7 +59,7 @@ def main() -> None:
     parser.add_argument("--mode", default="paper", choices=("paper", "robust"))
     parser.add_argument("--episodes", type=int, default=20, help="counted episodes per (terrain type, level) cell and intervention")
     parser.add_argument("--num-envs", type=int, default=2048)
-    parser.add_argument("--types", default=".*")
+    parser.add_argument("--types", default=None, help="regex over the terrain types (default: ARENA_TYPES; never REMOVED_TYPES)")
     parser.add_argument("--levels", default=None)
     parser.add_argument("--interventions", default=DEFAULT)
     parser.add_argument("--shift", type=float, default=0.15, help="shift of the foot targets [m]")
@@ -90,7 +89,7 @@ def main() -> None:
     cfg.commands[GOAL_COMMAND].goal_env_fraction = 1.0
     cfg.scene.terrain.terrain_generator.num_rows = 1
     cfg.curriculum.pop("goal_terrain", None)
-    types = tuple(t for t in TERRAIN_TYPES if re.search(args.types, t))
+    types = select_eval_types(args.types)
     levels = list(range(NUM_LEVELS)) if args.levels is None else [int(x) for x in args.levels.split(",")]
     make_arena(cfg.scene, 0, types, 0.0, 1.0)
     env = load_env_cls(args.task)(cfg=cfg, device=device)
