@@ -81,7 +81,7 @@ COMMANDED_WEIGHTS = {"commanded_contact_label": 2.5, "track_commanded_contact": 
 COMMANDED_PARAMS = {"sigma": 0.2, "radius": 0.1, "clip": 0.5}
 
 
-S3_DEFAULTS = {"ACP_S3_ARM_CMD": "3,0.5,1.0", "ACP_S3_LABEL_NONEG": "1", "ACP_S3_MISS": "5"}
+S3_DEFAULTS = {"ACP_S3_ARM_CMD": "3,0.5,1.0", "ACP_S3_LABEL_NONEG": "1", "ACP_S3_MISS": "5", "ACP_S3_FOOT_MISS": "1"}
 """Stage 3 defaults of the commanded-contact options (2026-12-12, user: the S3ARM-EO75 settings are the default) when the variable is unset and the
 plan-B commanded-contact terms are on (``contact_terms() == "commanded"``); without them the options default off. "off" disables one."""
 
@@ -107,8 +107,15 @@ def s3_arm_cmd() -> dict | None:
 
 def s3_label_noneg() -> bool:
     """``ACP_S3_LABEL_NONEG=1`` (2026-12-12, user; default on with the commanded-contact terms, ``S3_DEFAULTS``): the Stage 3 ``commanded_contact_label``
-    gives 0 instead of -1 to an off-target contact."""
+    gives 0 instead of -1 to an off-target contact of an elbow / hand (until 2026-12-12 evening: of every body, the feet too; user: the feet keep -1)."""
     return _s3_env("ACP_S3_LABEL_NONEG") not in _OFF
+
+
+def s3_foot_miss() -> bool:
+    """``ACP_S3_FOOT_MISS=1`` (2026-12-12, user; default on with the commanded-contact terms, ``S3_DEFAULTS``): ``commanded_contact_miss`` also counts every
+    foot landing (contact onset) farther than the commanded-contact radius (0.1 m, surface distance) from the foot's frozen planner target, on the goal tiles
+    with ``GoalTile.foot_miss`` (gap, beam, stepping_stones, stairs up / down); same penalty as an arm miss (``ACP_S3_MISS``, which it needs)."""
+    return _s3_env("ACP_S3_FOOT_MISS") not in _OFF
 
 
 def s3_miss() -> tuple[float, float | None] | None:

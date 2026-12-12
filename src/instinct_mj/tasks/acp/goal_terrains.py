@@ -133,9 +133,18 @@ class GoalTile:
     uniform heading the policy turned to the goal heading early and walked backwards / sideways to the goal (``move2goal`` rewards the
     velocity towards the goal whatever the body faces, ``standatgoal`` needs the goal heading), so all terrains are crossed facing forward."""
     v_max: float = 2.0
+    """Speed cap [m/s] of ``move2goal``'s gate: 0.8 on the stairs and (2026-12-12, user: crossed by speed instead of footholds) on beam and
+    stepping_stones, 2.0 elsewhere."""
+    foot_miss: bool = False
+    """2026-12-12 (user): a foot landing farther than the commanded-contact radius (0.1 m) from its frozen planner target is a missed foothold, counted
+    by ``commanded_contact_miss`` (``ACP_S3_FOOT_MISS``, Stage 3 default on): gap, beam, stepping_stones, stairs up / down."""
     yaw_range: float | None = None
     """Spawn heading and goal heading = ``face`` +- this [rad] on this tile (None: the env's ``reset_yaw_range`` and ``FORWARD_HEADING_RANGE``);
     ``LINE_YAW_RANGE`` on the pit crossings."""
+    fall_floor: float | None = None
+    """2026-12-13 (user): the episode also terminates (``goal_fall``) when the pelvis is lower than this [m] above the floor of the tile
+    (``z_low``), on any tile (None: off). The ladder (``ladder_fall_floor``): a robot that fell off the ladder used to sit / lie under it until the goal
+    time-out, because the tilt / clearance checks are off there (``foot=False``)."""
     params: dict = field(default_factory=dict)
 
 
@@ -211,7 +220,7 @@ def build_stairs(d: float, rng: np.random.Generator, walled: bool, down: bool) -
     if walled:  # ACP-unspecified wall: 0.2 m thick, 0.9 m above the platform
         boxes.append(block(x_start, 4.5, width / 2, width / 2 + 0.2, -0.5, top + 0.9))
         boxes.append(block(x_start, 4.5, -width / 2 - 0.2, -width / 2, -0.5, top + 0.9))
-    tile = GoalTile(boxes, [Patch((-5.0, 0.0, 0.0), (0.6, 1.0))], [Patch((2.4, 0.0, top), (1.5, width / 2 - 0.25))], v_max=0.8,
+    tile = GoalTile(boxes, [Patch((-5.0, 0.0, 0.0), (0.6, 1.0))], [Patch((2.4, 0.0, top), (1.5, width / 2 - 0.25))], v_max=0.8, foot_miss=not walled,
                     params=dict(step_height=h, num_steps=n, tread=tread, width=width))  # fmt: skip
     return reverse(tile) if down else tile
 
@@ -247,7 +256,7 @@ def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
         if k < n - 1:
             x += plats[k]
     boxes.append(slab(x0, HX))
-    return GoalTile(boxes, [Patch((-4.5, 0.0, 0.0), (0.8, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
+    return GoalTile(boxes, [Patch((-4.5, 0.0, 0.0), (0.8, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False, foot_miss=True,
                     yaw_range=LINE_YAW_RANGE, params=dict(gap=w, num_gaps=n))  # fmt: skip
 
 
@@ -269,7 +278,7 @@ def build_beam(d: float, rng: np.random.Generator) -> GoalTile:
     x = length / 2
     boxes = [slab(-HX, -x), slab(x, HX), pit_floor(), block(-x, x, cy - b / 2, cy + b / 2, -0.15, 0.0)]
     return GoalTile(boxes, [Patch((-4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], heading_any=False,
-                    yaw_range=LINE_YAW_RANGE, params=dict(width=b, length=length, center_y=cy))  # fmt: skip
+                    v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE, params=dict(width=b, length=length, center_y=cy))  # fmt: skip
 
 
 def build_pallets(d: float, rng: np.random.Generator) -> GoalTile:
@@ -362,7 +371,7 @@ def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
     boxes += [slab(-HX, x0 + s / 2), slab(x_end - s / 2, HX)]
     ly = float(np.mean([c[1] for c in centers]))  # the line of the row (the stones are jittered around it)
     return GoalTile(boxes, [Patch((-4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], z_low=min(0.0, min(tops)),
-                    heading_any=False, yaw_range=LINE_YAW_RANGE, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
+                    heading_any=False, v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
                                                    centers=centers, start_edge=x0 + s / 2, end_edge=x_end - s / 2))  # fmt: skip
 
 
@@ -381,8 +390,12 @@ def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:
 LADDER_EDGE = 0.02
 """The platform face is this far behind the rung line at the platform height: the platform top is level with the top rung and starts right
 behind it (G1 ladder_climbing data, every clip: face 0.00 - 0.02 m behind the top rung centre, the rung radius)."""
-LADDER_RUNG_LENGTH = 1.50
-"""Rung length [m] (G1 ladder_climbing: every clip 1.50 m; within the paper's 1 - 2 m). No side rails (none in the G1 data, the hands hold the rungs)."""
+LADDER_RUNG_LENGTH = 3.00
+"""Rung length [m]. 2026-12-12 (user): widened from the data's 1.50 m (G1 ladder_climbing, every clip; the paper's 1 - 2 m) to 3.00 m, together
+with the platform (``LADDER_PLATFORM_WIDTH``), so that a lateral offset or yaw on the way up does not run the hands / feet off the rung ends.
+No side rails (none in the G1 data, the hands hold the rungs)."""
+LADDER_PLATFORM_WIDTH = 5.00
+"""Width (y) of the platform behind the ladder [m]; 2026-12-12 (user): 2.40 -> 5.00 m (the tile is 6 m wide)."""
 LADDER_RUNGS_LEVEL0 = 6
 """Rungs of the level-0 ladder; every level adds one (level 9: 15). The difficulty is the climb only (2026-12-02, user): the same ladder at every
 level (inclination, rung distance, first rung), more rungs and a higher platform."""
@@ -408,7 +421,9 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     46 - 68 deg, rung distance 0.22 - 0.27 m, 1.50 m rungs, lowest rung 0.22 m, platform level with the top rung; the two top-out clips climb 6 - 7
     rungs onto a 1.26 - 1.35 m platform, the eight long climbs reach the feet to 2.96 - 3.77 m without topping out). Level ``l`` (d = l / 9) has
     ``LADDER_RUNGS_LEVEL0 + l`` rungs (6 ... 15), everything else is the same at every level (2026-12-02, user: the difficulty is the climb only):
-    ``LADDER_INCLINATION_DEG`` 50 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung.
+    ``LADDER_INCLINATION_DEG`` 50 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung,
+    rungs ``LADDER_RUNG_LENGTH`` 3.00 m and the platform ``LADDER_PLATFORM_WIDTH`` 5.00 m wide (2026-12-12, user; were 1.50 / 2.40 m); spawn and goal
+    on the centre line, facing the ladder (``LINE_Y_JITTER``, ``LINE_YAW_RANGE``).
     Platform height 0.22 + (n - 1) x 0.192 m: 1.18 m (6 rungs) ... 2.90 m (15 rungs). The rungs are 4 cm square boxes (the data: 2 cm radius
     cylinders; the arena has boxes only). ``rng`` is not used."""
     del rng
@@ -420,12 +435,15 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     x_b = x_t - height / math.tan(theta)
     top_len = height / math.sin(theta)  # along the ladder, floor -> top rung
     u = np.array([math.cos(theta), math.sin(theta)])
-    boxes = [slab(-HX, HX), block(x_t + LADDER_EDGE, x_t + LADDER_EDGE + 3.5, -1.2, 1.2, 0.0, height)]
+    boxes = [slab(-HX, HX), block(x_t + LADDER_EDGE, x_t + LADDER_EDGE + 3.5, -LADDER_PLATFORM_WIDTH / 2, LADDER_PLATFORM_WIDTH / 2, 0.0, height)]
     for k in range(n):  # rungs 4 cm square, downwards from the top rung at the platform height
         c = np.array([x_b, 0.0]) + u * (top_len - k * pitch)
         boxes.append(Box(np.array([c[0], 0.0, c[1]]), np.array([0.02, length / 2, 0.02])))
-    return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, 0.8))], [Patch((x_t + 1.8, 0.0, height), (0.9, 0.8))], foot=False,
-                    stumble=False, slip=False, heading_any=False,
+    # spawn and goal on the ladder's centre line (+- LINE_Y_JITTER), headings = straight at the ladder (+- LINE_YAW_RANGE); 2026-12-12 (user, bug
+    # fix as 9aa5571 for the pit crossings): before, both y were drawn +-0.8 m independently and the heading +-0.4 rad, so the robot often
+    # reached the ladder at an angle (spawn -> goal line up to ~18 deg off the ladder normal at level 0)
+    return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, LINE_Y_JITTER))], [Patch((x_t + 1.8, 0.0, height), (0.9, LINE_Y_JITTER))], foot=False,
+                    stumble=False, slip=False, heading_any=False, yaw_range=LINE_YAW_RANGE, fall_floor=ladder_fall_floor(),
                     params=dict(height=height, inclination_deg=LADDER_INCLINATION_DEG, rung_distance=pitch, rung_length=length, rungs=n,
                                 first_rung=height - (n - 1) * pitch * math.sin(theta), edge=LADDER_EDGE))  # fmt: skip
 
@@ -656,6 +674,20 @@ def goal_v_max_override() -> float:
     return 0.0 if raw in ("", "0", "off", "false", "no") else float(raw)
 
 
+LADDER_FALL_FLOOR = 0.45
+"""Default of ``ladder_fall_floor`` [m]: the G1 ladder / climb clips of sets/g1_main/v9 keep the pelvis >= 0.68 m above the floor (standing 0.75);
+sitting on the bottom rung or lying under the ladder is below it."""
+
+
+def ladder_fall_floor() -> float | None:
+    """``ACP_S3_LADDER_FALL`` [m] (2026-12-13, user; default on, ``LADDER_FALL_FLOOR`` 0.45): pelvis height above the floor of a ladder tile below which
+    a goal env has fallen (``GoalTile.fall_floor``). ``0`` / ``off`` restores the old ladder (no fall termination short of the floor - 0.25 m)."""
+    raw = os.environ.get("ACP_S3_LADDER_FALL", "").strip().lower()
+    if raw == "":
+        return LADDER_FALL_FLOOR
+    return None if raw in ("0", "off", "false", "no") else float(raw)
+
+
 class GoalArenaTables:
     """Per-tile sampling data on the device: patches, headings and the style / termination masks."""
 
@@ -690,6 +722,9 @@ class GoalArenaTables:
         if cap > 0:  # ``ACP_S3_VMAX`` (2026-12-10, yzq's ``--goal_v_max``): walking pace on every tile (the stair tiles keep min(0.8, cap))
             self.v_max = self.v_max.clamp(max=cap)
         self.foot, self.stumble, self.slip = col(lambda t: t.foot), col(lambda t: t.stumble), col(lambda t: t.slip)
+        self.foot_miss = col(lambda t: t.foot_miss)
+        self.fall_floor = col(lambda t: float("nan") if t.fall_floor is None else t.fall_floor).float()
+        """Per tile ``GoalTile.fall_floor`` [m above ``z_low``], NaN = off."""
         self.getup, self.lying, self.heading_any = col(lambda t: t.getup), col(lambda t: t.lying), col(lambda t: t.heading_any)
         self.yaw_range = col(lambda t: float("nan") if t.yaw_range is None else t.yaw_range).float()
         """Per tile spawn / goal heading range [rad] (``GoalTile.yaw_range``), NaN = the defaults."""

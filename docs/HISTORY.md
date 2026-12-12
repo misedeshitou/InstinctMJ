@@ -58,6 +58,26 @@
   - `edge_jitter` 用 `F.pad(mode="replicate")` 时，torch.compile（inductor）会报错，已经改成手工拼边，编译测试（静态和动态形状）都通过。
   - 三阶段冒烟（`ACP_PLANB=1` + 三个开关全开）：S1 20 轮 → S2 40 轮（planner_w1，压缩的 eta 日程）→ S3 60 轮全部跑完（SMOKE_OK）：compile 和 CUDA graph 下的想象路径能跑，`params/env.yaml` 记下了三套传感器的新字段。S3 0.79 it/s，冒烟没有做同配置的关开关对照，训练速度的影响等正式 run 再量。脚本 `/data/miku/runs/instinctmj/debug/20261212_scan_smoke/smoke.sh`。
 - 实验效果：待补（下一步按计划第 6 节：先画梯子 / gap / 梅花桩上的新旧扫描图，统计梯下地面点比例；再用 S1 m50000 做零样本参考跟踪评测）。
+#### 独木桥 / 梅花桩靠速度混过去：脚恢复踩偏扣分、脚落点 miss、限速 0.8（95920f4；分析脚本 3a619c3）
+- 现象（用户 12-12）：beam / stepping_stones 靠加速冲过去，不靠准确落点，训练越久越明显。`scripts/acp/foot_precision.py`（S3ADAPT-EO75，64 回合/格，结果 `runs/instinctmj/eval/foot_precision/s3adapt_eo75`）：过障速度 m1000 0.66 m/s → m3000 约 1.3 → m8000 约 1.7 m/s，beam 上落脚 15 → 8 步，脚到 planner 目标中位 0.19–0.27 m（stones L0 石头边长 0.28 m）。
+- 原因：`ACP_S3_LABEL_NONEG`（2c033c5，本来为手）作用在 9 个接触体上，脚踩在 planner 目标外也从 -1 变 0；`move2goal` 在 beam / stones 上的速度上限是 2.0 m/s。
+- 改动（用户 12-12 定）：① `LABEL_NONEG` 只对手和肘，脚 / 膝 / 骨盆踩偏恢复 -1；② `ACP_S3_FOOT_MISS`（S3 默认开，记在 `commanded_contact_miss` 的参数 `foot_miss` 里，旧 run 不受影响）：gap / beam / stepping_stones / stairs_up / stairs_down（`GoalTile.foot_miss`）上，脚着地那一步离冻结的 planner 落点超过 0.1 m（脚底表面距离，sigmoid 软阈值 1 cm）算一次 miss，和手的 miss 同一项、同一罚分（`ACP_S3_MISS` 5）；每回合第一步不算；日志 `goal/foot_landings`；③ beam / stepping_stones 的 `v_max` 0.8。
+- 验证：单元测试（脚 5 cm 0.007 次、30 cm 1 次、没落地 0；手踩偏 0、脚踩偏负）；从 S3ADAPT m8000 冒烟 40 iter 正常，goal 的 `commanded_contact_label` 0.048 → 约 0.01；`check_stage3` 三项 FAIL 在 751788b 上同样存在。
+- 实验效果：待补（S3FOOT-EO75）。
+
+#### 梯子：出生点 / 目标点放到中线上、正对梯子；横杆 3.0 m、平台 5.0 m 宽（b746ce9）
+- 改动：`build_ladder` 的出生点和目标点 y 都放在梯子中线 ±0.05 m（`LINE_Y_JITTER`），出生 / 目标朝向 = 正对梯子 ±0.05 rad（`LINE_YAW_RANGE`）；横杆长 `LADDER_RUNG_LENGTH` 1.5 → 3.0 m，平台宽 `LADDER_PLATFORM_WIDTH` 2.4 → 5.0 m。倾角、横杆间距、第一根横杆、各级高度都不变。
+- 原因：用户 12-12 在渲染里看到起点 → 终点的连线相对梯子是斜的。9aa5571 只修了过坑的地形，梯子还是 y 各自 ±0.8 m 独立抽、朝向 ±0.4 rad，L0 上连线最多偏离梯子法线约 18°。加宽是用户要求（斜着或偏一点上梯时手脚不会踩出横杆两端）。
+- 开关 / 默认：没有开关（bug fix + 用户定的几何），之后所有 S3 run 都用。复现之前的 run 用之前的提交。
+- 验证：`check_goal_terrains` 190 个 tile 全部通过。`check_stage3 --task Instinct-ACP-Stage3-RP1-v1`：参考 tile 和训练场不重叠 OK；梯子子目标课程项在默认关时报 FAIL（e5dd767 起课程默认关，检查脚本按开着写），设 `ACP_S3_LADDER_GOAL=1` 通过；retention / 课程重置两项在改动前的 e5dd767 上同样 FAIL（检查脚本没跟上地形自适应和 20 s 回合），不是本次引入。
+- 实验效果：待补（S3LADW-EO75）。
+
+#### 梯子子目标课程 ACP_S3_LADDER_GOAL 默认关（本提交）
+- 改动：`goal.py` 的 `ladder_goal_enabled()` 在变量没设时返回 False。Stage 3 梯子的训练目标一律是平台上的终点，和 eval 一样。
+- 原因：S3 里 goal-ladder 在头 1000 iter 塌掉。课程开着时 ladder 的 success_ema 一直约 0，所有梯子 goal env 的目标都钉在最低子目标（梯子中线上 0.99 m 的一个点，没有参考片段在那里结束），渲染里 m1000 的策略往平台边扑，不再一级一级爬。
+- 开关 / 默认：`ACP_S3_LADDER_GOAL` 默认关；`on` / `1` 恢复子目标课程（12-12 之前启动的 run 都是开着的，复现它们要设 `ACP_S3_LADDER_GOAL=1`）。
+- 验证：LGOAL A/B（12-12，5090D-17 GPU0 / GPU2，代码 f5ef24e，从 EO75 S2 m10000 起跑 1000 iter，只差这个开关；eval ladder L0/L1/L2，平台终点，每级 100 个 episode，20 s）：S2 起点 34/21/3 %；开：m250 17/9/4，m500 14/3/0，m750 1/2/0，m1000 1/1/4；关：m250 0/0/0，m500 9/3/1，m750 9/10/5，m1000 22/9/10。单个 seed。结果在 `runs/instinctmj/eval/s2exp_g1/lgoal_ab`。
+- 实验效果：待补（新的 S3 run 见训练记录）。
 
 ### 2026-12-11
 
@@ -731,6 +751,22 @@
 - 和 EO75-G1 的差别：扫描模型；S1 有 DC 电机（EO75-G1 的 S1 来自 S2EXP-G1 @5b9298f，没有）；S2 planner 不冻结；S1 30000（EO75 是 50000）。
 - 第一次启动（@589c90f，20:10）S1 第 500 次迭代 OOM：池化时想象里每条子射线单独投射，(B, K × 9) 的中间张量留在 compile 后的 CUDA graph pool 里；三个开关全关时 4096 env 不 OOM。修复 `a8fd9d4`（投射、retry、取最高点合进一个 custom op，分块投射；parity 与 f81015d 相同）。S1 速度 1.3 it/s（全关 1.9 it/s）。
 - 固定 worktree `/data/miku/work/InstinctMJ-SCAN-G1` @a8fd9d4；脚本 `/data/miku/work/scan_g1.sh`；日志 `runs/instinctmj/pipelines/SCAN-G1/pipeline.log`、`runs/launch/SCAN-G1.log`；实验名 `rp1AcpTrackV1_SCAN-G1` → `rp1AcpStage2V1_SCAN-G1` → `rp1AcpStage3V1_SCAN-G1`；预训练输出 `runs/instinctmj/eval/scan_g1_pretrain/`。
+#### S3FOOT-EO75（12-12 起，5090D-17 GPU2）
+- 代码：b447488（worktree `/data/miku/work/InstinctMJ-S3FOOT-G1`，脚本 `/data/miku/work/s3foot_eo75.sh`）；开关全用默认（= S3LADW-EO75 + 脚恢复踩偏扣分 + `ACP_S3_FOOT_MISS` + beam / stones 限速 0.8）；从 EO75 S2 m10000 起，S3 10000 iter。
+- 验证什么：beam / stepping_stones 的过障速度、落点（`foot_precision`）和成功率，和 S3ADAPT-EO75 / S3LADW-EO75 同期 checkpoint 对比；楼梯 / gap 是否受影响。
+- 结果：待补。
+
+#### S3LADW-EO75（12-12 23:4x 起，5090D-17 GPU0）
+- 代码：b746ce9（worktree `/data/miku/work/InstinctMJ-S3LADW-G1`，脚本 `/data/miku/work/s3ladw_eo75.sh`）；开关全用默认（梯子子目标课程关、梯子正对 + 加宽）；从 EO75 S2 m10000 起，S3 10000 iter。
+- 之前的 S3LGOFF-EO75 用户 12-12 23:2x 要求停掉，停在 it 3481（`model_3481.pt`）。它的梯子 eval（L0/L1/L2）：m1000 24/20/14 %，m2000 0/2/0 %；m1000 成功的样子是冲上去胸口压到平台边、手撑平台、抬膝翻上去，m2000 胸口压在边上抬不了膝（渲染 `eval/s2exp_g1/s3lgoff_ladder_L0`）。
+- 验证什么：梯子正对 + 加宽之后，ladder 在 it 1000–2000 之间还会不会塌。
+- 结果：待补。
+
+#### S3LGOFF-EO75 + LGOAL A/B（12-12，5090D-17）
+- LGOAL A/B（21:24 / 21:28 起，GPU2 / GPU0，worktree `/data/miku/work/InstinctMJ-S3ADAPT-G1` @f5ef24e，脚本 `/data/miku/work/lgoal_ab.sh`）：`rp1AcpStage3V1_LGOAL-{on,off}`，从 EO75 S2 m10000 起 1000 iter、每 250 存，只差 `ACP_S3_LADDER_GOAL`。ladder L0/L1/L2（平台终点、100 eps、20 s）：S2 起点 34/21/3 %；开 m1000 1/1/4 %（m750 已 1/2/0）；关 m1000 22/9/10 %（m250 0/0/0 后回升）。结论：子目标课程开着时 L0 塌掉，改成默认关（e5dd767）。结果 `runs/instinctmj/eval/s2exp_g1/lgoal_ab`。
+- S3ADAPT-EO75 用户 12-12 21:28 要求提前结束，停在 it 8171（`model_8171.pt`，最后一个整千 m8000），给 A/B 腾卡。
+- `rp1AcpStage3V1_S3LGOFF-EO75`（22:10 起，GPU0，worktree `/data/miku/work/InstinctMJ-S3LGOFF-G1` @e5dd767，脚本 `/data/miku/work/s3lgoff_eo75.sh`）：= S3ADAPT-EO75 + 梯子子目标课程关（新默认），从 EO75 S2 m10000 起 10000 iter，开关全用默认。
+- 验证什么：关掉课程后 ladder 能否在整个 S3 里保持 / 提升，其他地形是否受影响（和 S3ADAPT-EO75 的同期 checkpoint 对比）。
 - 结果：待补。
 
 #### S3ARM：binscw / EO75 的 S3 加手臂接触改动的对比（12-12 14:08 起，5090D-17 GPU0 / GPU1）

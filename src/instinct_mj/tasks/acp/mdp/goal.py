@@ -75,11 +75,14 @@ def arm_posture_weight(default: float = ARM_POSTURE_WEIGHT) -> float:
 
 
 def ladder_goal_enabled() -> bool:
-    """Whether the ladder terrain's per-env goal-height curriculum is active (``ACP_S3_LADDER_GOAL``; default on). off / 0 restores the old
-    goal (always the platform at the top of the climb, every level); see :class:`AcpStage3GoalCommand`."""
+    """Whether the ladder terrain's per-env goal-height curriculum is active (``ACP_S3_LADDER_GOAL``; default OFF since 2026-12-12, user, after the
+    LGOAL A/B: with it on, the ladder success_ema stays ~0, so every ladder goal env trains toward the lowest sub-goal (a point on the ladder at
+    0.99 m that no reference clip ends at) and goal-ladder L0 falls from 34 % (S2 start) to 1 % by S3 it 750; with it off L0 dips and recovers to
+    22 % at it 1000). Off: the goal is always the platform at the top of the climb, every level; on / 1 restores the sub-goal curriculum (the
+    default of the runs started before 2026-12-12); see :class:`AcpStage3GoalCommand`."""
     raw = os.environ.get("ACP_S3_LADDER_GOAL", "").strip().lower()
     if raw == "":
-        return True
+        return False
     if raw in ("off", "0", "false", "no"):
         return False
     if raw in ("on", "1", "true", "yes"):
@@ -885,12 +888,15 @@ def goal_fall(
 ) -> torch.Tensor:
     """ACP-unspecified fall of a goal env: the pelvis is below the lowest walkable surface of the tile (``fall_margin``), or, on the foot
     terrains, its projected gravity is further than ``tilt_threshold`` from upright (as ``base_pg_too_far``) or it is lower than
-    ``clearance_threshold`` above the surface under it."""
+    ``clearance_threshold`` above the surface under it, or (tiles with ``GoalTile.fall_floor``, the ladder: 2026-12-13) it is lower than
+    ``fall_floor`` above the floor of the tile."""
     from .observations import SCAN_NUM_X, SCAN_NUM_Y, _scan_height
 
     term = _goal_term(env, command_name)
     z = term.base_pos_w[:, 2]
-    below = z < term.tables.z_low[term.tile_id] + term.tables.origin[term.tile_id][:, 2] - fall_margin
+    floor = term.tables.z_low[term.tile_id] + term.tables.origin[term.tile_id][:, 2]
+    below = z < floor - fall_margin
+    below = below | (z < floor + term.tables.fall_floor[term.tile_id])  # NaN (no fall_floor): False
     pg = quat_apply_inverse(term.base_quat_w, term.robot.data.gravity_vec_w)
     tilt = (pg - torch.tensor([0.0, 0.0, -1.0], device=pg.device)).norm(dim=-1) > tilt_threshold
     clearance = _scan_height(env, scan_sensor, 0.0)[:, SCAN_NUM_Y // 2, SCAN_NUM_X // 2]  # pelvis z - surface under the pelvis

@@ -319,6 +319,18 @@ class ACPRunnerCfg:
     epochs x due samples / (steps x batch) when that is below ``planner_burst_new_frac``), so a burst does not overfit a few small tiles.
     With bursts on, the goal tiles evict their oldest episode (FIFO, user 2026-12-11 option b) instead of the worst-quality one: every
     successful goal episode is kept and counted, and the due tiles hold the controller's latest behaviour."""
+    planner_burst_period: int = 0
+    """> 0 (2026-12-13, user: Stage 2 after both annealings, "S2-B"): periodic bursts instead of the goal-tile trigger. The planner is frozen
+    except for a burst of ``planner_burst_steps`` optimizer steps every ``planner_burst_period`` iterations, the first one
+    ``planner_burst_period`` iterations after ``planner_update_start_iter`` (the controller adapts first, then the planner). The burst
+    samples the whole planner replay (plus ``planner_pretrain_frac`` of ``planner_pretrain_replay``). 0 = off (default)."""
+    save_replays_on_finish: bool = False
+    """2026-12-13 (user: reproducibility): when ``learn`` ends (last iteration or a stop request), save the transition replay
+    (``<log_dir>/replay_<it>_transitions.pt``) and the planner replay (``replay_<it>_planner.pt``: the reference rings in the format of
+    ``load_saved_replay`` / ``planner_pretrain_replay``, plus the goal tiles). Default False."""
+    transition_replay_init: str = ""
+    """A ``replay_<it>_transitions.pt`` of ``save_replays_on_finish``: copied into the transition replay before the warmup collection (same
+    ``buffer_steps``, number of envs and fields required). "" = off (default)."""
     # ---- official HybridRobotics/supermimic: the remaining parameters ----
     wm_nominal: str = "0.01,0.02,0.1,3.14"
     """Nominal errors of the Bryson loss on the official gencoord loss blocks: root position [m], root rotation [rad] (rotation matrix x sqrt(1/2)), joint position [rad], joint

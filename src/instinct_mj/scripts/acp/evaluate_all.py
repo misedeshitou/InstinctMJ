@@ -1,12 +1,13 @@
 """Obstacle course of an ACP Stage 3 checkpoint: several goal terrains joined end to end into ONE course, crossed in one episode without a reset,
 evaluated over many runs and rendered to video.
 
-Course (default ``--course``): gap -> climb_over -> vault -> beam -> stepping_stones -> stairs_up -> stairs_down -> ladder. Every segment is the
+Course (default ``--course``, 2026-12-12 user): getup -> gap -> climb_over -> stairs_up -> stairs_down -> beam -> stepping_stones -> ladder. Every segment is the
 arena tile (type, level) of ``goal_terrains`` (``--arena-seed`` 0 and difficulty d = level / 9: for the arena types exactly the tile of training;
-vault is not in the training arena, its builder is used as is), cut from its spawn point to its goal point; the goal point of a segment is the
-start point of the next one (the next tile is shifted so that its spawn point lands on it; the surfaces must meet at the same height, which is
-why stairs_down follows stairs_up and the ladder comes last). The first segment gets ``RUN_UP`` m of ground behind the start, the last one
-``TAIL`` m of its own surface behind the goal.
+a type not in the training arena (vault) uses its builder as is), cut from its spawn point to its goal point; the goal point of a segment is the
+start point of the next one (the next tile is shifted, in z too, so that its spawn point lands on it: with different levels, e.g. stairs_down
+of a higher level than stairs_up, the rest of the course ends up higher / lower than the start; fall heights move with their tile). The first segment gets ``RUN_UP`` m of ground behind the start, the last one
+``TAIL`` m of its own surface behind the goal. getup keeps its tile flags: the robot is dropped lying (face up or down, as in training) whenever
+it is reset to the start of the getup segment, and passes it by standing up at the goal (0 m away at level 0, 2.5 m at level 9).
 
 Run: the robot starts at the course start (the reset of training: heading +-0.4 rad, joints +-0.2 rad around the default pose) with the goal of
 segment 0; when the pelvis is within ``--xy-tol`` horizontally and ``--z-tol`` vertically of the segment's goal (eval_goal's reach test) the
@@ -41,7 +42,7 @@ import argparse
 import ctypes
 import os
 
-DEFAULT_COURSE = "gap,climb_over,vault,beam,stepping_stones,stairs_up,stairs_down,ladder"
+DEFAULT_COURSE = "getup,gap,climb_over,stairs_up,stairs_down,beam,stepping_stones,ladder"
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("checkpoint")
@@ -154,9 +155,8 @@ def build_course(names: list[str], levels: list[int], seed: int) -> tuple[list[B
         tile = all_tiles[name][level]
         sp, gl = np.array(tile.spawn[0].center), np.array(tile.goal[0].center)
         shift = cursor - sp
-        if abs(shift[2]) > 1e-6:
-            prev = segs[-1]["name"] if segs else "start"
-            raise SystemExit(f"course: {name} starts at surface height {sp[2]:.2f} m but {prev} ends at {cursor[2]:.2f} m (the surfaces must meet)")
+        if abs(cursor[2] - sp[2]) > 1e-6 and segs:  # e.g. stairs_down of a higher level than stairs_up: the tile is moved up / down to meet
+            print(f"course: {name} (level {level}) moved by {shift[2]:+.2f} m in z to start where {segs[-1]['name']} ends ({cursor[2]:.2f} m)")
         lo, hi = sp[0] - (0.0 if i == 0 else JOIN), gl[0] + (TAIL if i == len(names) - 1 else JOIN)
         if i == 0:  # run-up: flat ground behind the start, the tile's own ground may be shorter
             boxes.append(block(cursor[0] - RUN_UP, cursor[0] + JOIN, -HY, HY, cursor[2] - 1.0, cursor[2]))
@@ -177,7 +177,8 @@ def build_course(names: list[str], levels: list[int], seed: int) -> tuple[list[B
 def course_arena(scene, boxes: list[Box], segs: list[dict]) -> None:
     """Replace the arena of the (not yet built) scene cfg by the course: one terrain type whose level-0 tile holds all the boxes and whose level k
     (k < number of segments) carries the flags (fall height, foot terrain, ...) of segment k and, as its spawn / goal patches, the start / goal of
-    segment k (in the frame of tile k: ``reset_goal_envs`` on level k spawns the robot at the start of segment k, ``--on-timeout reset``); the env
+    segment k (in the frame of tile k: ``reset_goal_envs`` on level k spawns the robot at the start of segment k, ``--on-timeout reset``; lying on
+    the getup segment); the env
     switches the level with the segment."""
     arena_cfg = dataclasses.replace(scene.arena_cfg, types=("gap",))
     arena = GoalArena(arena_cfg, reference_bounds=scene.reference_bounds)
@@ -189,7 +190,7 @@ def course_arena(scene, boxes: list[Box], segs: list[dict]) -> None:
         start, goal = np.array(s["start"]) - off, np.array(s["goal"]) - off
         tiles.append(dataclasses.replace(
             t, boxes=boxes if k == 0 else [], spawn=[Patch(tuple(start), (0.05, 0.1))], goal=[Patch(tuple(goal), (0.01, 0.01))],
-            z_low=t.z_low + s["z_shift"], face=0.0, heading_any=False, getup=False, lying=False, params=copy.copy(t.params),
+            z_low=t.z_low + s["z_shift"], face=0.0, heading_any=False, getup=t.getup, lying=t.lying, params=copy.copy(t.params),
         ))  # fmt: skip
     arena.tiles = [tiles]
     scene.arena_cfg, scene.arena = arena_cfg, arena
@@ -203,8 +204,8 @@ def main() -> None:
     noise = args.noise if args.noise is not None else (0.0 if paper else 0.1)
     names = [n.strip() for n in args.course.split(",") if n.strip()]
     for n in names:
-        if n not in TERRAIN_TYPES or n in REMOVED_TYPES or n == "getup":
-            raise SystemExit(f"course: unknown, removed or unusable terrain type {n!r} (types {TERRAIN_TYPES}, removed {REMOVED_TYPES}, no getup)")
+        if n not in TERRAIN_TYPES or n in REMOVED_TYPES:
+            raise SystemExit(f"course: unknown or removed terrain type {n!r} (types {TERRAIN_TYPES}, removed {REMOVED_TYPES})")
     over = {}
     for item in filter(None, (x.strip() for x in args.levels.split(","))):
         n, lv = item.rsplit(":", 1)
