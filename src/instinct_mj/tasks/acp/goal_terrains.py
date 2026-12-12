@@ -381,8 +381,12 @@ def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:
 LADDER_EDGE = 0.02
 """The platform face is this far behind the rung line at the platform height: the platform top is level with the top rung and starts right
 behind it (G1 ladder_climbing data, every clip: face 0.00 - 0.02 m behind the top rung centre, the rung radius)."""
-LADDER_RUNG_LENGTH = 1.50
-"""Rung length [m] (G1 ladder_climbing: every clip 1.50 m; within the paper's 1 - 2 m). No side rails (none in the G1 data, the hands hold the rungs)."""
+LADDER_RUNG_LENGTH = 3.00
+"""Rung length [m]. 2026-12-12 (user): widened from the data's 1.50 m (G1 ladder_climbing, every clip; the paper's 1 - 2 m) to 3.00 m, together
+with the platform (``LADDER_PLATFORM_WIDTH``), so that a lateral offset or yaw on the way up does not run the hands / feet off the rung ends.
+No side rails (none in the G1 data, the hands hold the rungs)."""
+LADDER_PLATFORM_WIDTH = 5.00
+"""Width (y) of the platform behind the ladder [m]; 2026-12-12 (user): 2.40 -> 5.00 m (the tile is 6 m wide)."""
 LADDER_RUNGS_LEVEL0 = 6
 """Rungs of the level-0 ladder; every level adds one (level 9: 15). The difficulty is the climb only (2026-12-02, user): the same ladder at every
 level (inclination, rung distance, first rung), more rungs and a higher platform."""
@@ -408,7 +412,9 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     46 - 68 deg, rung distance 0.22 - 0.27 m, 1.50 m rungs, lowest rung 0.22 m, platform level with the top rung; the two top-out clips climb 6 - 7
     rungs onto a 1.26 - 1.35 m platform, the eight long climbs reach the feet to 2.96 - 3.77 m without topping out). Level ``l`` (d = l / 9) has
     ``LADDER_RUNGS_LEVEL0 + l`` rungs (6 ... 15), everything else is the same at every level (2026-12-02, user: the difficulty is the climb only):
-    ``LADDER_INCLINATION_DEG`` 50 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung.
+    ``LADDER_INCLINATION_DEG`` 50 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung,
+    rungs ``LADDER_RUNG_LENGTH`` 3.00 m and the platform ``LADDER_PLATFORM_WIDTH`` 5.00 m wide (2026-12-12, user; were 1.50 / 2.40 m); spawn and goal
+    on the centre line, facing the ladder (``LINE_Y_JITTER``, ``LINE_YAW_RANGE``).
     Platform height 0.22 + (n - 1) x 0.192 m: 1.18 m (6 rungs) ... 2.90 m (15 rungs). The rungs are 4 cm square boxes (the data: 2 cm radius
     cylinders; the arena has boxes only). ``rng`` is not used."""
     del rng
@@ -420,12 +426,15 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     x_b = x_t - height / math.tan(theta)
     top_len = height / math.sin(theta)  # along the ladder, floor -> top rung
     u = np.array([math.cos(theta), math.sin(theta)])
-    boxes = [slab(-HX, HX), block(x_t + LADDER_EDGE, x_t + LADDER_EDGE + 3.5, -1.2, 1.2, 0.0, height)]
+    boxes = [slab(-HX, HX), block(x_t + LADDER_EDGE, x_t + LADDER_EDGE + 3.5, -LADDER_PLATFORM_WIDTH / 2, LADDER_PLATFORM_WIDTH / 2, 0.0, height)]
     for k in range(n):  # rungs 4 cm square, downwards from the top rung at the platform height
         c = np.array([x_b, 0.0]) + u * (top_len - k * pitch)
         boxes.append(Box(np.array([c[0], 0.0, c[1]]), np.array([0.02, length / 2, 0.02])))
-    return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, 0.8))], [Patch((x_t + 1.8, 0.0, height), (0.9, 0.8))], foot=False,
-                    stumble=False, slip=False, heading_any=False,
+    # spawn and goal on the ladder's centre line (+- LINE_Y_JITTER), headings = straight at the ladder (+- LINE_YAW_RANGE); 2026-12-12 (user, bug
+    # fix as 9aa5571 for the pit crossings): before, both y were drawn +-0.8 m independently and the heading +-0.4 rad, so the robot often
+    # reached the ladder at an angle (spawn -> goal line up to ~18 deg off the ladder normal at level 0)
+    return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, LINE_Y_JITTER))], [Patch((x_t + 1.8, 0.0, height), (0.9, LINE_Y_JITTER))], foot=False,
+                    stumble=False, slip=False, heading_any=False, yaw_range=LINE_YAW_RANGE,
                     params=dict(height=height, inclination_deg=LADDER_INCLINATION_DEG, rung_distance=pitch, rung_length=length, rungs=n,
                                 first_rung=height - (n - 1) * pitch * math.sin(theta), edge=LADDER_EDGE))  # fmt: skip
 
