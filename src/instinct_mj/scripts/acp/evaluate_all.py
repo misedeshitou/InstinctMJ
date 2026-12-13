@@ -23,7 +23,7 @@ Modes as eval_goal: ``paper`` = the Play cfg (no randomization / observation noi
 cfg plus Gaussian action noise ``--noise`` (default 0.1).
 
 Output (``--out`` dir): ``summary.json`` (course layout, per run the result of every segment, per segment: attempted / passed / pass rate given
-attempted / pass rate of all runs / median time / timeouts / falls) and ``--render`` videos ``run<k>_<passed>of<n>.mp4`` of the first runs: side
+attempted / pass rate of all runs / median time / timeouts / falls) and ``--render`` videos ``run<k>_<passed>of<n>.mp4`` of the first runs (``--render-best``: of the best runs): side
 view following the pelvis, the current goal (green sphere at pelvis height, reach radius on the ground), the later goals (grey), a text box with the
 segment / its time / the total time / the goal distance and the results so far, the planner's target contact points (translucent spheres: feet
 blue, hands orange, knees purple, elbows yellow, pelvis cyan) and the actual robot-terrain contacts (small red spheres; ``--no-contacts`` hides
@@ -58,6 +58,8 @@ parser.add_argument("--on-fall", default="reset", choices=("reset", "stop"),
                     help="after a fall: reset the robot to the next segment's start (default), or end the run")
 parser.add_argument("--episodes", type=int, default=32, help="course runs (one env each)")
 parser.add_argument("--render", type=int, default=2, help="render the first this many runs (0: none)")
+parser.add_argument("--render-best", action="store_true",
+                    help="record every run and render the --render best ones (most segments passed, then most cleared in a row) instead of the first ones")
 parser.add_argument("--arena-seed", type=int, default=0)
 parser.add_argument("--xy-tol", type=float, default=0.5)
 parser.add_argument("--z-tol", type=float, default=0.1)
@@ -276,7 +278,7 @@ def main() -> None:
     seg_t0 = torch.zeros(N, dtype=torch.long, device=device)
     alive = torch.ones(N, dtype=torch.bool, device=device)
     result = [[None] * S for _ in range(N)]  # per run, per segment: dict(outcome=passed|timeout|fall, time_s, ended_by) or None (not attempted)
-    R = min(args.render, N)
+    R = (N if args.render_best else min(args.render, N)) if args.render > 0 else 0  # runs recorded
     rec = [dict(qpos=[], plan=[], seg=[], seg_t=[], dist=[], reset_at=[]) for _ in range(R)]
     q0 = env.sim.data.qpos.clone().cpu().numpy()
     for i in range(R):
@@ -416,7 +418,11 @@ def main() -> None:
         json.dump(dict(checkpoint=os.path.abspath(args.checkpoint), task=args.task, args=vars(args), action_noise=noise, course=layout,
                        complete=complete / N, cleared_in_row_mean=float(np.mean(cleared)), per_segment=per_seg, runs=runs), f, indent=1)  # fmt: skip
     if R:
-        render(env, segs, goals_w.cpu().numpy(), rec, runs[:R], dt)
+        pick = list(range(R))
+        if args.render_best:  # the best runs; ties: the lower run index
+            pick = sorted(range(N), key=lambda e: (-n_passed[e], -cleared[e], e))[: min(args.render, N)]
+            print("render-best runs: " + ", ".join(f"{e} ({n_passed[e]}/{S})" for e in pick))
+        render(env, segs, goals_w.cpu().numpy(), [rec[e] for e in pick], [runs[e] for e in pick], dt)
     print(f"wrote {args.out}")
 
 
