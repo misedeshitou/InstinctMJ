@@ -39,6 +39,12 @@
 - 改动：`GoalTile.fall_floor`：骨盆低于 tile 地面 + 这个高度就算 `goal_fall`（env 的 `goal_mdp.goal_fall` 和 imagination 的 `goal_termination` 软 / 硬都改）。梯子默认 0.45 m（G1 梯子 / 攀爬片段骨盆最低 0.68 m）；`ACP_S3_LADDER_FALL=0` 恢复。
 - 验证：`check_stage3` goal fall 0/85 不一致；S3LADW m3000 用新代码评梯子 L0：fall .517（原 0）。
 
+#### planner replay 从存档恢复 planner_replay_init（56606fc；g1_scan_reconstract 合并 13c9513）
+- 改动：`planner_replay_init`（默认空=关）：learn 开始、warmup 之前，把 `save_replays_on_finish` 存的 `replay_<it>_planner.pt`（参考 ring、plain ring、goal tile）装进空的 planner replay；要求数据集（组、片段）和 plan-B 标签开关一致。`save_replays` 现在也存每个 ring 的写指针，恢复后接着原来的覆盖顺序（旧存档没有指针：满 ring 从 0 开始覆盖）。burst 计数（`burst_pending`）不存，从 0 开始。
+- 原因：用户 12-13：S3 续训超过原预算时不要把 planner replay 清空重攒（SCAN-G1 S3-c 到 5000 时约 36 万条，3500 多 iter 才攒起来）；S3 也可以从 S2 的 replay 起步。
+- 限制：S2 的转移 replay 字段和 S3 不同（S3 多 `tile`、`contact_prev`、`stumble`、`frz_sv` 和 goal env 掩码），不能用 `transition_replay_init` 装进 S3；只有同阶段续训能恢复转移 replay。
+- 验证：离线把 S3C-G1 的 replay_5000_planner（287637 参考 + 84133 goal）和 SCAN S2 的 replay_10000_planner（340000 参考，command 标签）装回，条数一致、能采样；冒烟（`runs/instinctmj/debug/20261213_replay_init/smoke.sh`，5090D-17 GPU0）：SCAN S2 m10000 + S2 planner replay 起 S3 10 iter，再从 model_10 带两种 replay 续训到 15，SMOKE_OK。
+
 #### 周期 planner burst + replay 存档（9c19bec）
 - 改动：`planner_burst_period`（默认 0 关）：planner 除了每 period 次迭代一次 `planner_burst_steps` 步的 burst 之外冻结，第一次在 `planner_update_start_iter` + period（先控制器、后规划器），batch 从整个 planner replay 抽（加 `planner_pretrain_frac` 的预训练 replay）；给 S2 用（S2 没有 goal tile，原来的 burst 触发不了）。`save_replays_on_finish`：learn 结束（或 SIGTERM）时存转移 replay（`replay_<it>_transitions.pt`，2048 env 约 3.4 GB）和 planner replay（`replay_<it>_planner.pt`，参考分区是 `load_saved_replay` 格式，可直接当 `planner_pretrain_replay`）；`transition_replay_init`：从存档恢复转移 replay。
 - 验证：从 EO75 S2 m7000 冒烟（period 10、steps 20、command 标签、25 % 预训练 replay），7019 / 7029 burst，7030 存档，第二段从存档恢复两种 replay 训到 7035。
@@ -750,6 +756,8 @@
 - 用户 12-13：SCAN-G1 S1 之后的 S2 / S3 按 S2-B + S3-c 配置，S3 跑 5000。g1_scan_reconstract 合并 acp_origin_reconstruct_g1 @9c19bec（5692d81，只有 HISTORY 冲突）；合并后 S2-B / S3-c 冒烟各 10 iter 通过。
 - S1 仍在旧 worktree `InstinctMJ-SCAN-G1` @a8fd9d4 跑完（原 `scan_g1.sh` 外层脚本已停，训练进程保留）；之后的 collect + planner 预训练 + S2 + S3 在 worktree `/data/miku/work/InstinctMJ-SCAN-G1-S2B` @5692d81，脚本 `/data/miku/work/scan_g1_s2b.sh`，日志 `runs/launch/SCAN-G1-S2B.log`。
 - S2：`rp1AcpStage2V1_SCAN-G1-S2B` 10000（退火默认；planner 冻结到 7000，之后每 300 次 burst 200 步，command 标签，25 % scan 预训练 replay，每 1000 存）；S3：`rp1AcpStage3V1_SCAN-G1-S3C` 5000（planner 从 2000 开始更新，每 500 存）。结束时存 replay。评测 `eval/scan_g1_s2b`。
+- 12-13 用户：S3 预算加到 10000。外层脚本 `scan_g1_s2b.sh` 在 S3-c it≈4420 时停掉（训练进程保留，避免它的评测和续训抢 GPU1）；`/data/miku/work/scan_g1_s3r10k.sh`（worktree `InstinctMJ-SCAN-G1-S3R` @13c9513，日志 `runs/launch/SCAN-G1-S3R.log`）等 5000 结束后从 model_5000 带存档的 planner + 转移 replay 续训到 10000（设置不变），再跑原脚本的评测（S2 m7000–10000 L0，S3 m1000–10000 L0–2，`eval/scan_g1_s2b`）。
+- 12-13 用户：SCAN-G1 S3-d：从 S2-B m10000 + S2 的 planner replay（34 万参考样本，command 标签）起 S3，`planner_update_start_iter 3000`，共 8000，其余同 S3-c；转移 replay 和 S3-c 一样由 warmup 收集（S2 存档格式不合）。`rp1AcpStage3V1_SCAN-G1-S3D3K`，worktree `InstinctMJ-SCAN-G1-S3D3K` @13c9513，脚本 `/data/miku/work/scan_g1_s3d3k.sh`，5090D-17 GPU0，评测 `eval/scan_g1_s3d3k`（m1000–8000 梯子 L0–2）。结果：待补。
 - 结果：待补。
 
 #### S3FOOT-EO75（12-12 起，5090D-17 GPU2）
