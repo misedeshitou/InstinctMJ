@@ -832,13 +832,14 @@ class ACPRunner:
             from instinct_mj.tasks.acp import planb
 
             rp = self.replay
-            rings = [dict(type=int(tt), tile=int(tile), data={k: v[: len(r)].cpu() for k, v in r.data.items()})
+            rings = [dict(type=int(tt), tile=int(tile), data={k: v[: len(r)].cpu() for k, v in r.data.items()}, ptr=int(r.ptr))
                      for tt, d in rp.ref_tiles.items() for tile, r in d.items() if len(r) > 0]
             plain = {k: v[: len(rp.ref)].cpu() for k, v in rp.ref.data.items()} if len(rp.ref) > 0 else None  # (samples without a terrain identity)
+            plain_ptr = int(rp.ref.ptr) if len(rp.ref) > 0 else 0
             goal = [dict(type=int(tt), tile=int(tile), data={k: v.cpu() for k, v in t.data.items()}, quality=list(t.quality), sizes=list(t.sizes))
                     for tt, d in rp.tiles.items() for tile, t in d.items() if t.total > 0]
             torch.save(dict(group_names=list(self.group_names), group_datasets={g: sorted(v) for g, v in self.group_datasets.items()},
-                            clip_names=list(self.clip_names), rings=rings, plain_ring=plain, goal_tiles=goal, planb=planb.config(),
+                            clip_names=list(self.clip_names), rings=rings, plain_ring=plain, plain_ptr=plain_ptr, goal_tiles=goal, planb=planb.config(),
                             labels=self.cfg["planner_label_source"], it=self.it), prefix + "_planner.pt")
             msg += f"; planner: {rp.ref_size} reference + {rp.goal_size} goal samples -> {prefix}_planner.pt"
         print(msg, flush=True)
@@ -854,6 +855,46 @@ class ACPRunner:
             b.data[k].copy_(v.to(b.data[k].device))
         b.ptr, b.size = int(saved["ptr"]), int(saved["size"])
         print(f"[replays] transitions restored from {path}: {b.size} x {b.N} (saved at it {saved.get('it')})", flush=True)
+
+    def load_planner_replay(self, path: str) -> None:
+        """``planner_replay_init``: fill the empty planner replay with a saved one (``save_replays``: the reference rings, the plain ring and
+        the goal tiles), so that a resumed run (or a Stage 3 started from a Stage 2 checkpoint) continues with the replay it had instead of
+        refilling it from zero. Same dataset (groups, clips) and plan-B label switches required. A ring saved with its write pointer
+        (since 2026-12-13) continues exactly; an older one continues with its oldest samples overwritten first only when its storage order
+        is its age order (it is otherwise slightly off: a ring that had wrapped). The burst counters (``burst_pending``) start from zero."""
+        from instinct_mj.tasks.acp import planb
+
+        from .stage2 import _Tile
+
+        rp = self.replay
+        if rp is None:
+            raise ValueError("planner_replay_init: this run has no planner replay")
+        if len(rp) > 0:
+            raise ValueError(f"planner_replay_init: the planner replay already holds {len(rp)} samples")
+        saved = torch.load(path, map_location="cpu", weights_only=False)
+        if list(saved["group_names"]) != list(self.group_names):
+            raise ValueError(f"{path}: saved groups {saved['group_names']} != the runner's {self.group_names} (another dataset?)")
+        if list(saved.get("clip_names", [])) != list(self.clip_names):
+            diff = sorted(set(saved.get("clip_names", [])) ^ set(self.clip_names))
+            raise ValueError(f"{path}: saved clips differ from the runner's dataset (another dataset version?): {diff[:10]}")
+        planb.check_labels(saved.get("planb"), path)
+        dev = self.device
+        for r in saved["rings"]:
+            rp.add_reference({k: v.to(dev) for k, v in r["data"].items()}, r["type"], r["tile"])
+            ring = rp.ref_tiles[r["type"]][r["tile"]]
+            if r.get("ptr") is not None and len(ring) == ring.capacity == r["data"]["proprio"].shape[0]:
+                ring.ptr = int(r["ptr"])
+        if saved.get("plain_ring") is not None:
+            rp.add_reference({k: v.to(dev) for k, v in saved["plain_ring"].items()})
+            if saved.get("plain_ptr") is not None and len(rp.ref) == rp.ref.capacity == saved["plain_ring"]["proprio"].shape[0]:
+                rp.ref.ptr = int(saved["plain_ptr"])
+        for g in saved.get("goal_tiles", []):
+            t = _Tile()
+            t.data = {k: v.to(dev) for k, v in g["data"].items()}
+            t.quality, t.sizes = list(g["quality"]), list(g["sizes"])
+            rp.tiles.setdefault(g["type"], {})[g["tile"]] = t
+        print(f"[replays] planner replay restored from {path}: {rp.ref_size} reference + {rp.goal_size} goal samples "
+              f"(saved at it {saved.get('it')}, labels {saved.get('labels', '?')}; this run labels {self.cfg['planner_label_source']})", flush=True)
 
     def planner_burst(self) -> dict | None:
         """``planner_burst_episodes``: ``planner_burst_steps`` planner steps in one go when a goal tile is due and the last burst is at least
@@ -1820,6 +1861,8 @@ class ACPRunner:
         stats = {"ep_len": [], "term": [], "done": [], "jl_soft": [], "rec_episodes": [], "rec_samples": []}
         if c.get("transition_replay_init", ""):
             self.load_transition_replay(os.path.expanduser(c["transition_replay_init"]))
+        if c.get("planner_replay_init", ""):
+            self.load_planner_replay(os.path.expanduser(c["planner_replay_init"]))
         self.collect(c["warmup_steps"], stats)  # also refills the (unsaved) replay buffer after a resume
         t_start = time.time() - self.wall_offset
         t_log = time.time()
