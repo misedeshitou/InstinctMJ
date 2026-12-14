@@ -31,6 +31,15 @@
 
 ## 一、改动记录
 
+### 2026-12-14
+
+#### Stage 3 梅花桩：左右交替两列，替换 double_stones（dfd6362）
+- 改动：新地形 `stepping_stones` 放在 `double_stones` 原来的位置，进入竞技场；`build_double_stones` 删掉。布局和 G1 分支 `acp_origin_reconstruct_g1` 的 a9252d9 一样，石块尺寸按 RP1 数据取。左右交替两列，第一块在左还是右随机；两列中心距 U(0.24, 0.32) m，两列之间至少留 2 cm。L0→L9：平均步距 0.20→0.50 m；石块 0.30×0.24→0.25×0.18 m（沿前进方向×横向）；石块数 5（L0–3）/ 6（L4–6）/ 7（L7–9）；每块横向扰动 0→±0.03 m；顶面 L0–6 和地面齐平，L7–9 U(±0.03) m。步距模式（`stone_steps`）：L0–2 等距；L3–5 加逐渐变小 / 变大；L6–9 再加长短交替、中间最长。出生点和目标在两列中线上（±0.05 m）。
+- 原因：用户 12-14：梅花桩排成一条线时容易和梁混淆，要按 Stage 2 数据设计。RP1 旧的 double_stones 是左右并排成对的 0.30 m 方石，和数据不一样。`sets/rp1_main/v24` 的 37 条梅花桩片段（`acp_motions_rp1_stepstones_v13`，AMASS KIT / EKUT）都是左右交替：离骨盆路线 |偏移| p25–p75 0.07–0.15 m；石块 0.25×0.18 m；步距中位 0.37 m（p25–p95 0.21–0.51）；每条 6–9 块；石块顶面比平台高 0.02–0.12 m（这里没有照搬，按用户要求齐平，L7–9 ±0.03 m）。
+- 开关 / 默认：没有开关。之前 eval_goal 的 double_stones 成绩没有对应的新地形可比。
+- 验证：`check_goal_terrains` OK；俯视预览在本地 `logs/terrain_preview/stepping_stones_staggered_rp1_20261214.png`。
+- 实验效果：待补。
+
 ### 2026-12-07
 
 #### 删掉共享区全部临时 worktree；worktree 规则
