@@ -33,6 +33,13 @@
 
 ### 2026-12-14
 
+#### 不对称接触标签项 ACP_LABEL_NEG / ACP_LABEL_BODY_W（197f22c）
+- 改动：`track_contact_label` 可选不对称形式（移植 yzq PartyMimic 的 `--label_neg` / `--body_w`，他的 A.73）：每个部位 `w_b · c_b · (f_b − (1 − f_b) · neg_b)` 再对 9 个部位取平均。参考不接触时碰到了罚 `neg_b`（论文是 1），`w_b` 是部位权重。两个变量都是 `<脚>,<其余>`（一个值 = 全部部位）；脚按名字取 `FEET`（脚踝 roll 连杆），不照搬 PartyMimic 的位置顺序（他的脚在第 0、1 位，我们在第 3、4 位）。env 奖励和想象奖励共用 `rewards.contact_label_value`；价值上界（`ACPMDP.max_step_reward`，Vm 和 reset bins 的 G_max）把这一项按最大值 mean(body_w) 算（4,1 / 3,1 时 1.44）。
+- 原因：用户 12-14：平地拖步、不抬脚（上面 gait_diag 的分析：S2 结束时控制器就基本不抬脚）。对称形式下"双脚一直着地"在走路片段上仍是正分（参考 60 % 着地时每只脚 +0.2，完美迈步 +0.6）；neg=4 时变成 −1.0。yzq A.73：Stage 1 落脚次数 / 参考从 0.3–0.6 提到 1.06–1.24，`label_neg 4,1` 和 `body_w 3,1` 要一起开（只开 label_neg：0.85–1.09）。
+- 开关 / 默认：`ACP_LABEL_NEG=4,1 ACP_LABEL_BODY_W=3,1`（yzq formal 的值）；不设 = 论文的对称项，和之前逐位一致（(1,1) 时公式相同，单测验证）。建 env 配置时读，记在 `params/env.yaml` 的 `track_contact_label.params`。作用于所有阶段的参考跟踪（S2 / S3 有 `ACP_LABEL_KEEP` 时这一项不退火；S3 只在参考 env 上）。
+- 验证（5090D-17 GPU0，`runs/instinctmj/debug/20261214_label_asym/`）：CPU 单测（(1,1) = 对称项；左脚错碰 −4·3/9，对碰 +3/9，膝错碰 −1/9）；`check_stage3`（64 env，100 步）`track_contact_label` env / 想象差 0（均值 1.96），另外 3 项 FAIL（梯子子目标、retention、课程）12-12 footmiss 冒烟里就有，与本改动无关；S3 从 EO75 S3 m10000 续训 20 iter 正常，Vm 上界 38.0 → 42.4（+5 · 0.444 · dt / (1 − γ) = 4.4）；S1 从头 6 iter（wm-only 2）正常，env.yaml 记下了参数。
+- 实验效果：待补。
+
 #### 平地拖步、不抬脚的分析（gait_diag.py 9ab2ffe；12-14，不改训练代码）
 - 现象（用户 12-14）：平地上走路拖着步子，不抬脚。
 - 工具：`scripts/acp/gait_diag.py`：goal 环境，gap L0（−4.0…−0.8 m）/ climb_over L0（−3.0…−0.9 m）的平地段，每格 64 回合；统计每米步数、单脚离地时间占比、每步抬脚高度（踝连杆离地后最高点 − 离地时高度）、着地时滑动占比、每次离地时 planner 目标离脚的水平距离。结果 `runs/instinctmj/debug/20261214_gait/`。
