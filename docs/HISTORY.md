@@ -786,6 +786,13 @@
 
 ## 二、训练 / 评测记录
 
+#### LBLASYM-G1：不对称接触标签项从 S1 起 + 对照（2026-12-14，5090D-17 GPU0 / GPU1）
+- 代码：3138cdb（worktree `/data/miku/work/InstinctMJ-LBLASYM-G1`，脚本 `/data/miku/work/lblasym_g1.sh lbl|ctrl`）；数据：sets/g1_main/v10；开关：lbl 组 `ACP_LABEL_NEG=4,1 ACP_LABEL_BODY_W=3,1`，ctrl 组不设；迭代：S1 从头 8000 / S2 10000 / S3 6000（用户定）
+- 流程：S1 → 用本组 S1 m8000 重新 collect（command 标签）+ 预训练 planner（`exp/LBLASYM-G1/pretrain/<arm>/`）→ S2（planner 冻结到 7000，之后 S2-B burst + 25 % 本组预训练 replay）→ S3-c（planner 从 2000 更新）；之后 gait_diag / evaluate_all / eval_goal L0–3 自动跑。冒烟（`runs/instinctmj/debug/20261214_lblasym_smoke/`）S1 / collect / 预训练 / S2 burst / S3 都通过。
+- 验证什么：不对称标签能不能让平地抬脚（gait_diag 抬脚高度、每米步数）并且不伤各地形成功率；对照 ctrl 同流程同数据。
+- 结果：待补
+- 结论 / 后续：待补
+- 产物：服务器 `runs/instinctmj/exp/LBLASYM-G1/`
 #### S2B-G1：S2 后半段周期交替更新 + S3 推迟 planner（12-13 03:04 起，5090D-17 GPU0 / GPU2）
 - 原因（用户 12-13）：S2 里 planner 一直冻结，控制器只贴合 `planner_s50`，进 S3 后 planner 一变梯子就掉（交换实验 .59 → .18）。S2 两个退火结束后改成交替更新，让控制器在 S2 里就适应会变的 planner；S3 前 2000 次只更新控制器。
 - 代码：9c19bec（worktree `/data/miku/work/InstinctMJ-S2B-G1`，脚本 `/data/miku/work/s2b_s3c_g1.sh`，日志 `runs/launch/S2B-G1.log`、`runs/instinctmj/pipelines/S2B-G1/`）。
