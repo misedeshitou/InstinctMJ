@@ -54,6 +54,7 @@ import instinct_mj.tasks  # noqa: F401  (registers the tasks)
 from instinct_mj.rl import InstinctRlVecEnvWrapper
 from instinct_mj.tasks.acp.goal_terrains import BUILDERS, NUM_LEVELS, GoalArena, arena_draw_order, select_eval_types
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls
+from instinct_mj.scripts.acp.exp_paths import eval_dir, find_exp  # noqa: E402
 
 GOAL_COMMAND = "acp_goal"
 ILLEGAL_RESET = "illegal_reset_contact"
@@ -113,7 +114,8 @@ def main() -> None:
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0 in paper mode, 0.1 in robust mode)")
     parser.add_argument("--max-retries", type=int, default=3, help="re-queues of an episode ended by illegal_reset_contact")
     parser.add_argument("--seed", type=int, default=0, help="torch seed (spawn / goal sampling, reset and action noise)")
-    parser.add_argument("--out", default=None)
+    parser.add_argument("--out", default=None, help="json path (default: exp/<E>/eval/<slot>_m<N>/terrain/<mode>_seed<arena>.json when the "
+                        "checkpoint is in an experiment, else eval_goal_<N>_<mode>_seed<arena>.json next to it)")
     args = parser.parse_args()
     paper = args.mode == "paper"
     device = "cuda:0"
@@ -298,6 +300,8 @@ def main() -> None:
     print(f"{steps} steps in {time.time() - t0:.0f} s; peak GPU memory allocated by torch: {torch.cuda.max_memory_allocated() / 2**30:.2f} GB")
 
     out = args.out
+    if out is None and find_exp(args.checkpoint) is not None:
+        out = os.path.join(eval_dir(args.checkpoint, "terrain"), f"{args.mode}_seed{args.arena_seed}.json")
     if out is None:
         it = re.search(r"model_(\d+)\.pt$", args.checkpoint)
         out = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), f"eval_goal_{it.group(1) if it else 'x'}_{args.mode}_seed{args.arena_seed}.json")

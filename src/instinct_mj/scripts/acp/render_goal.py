@@ -12,7 +12,7 @@ failure termination, as eval_goal) and the terminations that fired (the last fra
 
     python -m instinct_mj.scripts.acp.render_goal <run>/model_<it>.pt --cells stairs_up:3,ladder:0 [--episodes 2] [--mode paper] --out <dir> --gpu 0
 
-Writes ``<out>/<type>_L<level>_e<k>_<success|fail>.mp4`` and ``<out>/summary.yaml``. ``--gpu`` is the CUDA index (within CUDA_VISIBLE_DEVICES if set).
+Writes ``<out>/[<E>__<slot>_m<N>__goal__]<type>_L<level>_e<k>_<success|fail>.mp4`` and ``<out>/summary.yaml``. ``--gpu`` is the CUDA index (within CUDA_VISIBLE_DEVICES if set).
 """
 
 from __future__ import annotations
@@ -34,10 +34,14 @@ parser.add_argument("--noise", type=float, default=None, help="std of the Gaussi
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--width", type=int, default=960)
 parser.add_argument("--distance", type=float, default=4.0, help="camera distance [m]")
-parser.add_argument("--out", required=True)
+parser.add_argument("--out", default=None, help="output dir (default: exp/<E>/eval/<slot>_m<N>/goal of the checkpoint's experiment, see exp_paths)")
 parser.add_argument("--gpu", type=int, default=0)
 parser.add_argument("--no-contacts", action="store_true", help="do not draw the planner target contact points and the actual contact points")
 args = parser.parse_args()
+from instinct_mj.scripts.acp.exp_paths import eval_dir, video_prefix  # noqa: E402
+
+args.out = eval_dir(args.checkpoint, "goal", args.out)
+VIDEO_PREFIX = video_prefix(args.checkpoint, "goal")
 os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
 
 
@@ -271,7 +275,7 @@ def main() -> None:
         dr.rectangle([8, PH - 50, PW - 8, PH - 10], fill=(0, 110, 0) if o["success"] else (150, 0, 0))
         dr.text((16, PH - 44), msg, fill=(255, 255, 255), font=font)
         frames += [np.asarray(img)] * int(1.5 * 25)
-        name = f"{t}_L{level}_e{k}_{'success' if o['success'] else 'fail'}.mp4"
+        name = f"{VIDEO_PREFIX}{t}_L{level}_e{k}_{'success' if o['success'] else 'fail'}.mp4"
         mediapy.write_video(os.path.join(args.out, name), frames, fps=25, codec="h264", crf=26)
         summary.append(dict(video=name, type=t, level=level, episode=k, **o))
         print(f"{name}: {msg}", flush=True)
