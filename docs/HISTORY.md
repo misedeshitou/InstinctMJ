@@ -767,6 +767,10 @@
 - S2：`rp1AcpStage2V1_SCAN-G1-S2B` 10000（退火默认；planner 冻结到 7000，之后每 300 次 burst 200 步，command 标签，25 % scan 预训练 replay，每 1000 存）；S3：`rp1AcpStage3V1_SCAN-G1-S3C` 5000（planner 从 2000 开始更新，每 500 存）。结束时存 replay。评测 `eval/scan_g1_s2b`。
 - 12-13 用户：S3 预算加到 10000。外层脚本 `scan_g1_s2b.sh` 在 S3-c it≈4420 时停掉（训练进程保留，避免它的评测和续训抢 GPU1）；`/data/miku/work/scan_g1_s3r10k.sh`（worktree `InstinctMJ-SCAN-G1-S3R` @13c9513，日志 `runs/launch/SCAN-G1-S3R.log`）等 5000 结束后从 model_5000 带存档的 planner + 转移 replay 续训到 10000（设置不变），再跑原脚本的评测（S2 m7000–10000 L0，S3 m1000–10000 L0–2，`eval/scan_g1_s2b`）。
 - 12-13 用户：SCAN-G1 S3-d：从 S2-B m10000 + S2 的 planner replay（34 万参考样本，command 标签）起 S3，`planner_update_start_iter 3000`，共 8000，其余同 S3-c；转移 replay 和 S3-c 一样由 warmup 收集（S2 存档格式不合）。`rp1AcpStage3V1_SCAN-G1-S3D3K`，worktree `InstinctMJ-SCAN-G1-S3D3K` @13c9513，脚本 `/data/miku/work/scan_g1_s3d3k.sh`，5090D-17 GPU0，评测 `eval/scan_g1_s3d3k`（m1000–8000 梯子 L0–2）。结果：待补。
+- 12-14 最终效果评测（`scan_final_eval.sh`，5090D-17 GPU0/1；赛道 evaluate_all 64 次 render-best，难度 = 各地形训练到的最高难度（四舍五入 terrain_max_level）；分地形 eval_goal L0–3 paper 100 回合）。对照组是不带 scan 的同一配方 S3C-G1 m5000：
+  - 赛道全程（getup→gap→climb→su→sd→beam→stones→ladder）：SCAN-S3C m3000 15/64、m4000 6/64、m5000 0、m10000 0；S3D3K m4500 11/64、m7283 0；无 scan m5000 0。m10000：gap3 41/64（23 次摔倒）、stairs_up 23/64、beam 0/64、stones L1 0/64、梯子 0/64（50 次超时）。S3D3K m7283 除梯子外全部 ≥ 59/64，梯子 0/64（48 次超时）。
+  - 分地形平均成功率：SCAN m3000 .771、m4000 .761、m5000 .567、m10000 .511；S3D3K m7283 .739；无 scan m5000 .749。梯子 L0–2：SCAN m2000 .477（峰值）→ m4000 .03 → m6000 起 0；无 scan S3C m500 .627 → m3000 起 0。
+  - 结论：scan 模型让梯子在 S3 早期（planner 冻结 / 刚开始更新时）能爬到更高（SCAN m2000–3000 的梯子和全程通过率都好于其他所有 G1 run），但 planner 开始更新之后几千次迭代内梯子全部退化到 0，和无 scan 的结果一样。S3-c 续训到 10000 只会更差（beam、stones、gap、stairs_up 都退化）；S3D3K（S2 planner replay + planner 从 3000 开始更新）的非梯子地形最稳。最好的 checkpoint 是 SCAN-S3C m3000（全程 15/64，梯子 30 %）和 S3D3K m4500（全程 11/64，梯子 45 %）。结果 `exp/SCAN-G1/eval/s3c_m{5000,10000}`、`exp/SCAN-G1-S3D3K/eval/s3_m7283`、`exp/S2B-G1/eval/s3c_m5000`。
 - 结果：待补。
 
 #### S3FOOT-EO75（12-12 起，5090D-17 GPU2）
