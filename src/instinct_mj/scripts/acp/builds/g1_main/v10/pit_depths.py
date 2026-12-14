@@ -1,14 +1,14 @@
-"""sets/g1_main/v10 = v9 + every stepping-stone clip again over pits of other depths (user, 2026-12-14).
+"""sets/g1_main/v10 = v9 + every stepping-stone clip again over pits of three other depths, 0.5 - 1.5 m (user, 2026-12-14).
 
 Why: the 9 stepping-stone clips of v9 (dataset ``stepping_stones``) stand over pits 0.48 - 0.64 m deep, while the Stage 3 stepping-stone tiles
 have 1.5 m pits (``goal_terrains.PIT_DEPTH``). The same motion over pits of several depths gives the tracker (and the planner's scans) more
 terrain variety for the same footholds.
 
-What: for each stepping-stone clip and each depth in DEPTHS a new terrain = its terrain with the pit floor moved so that its top is ``depth``
+What: for each stepping-stone clip and each of its three depths (``depth_table``: one in each of BANDS) a new terrain = its terrain with the pit floor moved so that its top is ``depth``
 below the stone tops (z = 0) and every geom that stood on the old pit floor (stones, start / end platforms) extended down to it; the tops are
 untouched; the mesh is the parent's with the pit-floor vertices moved (same tessellation). The clip is added again as ``<stem>__pit<cm>`` on that terrain: motion and contact sidecar are hard links of the v9 files (every
 contact of these clips is on a top, z = 0, so the labels do not depend on the depth). The original clip stays as it is. The weights of the
-``stepping_stones`` clips are divided by the number of variants (1 + len(DEPTHS)), so the category keeps its time share; every other clip is
+``stepping_stones`` clips are divided by the number of variants (1 + len(BANDS)), so the category keeps its time share; every other clip is
 unchanged.
 
     bash: python -m instinct_mj.scripts.acp.builds.g1_main.v10.pit_depths
@@ -25,8 +25,25 @@ from instinct_mj.scripts.acp.builds import ds_guard
 
 PARENT, TARGET = "sets/g1_main/v9", "sets/g1_main/v10"
 DATASET = "stepping_stones"
-DEPTHS = (0.30, 1.00, 1.50)
-"""Depths [m] of the new pits (pit floor top below the stone tops); the v9 clips keep their own (0.48 - 0.64 m)."""
+BANDS = ((0.50, 0.80), (0.80, 1.20), (1.20, 1.50))
+"""Depth bands [m] of the three new pits of a clip (pit floor top below the stone tops; user 2026-12-14): one pit per band. Each band is cut into
+as many equal cells as there are clips and every clip gets the centre of a different cell (cm, a seeded permutation per band), so the 27 depths
+are all different and cover the three bands. The v9 clips keep their own pits (0.48 - 0.64 m)."""
+SEED = 0
+
+
+def depth_table(n: int) -> list[tuple[float, ...]]:
+    """(n clips) x (one depth per band)."""
+    rng = np.random.default_rng(SEED)
+    cols = []
+    for lo, hi in BANDS:
+        cells = [round(lo + (k + 0.5) * (hi - lo) / n, 2) for k in range(n)]
+        cols.append([cells[k] for k in rng.permutation(n)])
+    table = list(zip(*cols))
+    flat = [d for row in table for d in row]
+    if len(set(flat)) != len(flat):
+        raise SystemExit(f"depths not all different: {table}")
+    return table
 TOL = 1e-3
 
 
@@ -88,9 +105,10 @@ def main() -> None:
     clips = [e for e in meta["motion_files"] if e.get("dataset") == DATASET]
     if len(clips) != 9:
         raise SystemExit(f"expected the 9 stepping-stone clips of v9, got {len(clips)}")
-    n_var = 1 + len(DEPTHS)
+    n_var = 1 + len(BANDS)
+    table = depth_table(len(clips))
     new_clips, lines = [], []
-    for e in clips:
+    for e, depths in zip(clips, table):
         t = terrains[e["terrain_id"]]
         geoms = yaml.safe_load(open(os.path.join(root, t["terrain_geoms"]), encoding="utf-8"))
         stem = os.path.basename(e["motion_file"])[:-4]
@@ -98,7 +116,7 @@ def main() -> None:
         e["weight"] = float(e["weight"]) / n_var
         pit = [g for g in geoms if g["name"] == "pit_floor"][0]
         old_depth, thick = -_top(pit), _top(pit) - _bottom(pit)
-        for d in DEPTHS:
+        for d in depths:
             tag = f"pit{round(d * 100):03d}"
             deep = deepen(geoms, d)
             gpath, spath = f"terrains/{tstem}__{tag}.geoms.yaml", f"terrains/{tstem}__{tag}.stl"
@@ -116,7 +134,7 @@ def main() -> None:
     with open(meta_path, "w", encoding="utf-8") as f:
         yaml.safe_dump(meta, f, sort_keys=False, allow_unicode=True)
     with open(os.path.join(root, "_build", "CHANGES.md"), "w", encoding="utf-8") as f:
-        f.write(f"stepping_stones: {len(clips)} clips x {len(DEPTHS)} new pit depths {DEPTHS} = {len(new_clips)} clips added; "
+        f.write(f"stepping_stones: {len(clips)} clips x {len(BANDS)} new pit depths (one per band {BANDS}) = {len(new_clips)} clips added; "
                 f"stepping_stones weights / {n_var}\n\n" + "\n".join(lines) + "\n")
     print("\n".join(lines))
     print(f"{len(meta['motion_files'])} clips, {len(meta['terrains'])} terrains")
