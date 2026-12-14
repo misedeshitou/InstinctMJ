@@ -33,6 +33,13 @@
 
 ### 2026-12-14
 
+#### G1 训练集切到 sets/g1_main/v10：梅花桩多坑深（未提交）
+- 改动：`config/rp1/acp_tracking_cfg.py` 的 `MOTION_FOLDER` v9 → v10（96 条）。v10 = v9 + 9 条梅花桩片段各 3 个新坑深（0.5–0.8 / 0.8–1.2 / 1.2–1.5 m 各一，27 个都不同），构建 `builds/g1_main/v10/pit_depths.py` @ e4596ad，详见 `docs/datasets/g1_mix.md`。
+- 原因：用户 12-14：同一段动作配不同深度的坑，增加地形多样性（v9 坑 0.48–0.64 m，S3 梅花桩格子 1.5 m）。
+- 开关 / 默认：默认 v10；`ACP_DATASET=~/Datasets/sets/g1_main/v9` 回到旧集。v9 的 planner 预训练 replay（`S2EXP-G1/pretrain`）按片段存，和 v10 对不上，v10 上要重新 collect。
+- 验证：见 g1_mix.md；训练冒烟见 LBLASYM-G1。
+- 实验效果：待补（LBLASYM-G1）。
+
 #### 不对称接触标签项 ACP_LABEL_NEG / ACP_LABEL_BODY_W（197f22c）
 - 改动：`track_contact_label` 可选不对称形式（移植 yzq PartyMimic 的 `--label_neg` / `--body_w`，他的 A.73）：每个部位 `w_b · c_b · (f_b − (1 − f_b) · neg_b)` 再对 9 个部位取平均。参考不接触时碰到了罚 `neg_b`（论文是 1），`w_b` 是部位权重。两个变量都是 `<脚>,<其余>`（一个值 = 全部部位）；脚按名字取 `FEET`（脚踝 roll 连杆），不照搬 PartyMimic 的位置顺序（他的脚在第 0、1 位，我们在第 3、4 位）。env 奖励和想象奖励共用 `rewards.contact_label_value`；价值上界（`ACPMDP.max_step_reward`，Vm 和 reset bins 的 G_max）把这一项按最大值 mean(body_w) 算（4,1 / 3,1 时 1.44）。
 - 原因：用户 12-14：平地拖步、不抬脚（上面 gait_diag 的分析：S2 结束时控制器就基本不抬脚）。对称形式下"双脚一直着地"在走路片段上仍是正分（参考 60 % 着地时每只脚 +0.2，完美迈步 +0.6）；neg=4 时变成 −1.0。yzq A.73：Stage 1 落脚次数 / 参考从 0.3–0.6 提到 1.06–1.24，`label_neg 4,1` 和 `body_w 3,1` 要一起开（只开 label_neg：0.85–1.09）。

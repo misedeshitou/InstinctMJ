@@ -33,7 +33,9 @@ from instinct_mj.tasks.acp.config.g1.acp_tracking_cfg import TerrainMotionCfg as
 # filled; ladder -> stairs 4 points of time share (69 clips).
 # v9 (12-10) = v8 with the walking clips starting 0.5 s before the walk and climb_58_00 (1.7 s pause on the box) replaced by
 # climb_58_02 (69 clips).
-MOTION_FOLDER = "~/Datasets/sets/g1_main/v9"
+# v10 (12-14) = v9 + each of the 9 stepping-stone clips again over three other pits, one in each of 0.5-0.8 / 0.8-1.2 / 1.2-1.5 m (27 different
+# depths; same motion / contacts, stepping-stone weights / 4, same time share) (96 clips).
+MOTION_FOLDER = "~/Datasets/sets/g1_main/v10"
 
 
 def motion_folder() -> str:

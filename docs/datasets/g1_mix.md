@@ -4,6 +4,14 @@
 - 生成：`scripts/acp/merge_datasets.py --categories 目录=占比,...`（f15c6d4）。每类所有片段用同一个权重，使该类 Σ 权重 × 时长 / 总和 = 占比；配合 runner 的 `return_clip_weights`（按时长先验）生效。
 - 渲染预览：本机 `Code/Datasets/miku_lib/miku_01_g1/renders/`（全包 863 段）；本版本用到的拷在 `datasets/g1_mix/<版本>/`。
 
+## sets/g1_main/v10（2026-12-14，在用；MOTION_FOLDER 见下面 HISTORY 的提交）
+
+- parent：`sets/g1_main/v9`（69 条）。构建：`scripts/acp/builds/g1_main/v10/pit_depths.py` @ e4596ad，记录在数据集的 `_build/`、`REVIEW.md`（两轮审核）。
+- 改动（用户 12-14）：9 条梅花桩片段（dataset `stepping_stones`）各再加 3 份不同坑深的地形，坑底顶面在桩顶下 0.5–0.8 / 0.8–1.2 / 1.2–1.5 m 各一份；每个区间 9 格、每条取不同一格的中心（种子 0），27 个深度互不相同，名字 `<片段>__pit<cm>`。原片段保留（0.48–0.64 m）。v9 的坑比 S3 梅花桩格子的 1.5 m 浅得多。
+- 做法：桩顶 / 落脚点不变；动作和接触 sidecar 是 v9 的硬链接（接触全在桩顶 z=0）；mesh 是原 mesh 平移坑底 / 桩底顶点（同一三角剖分），`geoms.yaml` 同步改。
+- 权重：梅花桩片段权重 /4，类别时间占比和 v9 相同。共 96 条、96 个地形。
+- 检查：27 个新地形与原地形 2 万点高度逐点比，桩顶 0 误差、坑底 = -depth；render_replay 无悬空 / 躯干穿透，脚穿透最大 2.1 cm 与 v9 原片段相同。
+
 ## acp_origin_reconstruct_g1_v2
 
 - 云端目录：`5090D-17:/data/miku/datasets/acp/acp_origin_reconstruct_g1_v2`（`~/Datasets/acp/` 下同名）。
