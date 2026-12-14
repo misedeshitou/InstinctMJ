@@ -208,6 +208,26 @@ def planned_contact_form() -> tuple[str, float]:
     return form, float(os.environ.get("ACP_PLANNED_CONTACT_SIGMA", default))
 
 
+def label_asym_params() -> dict:
+    """Asymmetric ``track_contact_label`` (2026-12-14, user: port of yzq's PartyMimic ``--label_neg 4,1 --body_w 3,1``, ABLATIONS A.73, against the
+    feet that do not lift): ``ACP_LABEL_NEG=<feet>,<others>`` is what a contact the reference does not have costs (paper: 1), ``ACP_LABEL_BODY_W=<feet>,<others>``
+    the weight of the body in the term (one value: all bodies). The feet are the ankle roll links (by name, not by position: PartyMimic's body order differs).
+    Unset (default): no params, the paper's symmetric term (the runs before 2026-12-14). Read when the config is built, recorded in ``params/env.yaml``;
+    yzq's result needed both together (A.73: either alone did not restore the steps)."""
+    out = {}
+    for var, key, lo in (("ACP_LABEL_NEG", "label_neg", 0.0), ("ACP_LABEL_BODY_W", "body_w", 1e-9)):
+        raw = os.environ.get(var, "").strip().lower()
+        if raw in ("", "off", "0", "false", "no"):
+            continue
+        vals = tuple(float(x) for x in raw.split(","))
+        if len(vals) == 1:
+            vals = vals * 2
+        if len(vals) != 2 or min(vals) < lo:
+            raise ValueError(f"{var}={raw!r}: expected <feet>,<others> (>= {lo})")
+        out[key] = vals
+    return out
+
+
 def joint_pos_reward_params() -> dict:
     """``track_joint_pos`` form: ``ACP_JOINT_REWARD`` = "per_joint" (default since 2026-12-08: mean_j exp(-e_j^2 / sigma^2), ``ACP_JOINT_SIGMA``
     [rad] per joint, default 0.25) or "paper" (exp(-sum_j e_j^2 / 2.0^2), the paper's Table 3; ``ACP_JOINT_SIGMA`` overrides the 2.0)."""
@@ -250,7 +270,7 @@ def make_rewards() -> dict[str, RewTermCfg]:
         "track_contact_label": RewTermCfg(
             func=acp_mdp.track_contact_label,
             weight=5.0,
-            params={**command, "force_threshold": 1.0},
+            params={**command, "force_threshold": 1.0, **label_asym_params()},
         ),
         "track_contact_pos_base": RewTermCfg(
             func=acp_mdp.track_contact_pos_base,
