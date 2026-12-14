@@ -45,9 +45,8 @@ def obstacle(tile, name: str) -> tuple[float, float, list[np.ndarray]]:
     if name == "beam":
         lo, hi = -p["length"] / 2, p["length"] / 2
     else:
-        s, pitch, n = p["size"], p["pitch"], p["num_stones"]
-        x0 = -(n + 1) * pitch / 2
-        lo, hi = x0 + pitch - s / 2, x0 + n * pitch + s / 2
+        xs = [c[0] for c in p["centers"]]
+        lo, hi = min(xs) - p["size"] / 2, max(xs) + p["size"] / 2
     tops = []
     for b in tile.boxes:
         top = b.pos[2] + b.half[2]
