@@ -6,7 +6,7 @@ terrain variety for the same footholds.
 
 What: for each stepping-stone clip and each depth in DEPTHS a new terrain = its terrain with the pit floor moved so that its top is ``depth``
 below the stone tops (z = 0) and every geom that stood on the old pit floor (stones, start / end platforms) extended down to it; the tops are
-untouched. The clip is added again as ``<stem>__pit<cm>`` on that terrain: motion and contact sidecar are hard links of the v9 files (every
+untouched; the mesh is the parent's with the pit-floor vertices moved (same tessellation). The clip is added again as ``<stem>__pit<cm>`` on that terrain: motion and contact sidecar are hard links of the v9 files (every
 contact of these clips is on a top, z = 0, so the labels do not depend on the depth). The original clip stays as it is. The weights of the
 ``stepping_stones`` clips are divided by the number of variants (1 + len(DEPTHS)), so the category keeps its time share; every other clip is
 unchanged.
@@ -65,15 +65,18 @@ def deepen(geoms: list[dict], depth: float) -> list[dict]:
     return out
 
 
-def write_stl(geoms: list[dict], path: str) -> None:
-    meshes = []
-    for g in geoms:
-        T = trimesh.transformations.translation_matrix(g["pos"])
-        if g["type"] == "box":
-            meshes.append(trimesh.creation.box(extents=2 * np.asarray(g["size"], float), transform=T))
-        else:
-            meshes.append(trimesh.creation.cylinder(radius=float(g["size"][0]), height=2 * float(g["size"][1]), sections=32, transform=T))
-    trimesh.util.concatenate(meshes).export(path)
+def deepen_stl(src: str, dst: str, old: float, thick: float, depth: float) -> None:
+    """The parent's mesh with its vertices on the old pit floor top (z = -old: the pit floor top and the bottoms of the geoms standing on it)
+    moved to -depth and those of the pit floor bottom (-old - thick) to -depth - thick; every other vertex must be on a top (z > -old). The
+    tessellation (cylinder sections) stays the parent's, so the tops are exactly the parent's."""
+    mesh = trimesh.load(src, force="mesh", process=False)
+    z = mesh.vertices[:, 2].copy()
+    on_top, on_bot = np.abs(z + old) < TOL, np.abs(z + old + thick) < TOL
+    if not (on_top | on_bot | (z > -old + TOL)).all():
+        raise SystemExit(f"{src}: vertices below the pit floor top other than its bottom: {sorted(set(np.round(z[~(on_top | on_bot | (z > -old + TOL))], 4)))}")
+    z[on_top], z[on_bot] = -depth, -depth - thick
+    mesh.vertices[:, 2] = z
+    mesh.export(dst)
 
 
 def main() -> None:
@@ -93,14 +96,15 @@ def main() -> None:
         stem = os.path.basename(e["motion_file"])[:-4]
         tstem = os.path.basename(t["terrain_geoms"])[: -len(".geoms.yaml")]
         e["weight"] = float(e["weight"]) / n_var
-        old_depth = -_top([g for g in geoms if g["name"] == "pit_floor"][0])
+        pit = [g for g in geoms if g["name"] == "pit_floor"][0]
+        old_depth, thick = -_top(pit), _top(pit) - _bottom(pit)
         for d in DEPTHS:
             tag = f"pit{round(d * 100):03d}"
             deep = deepen(geoms, d)
             gpath, spath = f"terrains/{tstem}__{tag}.geoms.yaml", f"terrains/{tstem}__{tag}.stl"
             with open(os.path.join(root, gpath), "w", encoding="utf-8") as f:
                 yaml.safe_dump(deep, f, sort_keys=False)
-            write_stl(deep, os.path.join(root, spath))
+            deepen_stl(os.path.join(root, t["terrain_file"]), os.path.join(root, spath), old_depth, thick, d)
             meta["terrains"].append({"terrain_id": next_id, "terrain_file": spath, "terrain_geoms": gpath})
             for suf in (".npz", ".contacts.npz"):
                 os.link(os.path.join(root, "motions", stem + suf), os.path.join(root, "motions", f"{stem}__{tag}{suf}"))
