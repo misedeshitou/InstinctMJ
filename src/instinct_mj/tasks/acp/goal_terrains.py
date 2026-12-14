@@ -40,7 +40,7 @@ FORWARD_HEADING_RANGE = 0.5
 
 TERRAIN_TYPES = (
     "platform", "stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down", "walkup_platform", "gap", "beam", "pallets",
-    "double_stones", "discrete_platforms", "box_ascent", "box_descent", "uneven_climb", "ladder", "vault", "getup",
+    "stepping_stones", "discrete_platforms", "box_ascent", "box_descent", "uneven_climb", "ladder", "vault", "getup",
 )  # fmt: skip
 NUM_TYPES = len(TERRAIN_TYPES)
 ARENA_TYPES = tuple(t for t in TERRAIN_TYPES if t != "getup")
@@ -218,20 +218,63 @@ def build_pallets(d: float, rng: np.random.Generator) -> GoalTile:
                     params=dict(slat_width=sx, gap=gap, num_slats=n))  # fmt: skip
 
 
-def build_double_stones(d: float, rng: np.random.Generator) -> GoalTile:
-    """Pairs of stepping stones (one per foot) at growing pitch."""
-    pitch = lerp(0.40, 0.65, d)  # ACP-unspecified
-    n = int(4.0 / pitch) + 1
-    boxes = [pit_floor()]
-    for k in range(n):
-        x = -2.0 + k * pitch + rng.uniform(-0.04, 0.04) * d
-        for s in (-0.2, 0.2):
-            y = s + rng.uniform(-0.03, 0.03)
-            boxes.append(block(x - 0.15, x + 0.15, y - 0.15, y + 0.15, -0.2, 0.0))
-    x_end = -2.0 + (n - 1) * pitch + 0.15 + 0.3
-    boxes += [slab(-HX, -2.3), slab(x_end, HX)]
-    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 1.0))], [Patch((x_end + 1.6, 0.0, 0.0), (0.8, 1.0))], heading_any=False,
-                    params=dict(pitch=pitch, num_pairs=n))  # fmt: skip
+STONE_STEP_LIMITS = (0.18, 0.56)
+"""Range of one step between stepping stones along the travel direction [m] (G1 stone clips 0.18 - 0.56 m; RP1 stone clips p25 - p95
+0.21 - 0.51 m)."""
+
+
+def stone_steps(a: float, m: int, level: int, rng: np.random.Generator) -> tuple[str, list[float]]:
+    """``m`` steps between consecutive stones along the travel direction, mean ``a``, by the spacing patterns of the stone clips
+    (2026-12-14, user, as ``acp_origin_reconstruct_g1`` a9252d9): ``equal``, ``closing`` (shorter towards the end), ``opening`` (longer towards
+    the end), ``alternate`` (short / long), ``stretch`` (longest in the middle). Levels 0 - 2: equal; 3 - 5: equal / closing / opening, amplitude
+    0.08 m; 6 - 9: all five, amplitude 0.08 -> 0.12 m. The amplitude is cut so that every step stays inside ``STONE_STEP_LIMITS``."""
+    if level <= 2 or m < 2:
+        return "equal", [a] * m
+    pattern = str(rng.choice(("equal", "closing", "opening") if level <= 5 else ("equal", "closing", "opening", "alternate", "stretch")))
+    u = np.linspace(-1.0, 1.0, m)
+    shape = {"equal": np.zeros(m), "closing": -u, "opening": u, "alternate": np.where(np.arange(m) % 2 == 0, -1.0, 1.0),
+             "stretch": 1.0 - 2.0 * np.abs(u)}[pattern]  # fmt: skip
+    shape = shape - shape.mean()
+    if np.abs(shape).max() > 0:
+        shape = shape / np.abs(shape).max()
+    amp = 0.08 if level <= 5 else lerp(0.08, 0.12, (level - 6) / 3)
+    amp = min(amp, STONE_STEP_LIMITS[1] - a, a - STONE_STEP_LIMITS[0])
+    return pattern, [float(a + amp * v) for v in shape]
+
+
+def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
+    """Stepping stones over a pit in two staggered rows (left / right foot alternating), from a ground platform to a ground platform.
+
+    Replaces ``double_stones`` (pairs of 0.30 m stones side by side, pitch 0.40 -> 0.65 m; 2026-12-14, user). RP1 data (the 37 clips of
+    ``acp_motions_rp1_stepstones_v13`` in sets/rp1_main/v24, AMASS KIT / EKUT step stones): 6 - 9 stones (median 7), alternately left and right
+    of the pelvis path (|offset| p25 - p75 0.07 - 0.15 m), stones 0.25 m along x 0.18 m across, step along the travel direction p25 - p75
+    0.21 - 0.45 m (median 0.37, up to 0.56), tops 0.02 - 0.12 m above the platforms. Level 0 -> 9: mean step a 0.20 -> 0.50 m (the spacing
+    pattern: ``stone_steps``), stones 0.30 x 0.24 -> 0.25 x 0.18 m (along x across), 5 (levels 0 - 3) / 6 (4 - 6) / 7 (7 - 9) stones, row
+    centre distance U(0.24, 0.32) m per tile (at least 2 cm between the rows), lateral jitter per stone U(+-(0 -> 0.03)) m, tops level with
+    the ground up to level 6 and U(+-0.03) m on levels 7 - 9 (user); the first stone is left or right at random. The platform edges are one
+    mean step a before the first stone centre and after the last one. Spawn and goal on the line of the rows (+-0.05 m), so the straight
+    spawn -> goal direction of the goal command runs over the stones."""
+    level = int(round(d * (NUM_LEVELS - 1)))
+    a, sx, sy = lerp(0.20, 0.50, d), lerp(0.30, 0.25, d), lerp(0.24, 0.18, d)
+    n = 5 if level <= 3 else 6 if level <= 6 else 7
+    jit, dz = lerp(0.0, 0.03, d), 0.03 if level >= 7 else 0.0
+    w = float(rng.uniform(max(0.24, sy + 2 * jit + 0.02), 0.32))
+    pattern, steps = stone_steps(a, n - 1, level, rng)
+    side = 1.0 if rng.random() < 0.5 else -1.0  # side of the first stone (+y: left)
+    x_start = -(2 * a + sum(steps)) / 2  # the start platform edge
+    xs = x_start + a + np.concatenate(([0.0], np.cumsum(steps)))
+    x_end = float(xs[-1] + a)
+    boxes, tops, centers = [pit_floor()], [], []
+    for k, x in enumerate(xs):
+        y = side * (1 if k % 2 == 0 else -1) * w / 2 + float(rng.uniform(-jit, jit))
+        z = float(rng.uniform(-dz, dz))
+        boxes.append(block(x - sx / 2, x + sx / 2, y - sy / 2, y + sy / 2, z - 0.4, z))
+        tops.append(z), centers.append((float(x), y))
+    boxes += [slab(-HX, x_start), slab(x_end, HX)]
+    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, 0.05))], [Patch((4.7, 0.0, 0.0), (0.8, 0.05))], z_low=min(0.0, min(tops)),
+                    heading_any=False,
+                    params=dict(size=sx, width=sy, pitch=a, num_stones=n, pattern=pattern, steps=steps, row_distance=w, lateral=jit,
+                                height_jitter=dz, first_side=side, tops=tops, centers=centers, start_edge=float(x_start), end_edge=x_end))  # fmt: skip
 
 
 def build_discrete_platforms(d: float, rng: np.random.Generator) -> GoalTile:
@@ -397,7 +440,7 @@ BUILDERS = {
     "gap": build_gap,
     "beam": build_beam,
     "pallets": build_pallets,
-    "double_stones": build_double_stones,
+    "stepping_stones": build_stepping_stones,
     "discrete_platforms": build_discrete_platforms,
     "box_ascent": build_box_ascent,
     "box_descent": build_box_descent,
