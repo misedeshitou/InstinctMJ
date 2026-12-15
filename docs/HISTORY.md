@@ -37,7 +37,7 @@
 - 改动：新增 `rl/acp/kl_anchor.py`：动作距离 D = ‖π − π₁‖² / A（π₁ = 冻结的 S1 actor，用它自己的归一化器），(a) 反事实参考观测、(b) 实际执行的观测两种锚，每组自适应 λ（不退火）、按 clip 加权。S2 的策略更新（CUDA graph 内）和 S3 的更新（参考环境 (a)+(b)，goal 环境按地形类型 (b)）都接上；探针环境执行参考目标，只用于监控。新增 `scripts/acp/kl_probe.py`（测已有 checkpoint 相对 S1 的 D 分布和梯度范数，标定 δ、λ₀）、`scripts/acp/kl_clip_weights.py`（由第 0 步评测生成 clip 权重表）。
 - 原因：η_obs → 1 以后跟踪器再也看不到参考接触目标，S1 的接触跟踪（梯子 / 攀爬 / 起身的手接触）会被遗忘；EO75 靠 25 % 环境真的执行参考目标来保，代价见 `docs/plans/kl_teacher_anchor_g1.md` 第 2 节。锚只在输出上和 S1 比对，不执行。
 - 开关 / 默认：全部默认关，不设 `ACP_KL_TEACHER` 时训练不变。`ACP_KL_TEACHER=<S1 ckpt>`、`ACP_KL_REF=δ[@λ₀]`、`ACP_KL_PLAN=δ[@λ₀][,地形:δ,...]`、`ACP_KL_CLIP_W=<tsv>`、`ACP_KL_PROBE=<比例>`。
-- 验证：5090D-17、v9。编译通过；S1 m50000 对自己测 D 在所有族上都是 0；S2 冒烟带锚 130 次、不带锚 60 次，S3 冒烟 60 次，D、λ 都有日志、没有报错；三个已有 checkpoint 的标定见「训练 / 评测记录」KLT-G1 第 1 步。**还没测**每次迭代比不带锚慢多少（目标 ≤ 15 %）。
+- 验证：5090D-17、v9。编译通过；S1 m50000 对自己测 D 在所有族上都是 0；S2 冒烟带锚 130 次、不带锚 60 次，S3 冒烟 60 次，D、λ 都有日志、没有报错；三个已有 checkpoint 的标定见「训练 / 评测记录」KLT-G1 第 1 步。速度：S2 冒烟（tensorboard `perf/it_per_s`，同一张卡先后跑）第 30–60 次带锚 1.10、不带锚 1.11 it/s，第 10–20 次 1.14 / 1.17，慢约 1–2 %（目标 ≤ 15 %）；两次不是同时跑的，S3 没有不带锚的冒烟对照，S3 的开销没测。
 - 实验效果：待补（第 2 步 S2 四组对照）。
 #### 不对称接触标签项默认开：ACP_LABEL_NEG=4,1、ACP_LABEL_BODY_W=3,1（bb08b40）
 - 改动：`acp_env_cfg.label_asym_params` 在变量不设时用 `LABEL_ASYM_DEFAULTS`（`ACP_LABEL_NEG` 4,1、`ACP_LABEL_BODY_W` 3,1，即 yzq formal / LBLASYM-G1 lbl 组的值）。三个阶段的参考跟踪 `track_contact_label` 都用它（S2 / S3 有 `ACP_LABEL_KEEP`，参考接触标签不退火），想象里同一套参数（`params/env.yaml` 里记录）。
