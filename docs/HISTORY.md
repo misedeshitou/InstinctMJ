@@ -33,7 +33,7 @@
 
 ### 2026-12-15
 
-#### 不对称接触标签项默认开：ACP_LABEL_NEG=4,1、ACP_LABEL_BODY_W=3,1（未提交）
+#### 不对称接触标签项默认开：ACP_LABEL_NEG=4,1、ACP_LABEL_BODY_W=3,1（bb08b40）
 - 改动：`acp_env_cfg.label_asym_params` 在变量不设时用 `LABEL_ASYM_DEFAULTS`（`ACP_LABEL_NEG` 4,1、`ACP_LABEL_BODY_W` 3,1，即 yzq formal / LBLASYM-G1 lbl 组的值）。三个阶段的参考跟踪 `track_contact_label` 都用它（S2 / S3 有 `ACP_LABEL_KEEP`，参考接触标签不退火），想象里同一套参数（`params/env.yaml` 里记录）。
 - 原因：用户 12-15。LBLASYM-G1（S1 8000 / S2 10000 / S3 6000，v10）S3 m6000 分地形 lbl / ctrl：平均 .705 / .564，beam .58 / 0，stones .19 / 0，stairs_up .90 / .65；梯子两组都是 0（S1 太短）。
 - 开关 / 默认：默认开；`ACP_LABEL_NEG=off ACP_LABEL_BODY_W=off` 回到论文的对称项（12-15 之前没设这两个变量的 run，包括 SCAN-G1 / S3D3K，评测不受影响，但续训要加这两个 off）；单独设一个只改那一个。
