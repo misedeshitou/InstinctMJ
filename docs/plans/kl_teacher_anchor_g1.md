@@ -185,12 +185,14 @@ o_ref    = policy_obs(o_hist, scan, t27_ref,  goal)       # 新增：只换 t27 
 ## 5. 规划器的锚
 
 - **参考标签 BC**（S2 全部、S3 参考环境）：在每个有参考的想象/真实状态上，用和预训练相同的打标签函数得到参考接触标签，作为规划器的辅助监督，固定权重，一直开着。规划器 loss 已经是"对软标签做交叉熵 + occupancy BCE"（`planner.py` 的 `planner_loss`），参考标签直接复用。S2 里只在规划器更新的那段时间（burst）起作用。
+  12-16：不另外实现。参考标签 BC（REFBC）不另外实现：12-15 起 S2 / S3 默认用 command 标签（e1cb55f），参考回合的规划器标签就是环境给跟踪器的参考接触目标，S2 每个规划器 batch 还有 25 % 来自 S1 上 command 标签采集的预训练 replay。A 组同样有这一项，所以 A / C 在规划器上只差 S3 的 `ACP_PLANNER_KL`。
 - **S3 goal 环境锚 S2 规划器**：
   ```
   KL_aff = Σ_b p0_b · KL(α0_b ‖ α_b)          # α = 187 个扫描点上的分布；p0 = σ(老师 occ_logit)
   KL_occ = Σ_b BCE_with_logits(ℓ_b, p0_b)     # 伯努利 KL，去掉常数熵项
   ```
   输入用 S2 replay（`planner_replay_init`）的样本。S2 本来就不会的地形（beam、stones 作为 goal 技能）系数为 0。系数从 λ0 线性退火到下限 λ_min（T 次迭代）。
+  12-16 实现（`rl/acp/planner_anchor.py`）：老师 = 本次 S3 起点的规划器（从 S2 起训时就是 S2 规划器），存进 sidecar，续训时恢复；每个规划器优化步从 replay 的 goal 状态按地形均匀抽 1024 个；KL_occ 减掉了老师的熵，是真正的伯努利 KL。`on` = λ 1 → 0.1、T 5000（从 `planner_update_start_iter` 起），beam、stepping_stones 权重 0。
 
 ## 6. 计划的开关（实现时全部默认关闭；实验判定通过后再改成默认开，旧行为保留开关）
 
@@ -201,8 +203,7 @@ o_ref    = policy_obs(o_hist, scan, t27_ref,  goal)       # 新增：只换 t27 
 | `ACP_KL_REF=on` 或 `δ[@λ₀]` | (a) 反事实参考观测锚，自适应目标；`δ@0` 只记录 |
 | `ACP_KL_PLAN=on` 或 `δ[@λ₀][,地形:δ\|off,...]` | (b) 实际观测锚：δ 用于参考环境，S3 goal 环境按地形用 4.8 节的表（`kl_anchor.GOAL_DELTA`），可逐个覆盖，`off` = 该地形不锚 |
 | `ACP_KL_PROBE=0.05` | 执行参考目标的探针环境比例（只监控） |
-| `ACP_PLANNER_REFBC=w` | 规划器对参考接触标签的 BC 权重 |
-| `ACP_PLANNER_KL=λ0,λ_min,T[,type:0,...]` | S3 goal 环境锚本组 S2 规划器 |
+| `ACP_PLANNER_KL=on` 或 `λ0[,λ_min[,T]][,地形:w,...]` | S3 goal 环境锚本组 S2 规划器（12-16 实现）；参考标签 BC 由默认 command 标签提供，没有单独开关 |
 
 日志按 clip 族 / 地形类型记录 D(o_ref)、D(o_plan)、λ_a、λ_b、δ，锚梯度占 actor 总梯度的比例（(a)、(b) 分开，裁剪前），以及探针环境的闭环成功率。
 λ₀（各个 λ 的起点，下限 λ₀/10、上限 100·λ₀）和 δ 的标定值写在 `kl_anchor.py`（`DELTA`、`LAMBDA0`、`GOAL_DELTA`）：`on` 或省略 `@λ₀` 时按阶段取值，S2 (a) 0.67 / (b) 0.70，S3 (a) 0.077 / (b) 0.023（goal 环境各地形同 (b)）。实验组只需 `ACP_KL_TEACHER=<S1 ckpt> ACP_KL_CLIP_W=<tsv> ACP_KL_REF=on ACP_KL_PLAN=on`。

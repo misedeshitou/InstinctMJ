@@ -31,6 +31,20 @@
 
 ## 一、改动记录
 
+### 2026-12-16
+
+#### Stage 3 规划器锚 ACP_PLANNER_KL（KLT-SCAN-G1 C·anc），默认关（COMMIT_PLACEHOLDER）
+- 改动：新增 `rl/acp/planner_anchor.py`。S3 每个规划器优化步（含 burst）多加一项：当前规划器对冻结老师的 KL，老师 = 这次 S3 起点的规划器（从 S2 m10000 起训时就是 S2 规划器），KL_aff = Σ_b p0_b·KL(α0_b‖α_b)、KL_occ = 伯努利 KL（BCE 减老师熵），在 replay 的 goal 状态上算（按地形均匀、再按 tile 均匀抽 1024 个），按地形加权，λ 从 `planner_update_start_iter` 起线性退火。`PlannerTrainer` 加 `aux` 钩子；老师存进 sidecar（`planner_kl_teacher`），续训恢复；burst 日志多打 kl aff / occ / λ，tensorboard `planner/kl_aff`、`kl_occ`、`kl_lambda`。
+- 原因：S3 里规划器继续在自己的 replay 上训，goal 回合用的是自己成功回合的 hindsight 标签，没有东西把它拉在 S2 学到的东西附近；S2EXP-G1-frozen6k 里梯子手部 recall 从 1.00 掉到 0.19。设计见 `docs/plans/kl_teacher_anchor_g1.md` 第 5 节。参考标签 BC（REFBC）不另外实现：12-15 起 S2 / S3 默认 command 标签，参考回合的标签就是参考接触目标，S2 还混 25 % S1 预训练 replay（同样是 command 标签），A / C 都有。
+- 开关 / 默认：默认关。`ACP_PLANNER_KL=on` = λ 1 → 0.1、T 5000、beam / stepping_stones 权重 0；`λ0[,λ_min[,T]][,地形:w,...]` 自定义。只在 S3 有效（S2 设了直接报错）。
+- 验证（5090D-17，SCAN-G1 S3-c m10000 续训，scan 默认、v9、不对称标签 off，`ACP_PLANNER_KL=on` + 跟踪器锚，规划器从 10010 起每次迭代 1 步）：
+  - 启动日志：λ 1.0 → 0.1、类型权重正确；从 replay 恢复 87281 个 goal 样本。
+  - planner/kl_aff、kl_occ：第一步 0.019（老师 = 起点规划器）；规划器头几步被拉偏（occupancy loss 10020 时 1.11，kl_occ 9.2）后被拉回，10080 时 kl_aff 0.25、kl_occ 0.12；affordance 3.6、occupancy 0.075，KL 和规划器 loss 同量级；λ 0.9996 → 0.9879，和 5000 次的线性退火一致。
+  - sidecar 里有 `planner_kl_teacher`（35 个张量）；从 m10080 续训 10 次：`[planner-kl] teacher restored from the sidecar`，跟踪器锚的 λ 也恢复了。
+  - 附带发现：第一次冒烟自动恢复了 12-13 的 S3 转移 replay，wm loss 2400–5700、想象存活 0.16–0.35（从第一次迭代就这样，和锚无关）；续训那次没恢复转移 replay，wm loss 0.29。12-13 的转移 replay 和现在的代码不兼容，KLT-SCAN-G1 的 replay 都由同一份代码写，不受影响。
+  - 没测：S3 从 S2 起训的完整流程里（3000 次以后 burst）KL 的量级，留给正式 run 的日志看。
+- 实验效果：待补（KLT-SCAN-G1 C·anc 对 A·def）。
+
 ### 2026-12-15
 
 #### KL 锚：goal 环境 δ_b 按地形取 EO75 S3 中位数、标定值写成开关默认值；eval_tracker 收进阶段 0 跟踪的两个功能
@@ -862,7 +876,7 @@
 - 代码：S1 b21b823（worktree `/data/miku/work/InstinctMJ-KLT-SCAN-G1-S1`，脚本 `/data/miku/work/klt_scan_g1_s1.sh`、判定 `klt_scan_g1_s1_rule.py`）；数据：sets/g1_main/v10；开关：全部代码默认（scan 池化 / 噪声 / 遮挡、不对称标签 4,1 / 3,1、DC 电机），只显式写 `ACP_DATASET`；迭代：S1 40000（停止规则不过就续到 50000），S2 A / C 各 10000，S3 A·def / C·anc 各 8000。计划和时间表见 `docs/plans/klt_scan_g1.md`。
 - 验证什么：在现在的默认配置（scan + 不对称标签 + v10）上，S2 / S3 用 η → 1 + S1 老师锚 + 规划器锚（C·anc）能不能替代 EO75（A·def）：S3 最终效果不差，同时保住 S1 的接触跟踪（梯子 / 攀爬 / 起身的手接触）。老师从旧线 S2EXP-G1 S1 m50000（无 scan、无 DC 电机）换成这次的 S1，clip 权重、δ、λ₀ 跟着重做。
 - S1 停止规则：训到 40000 后评 m30000 … m40000（eval_tracker，paper，v10 全部 96 clip，每 clip 8 回合，按 metadata `dataset` 分族），梯子 ≥ 0.7 且攀爬 ≥ 0.6 连续两点成立取第二点为 S1_FINAL；不成立续训到 50000 再评。之后同卡跑老师评测（16 回合）→ 新 `teacher_clip_w.tsv`，再采集 + 预训练规划器。
-- 进度：12-16 01:03 第一次启动在 GPU1；S1 进程占满 31.5 GB，放不下原计划的同卡边训边评，停掉改成训完再评。被 SIGKILL 的进程让 GPU1 停在 100 % 利用率、无进程（stuck），需要管理员重置。01:08 在 GPU4 重启，启动日志确认 scan 三项开、`label_neg [4,1]` / `body_w [3,1]`、v10、bins 先验各族占比和 v9 相同（stepping_stones 16.2 %）。
+- 进度：12-16 01:03 第一次启动在 GPU1；S1 进程占满 31.5 GB，放不下原计划的同卡边训边评，停掉改成训完再评。被 SIGKILL 的进程让 GPU1 停在 100 % 利用率、无进程（stuck），12-16 跑一个 1 秒的 torch 小任务后恢复。01:08 在 GPU4 重启，启动日志确认 scan 三项开、`label_neg [4,1]` / `body_w [3,1]`、v10、bins 先验各族占比和 v9 相同（stepping_stones 16.2 %）。
 - 结果：待补
 - 产物：服务器 `runs/instinctmj/exp/KLT-SCAN-G1/`
 

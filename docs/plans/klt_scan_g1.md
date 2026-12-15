@@ -1,6 +1,6 @@
 # KLT-SCAN-G1：用 S1 老师锚替代 EO75（scan 模型，从 S1 重新训练）
 
-2026-12-16 · 状态：S1 训练中（5090D-17 GPU4，12-16 01:08 起）；S2、S3 待开始；规划器的两个锚（REFBC、`ACP_PLANNER_KL`）待实现
+2026-12-16 · 状态：S1 训练中（5090D-17 GPU4，12-16 01:08 起）；S2、S3 待开始；`ACP_PLANNER_KL` 已实现（S3 goal 环境锚 S2 规划器），参考标签 BC 由默认的 command 标签提供、不另外实现
 
 设计和每一项的推导见 `docs/plans/kl_teacher_anchor_g1.md`（下面称"设计文档"）。这里只记这次实验的思路、流程、时间和判定。
 
@@ -13,7 +13,9 @@ S2、S3 不再用 EO75（25 % 环境执行参考接触 + `ACP_LABEL_KEEP`），�
 | | S2 | S3 |
 |---|---|---|
 | **A·def**（现状） | A：代码默认（EO75） | 代码默认（EO75 + LABEL_KEEP） |
-| **C·anc**（新方案） | C：η → 1 + 跟踪器锚 + 规划器 REFBC | η → 1 + 跟踪器锚 + 规划器 REFBC / KL |
+| **C·anc**（新方案） | C：η → 1 + 跟踪器锚 | η → 1 + 跟踪器锚 + 规划器 KL（goal 环境） |
+
+两条线的规划器都用 command 标签训练（参考回合的标签 = 参考接触目标），这是代码默认，不算 C 的改动。
 
 ## 2. 思路
 
@@ -22,14 +24,14 @@ S2、S3 不再用 EO75（25 % 环境执行参考接触 + `ACP_LABEL_KEEP`），�
    - (a) 把接触目标换成参考目标问一次（反事实），保住"参考命令 → 动作"；
    - (b) 用实际执行的观测（规划器目标）问一次，让跟着规划器走时的动作方式也像 S1；
    - 每组一个目标 δ，λ 自适应（D > 1.5δ 翻倍、< δ/1.5 减半），不退火；S1 自己做不好的 clip 权重为 0。
-3. **规划器也要锚**（设计文档第 5 节）：S2 / S3 参考环境里对参考接触标签做 BC（REFBC），S3 goal 环境锚本组 S2 冻结的规划器（KL），防止 S3 的规划器把梯子上的手目标丢掉。
+3. **规划器也要锚**（设计文档第 5 节）：S3 goal 环境锚本组 S2 冻结的规划器（`ACP_PLANNER_KL`），防止 S3 的规划器把梯子上的手目标丢掉。参考标签 BC（REFBC）不另外实现：12-15 起 S2 / S3 默认用 command 标签（e1cb55f），参考回合的规划器标签就是环境给跟踪器的参考接触目标，S2 每个规划器 batch 还有 25 % 来自 S1 上 command 标签采集的预训练 replay。A 组同样有这一项，所以 A / C 在规划器上只差 S3 的 `ACP_PLANNER_KL`。
 4. **为什么从 S1 重新训练**：12-15 第 0、1 步用的老师是旧线的 S2EXP-G1 S1 m50000，没有 scan 模型、没有 DC 电机，评测时得关掉 scan 开关，和现在的默认配置不一致。现在 `g1_scan_reconstract` 的默认值已经包括 scan 模型（池化 + 结构噪声 + 遮挡）、不对称接触标签（4,1 / 3,1）、v10 数据集和 DC 电机。老师、clip 权重、δ、λ₀ 都要跟着换。
 5. **数据集 v10**：比 v9 多 27 条坑深梅花桩 clip（9 → 36），但 v10 把梅花桩原来的权重分给了这些 clip。S1 的 bins 先验按"权重 × 时长"取，各地形族占比两版完全相同：balance_beams 16.0 %、climbing 11.9 %、gaps 9.4 %、ground_recovery 11.9 %、ladder_climbing 15.9 %、stairs 12.5 %、stepping_stones 16.2 %、walking 6.2 %（S1 启动日志的 `[bins] clip-weight prior` 一行，和 v9 run 的同一行一致）。规划器的参考 replay 先在地形类型间均匀抽，梅花桩 clip 多了也不多占。会变的只有梅花桩内部单个 clip 的份额（约为原来的 1/4），以及 bins 按回报偏向难区间时实际比例会略偏离先验（看训练日志 `bins/p_mass/<族>`）。
 
 ## 3. 共同设置
 
 - 机器：5090D-17，同时最多 2 张卡。
-- 代码：`g1_scan_reconstract`。S1 固定在 b21b823（worktree `/data/miku/work/InstinctMJ-KLT-SCAN-G1-S1`，`logs` → `runs/instinctmj`）；S2 / S3 用实现完规划器锚之后的提交，另建 worktree。
+- 代码：`g1_scan_reconstract`。S1 固定在 b21b823（worktree `/data/miku/work/InstinctMJ-KLT-SCAN-G1-S1`，`logs` → `runs/instinctmj`）；S2 / S3 用 S1 结束时 `g1_scan_reconstract` 的最新提交（含 `ACP_PLANNER_KL`），另建 worktree。
 - 数据集 `sets/g1_main/v10`（代码默认，脚本里显式写 `ACP_DATASET`）；seed 1；其余全部代码默认。
 - 实验目录 `runs/instinctmj/exp/KLT-SCAN-G1/`；run 名 `rp1AcpTrackV1_KLT-SCAN-G1`、`rp1AcpStage2V1_KLT-SCAN-G1-{A,C}`、`rp1AcpStage3V1_KLT-SCAN-G1-{Adef,Canc}`。
 - 脚本开头清掉所有 `ACP_*`，只设本组要的；启动前把每组的全部 `ACP_*` 列出来。
@@ -54,8 +56,7 @@ S1 训练期间，用第 2 张卡做下面的开发和冒烟（不占训练卡�
 
 | 开发项 | 用在 | 内容 |
 |---|---|---|
-| `ACP_PLANNER_REFBC=w` | C、C·anc | 规划器在有参考的状态上对参考接触标签做 BC，loss 复用 `planner_loss`；S2 只在规划器更新段（burst）起作用 |
-| `ACP_PLANNER_KL=λ0,λ_min,T[,地形:0]` | C·anc | S3 goal 环境锚本组 S2 冻结的规划器：KL_aff + 伯努利 KL_occ，输入用 S2 replay；beam、stepping_stones 系数 0（设计文档第 5 节） |
+| `ACP_PLANNER_KL=on` | C·anc | 已实现（`rl/acp/planner_anchor.py`）：S3 goal 环境锚本组 S2 冻结的规划器，KL_aff + 伯努利 KL_occ，输入用 replay 里的 goal 状态；`on` = λ 1 → 0.1（从 `planner_update_start_iter` 起 5000 次），beam、stepping_stones 权重 0 |
 | S2 / S3 流水线脚本 | 全部 | 每组 训练 → 评测，自动 `mexp link` |
 
 ### 4.2 S2：A、C 并行（2 张卡，约 4.6 h）
@@ -65,7 +66,7 @@ S1 训练期间，用第 2 张卡做下面的开发和冒烟（不占训练卡�
 | 组 | 开关 |
 |---|---|
 | A | 代码默认（`eta_obs_max` 0.75 + `ACP_LABEL_KEEP`）；`ACP_KL_TEACHER=<S1_FINAL> ACP_KL_CLIP_W=<新表> ACP_KL_PROBE=0.05`（只记录 D，不加 loss） |
-| C | `--agent.eta-obs-max 1.0`、`ACP_LABEL_KEEP=0`；`ACP_KL_TEACHER=<S1_FINAL> ACP_KL_CLIP_W=<新表> ACP_KL_PROBE=0.05 ACP_KL_REF=on ACP_KL_PLAN=on ACP_PLANNER_REFBC=<w>` |
+| C | `--agent.eta-obs-max 1.0`、`ACP_LABEL_KEEP=0`；`ACP_KL_TEACHER=<S1_FINAL> ACP_KL_CLIP_W=<新表> ACP_KL_PROBE=0.05 ACP_KL_REF=on ACP_KL_PLAN=on` |
 
 - 训练约 3.4 h；m10000 评测约 1.2 h（同卡接着跑）。
 - **δ、λ₀ 沿用旧线标定**（参考环境 δ = 0.20，S2 λ₀ (a) 0.67 / (b) 0.70）。A、C 并行，来不及先用新老师标定；λ 会自适应。A 训完后用 `kl_probe.py` 在 A m10000 上按设计文档第 1 步重标（手接触族 D(o_ref) 中位数的 0.5 倍、锚梯度占 10 % 的 λ₀，约 15 min）。新 δ 和 0.20 差 2 倍以上时，C 的约束松紧就不对了，先报告，再决定要不要重跑 C（+4.6 h）。
@@ -77,7 +78,7 @@ S1 训练期间，用第 2 张卡做下面的开发和冒烟（不占训练卡�
 | 组 | 起点 | 开关 |
 |---|---|---|
 | A·def | A m10000 | 代码默认（EO75 参考环境 + LABEL_KEEP）；`ACP_KL_TEACHER ACP_KL_CLIP_W ACP_KL_PROBE=0.05`（只记录） |
-| C·anc | C m10000 | `--agent.eta-obs-max 1.0`、`ACP_LABEL_KEEP=0`；`ACP_KL_REF=on ACP_KL_PLAN=on`（goal 环境按地形用 EO75 S3 中位数的 δ_b，起身不锚；S3 λ₀ (a) 0.077 / (b) 0.023）、`ACP_PLANNER_REFBC`、`ACP_PLANNER_KL`；老师、clip 权重、探针同上 |
+| C·anc | C m10000 | `--agent.eta-obs-max 1.0`、`ACP_LABEL_KEEP=0`；`ACP_KL_REF=on ACP_KL_PLAN=on`（goal 环境按地形用 EO75 S3 中位数的 δ_b，起身不锚；S3 λ₀ (a) 0.077 / (b) 0.023）、`ACP_PLANNER_KL=on`；老师、clip 权重、探针同上 |
 
 - 训练约 3.1 h；m4000、m8000 评测约 1.3 h。
 - goal 环境的 δ_b 也是旧线（EO75 S3 m10000 对旧 S1）量的；S3 结束后在 A·def m8000 上用新老师重量一次，只记录。
@@ -135,5 +136,6 @@ C 没通过时先查原因（δ 不对，还是锚本身不够），不直接进
 
 ## 8. 进度
 
-- 12-16 01:03 第一次启动 S1（GPU1）。发现 S1 一个进程占满 31.5 GB，原计划同卡边训边评测放不下，停掉改成"训完再评"。被 SIGKILL 的进程让 GPU1 停在 100 % 利用率、无进程（stuck），需要管理员重置。
+- 12-16 01:03 第一次启动 S1（GPU1）。发现 S1 一个进程占满 31.5 GB，原计划同卡边训边评测放不下，停掉改成"训完再评"。被 SIGKILL 的进程让 GPU1 停在 100 % 利用率、无进程（stuck）；12-16 跑一个 1 秒的 torch 小任务后恢复。
 - 12-16 01:08 S1 重新启动（GPU4，b21b823）。启动日志确认：scan 三项开、不对称标签 `label_neg [4,1]` / `body_w [3,1]`、v10、bins 先验占比同上。
+- 12-16 实现 `ACP_PLANNER_KL`（见 HISTORY 改动记录），冒烟通过；REFBC 确认已由默认的 command 标签提供，不另外实现。

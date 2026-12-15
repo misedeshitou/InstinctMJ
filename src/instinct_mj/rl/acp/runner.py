@@ -439,6 +439,11 @@ class ACPRunner:
                 batch_size=c["planner_batch"], sub_batches=c["planner_sub_batches"], min_entries=c["planner_min_entries"],
                 hand_pos_weight=self.hand_pos_weight_table(), **self.pretrain_replay_args(),
             )  # fmt: skip
+            from . import planner_anchor
+
+            self.planner_kl = planner_anchor.from_env(self)  # (``ACP_PLANNER_KL``, Stage 3; None when off)
+            if self.planner_kl is not None:
+                self.planner_trainer.aux = self.planner_kl.loss
             if c["planner_label_source"] not in ("hindsight", "command"):
                 raise ValueError(f"planner_label_source {c['planner_label_source']!r}: expected hindsight / command")
             self.burst_pending: dict[tuple[int, int], int] = {}  # (terrain type, tile) -> kept goal episodes since its last burst
@@ -849,7 +854,7 @@ class ACPRunner:
         self.burst_last_it, self.burst_count = self.it, self.burst_count + 1
         print(f"[planner burst {self.burst_count}] it {self.it}: {tr.num_updates - steps0} steps (periodic, every {c['planner_burst_period']}) on "
               f"{len(self.replay)} replay samples | aff {losses.get('affordance', float('nan')):.3f} occ {losses.get('occupancy', float('nan')):.4f} "
-              f"acc {losses.get('occ_acc', float('nan')):.3f}", flush=True)
+              f"acc {losses.get('occ_acc', float('nan')):.3f}" + (f" | kl aff {losses['kl_aff']:.4f} occ {losses['kl_occ']:.4f} lambda {losses['kl_lambda']:.3f}" if 'kl_aff' in losses else ""), flush=True)
         return dict(losses)
 
     def save_replays(self, prefix: str) -> None:
@@ -975,7 +980,7 @@ class ACPRunner:
         names = getattr(self, "burst_type_names", None)
         tiles = ", ".join(f"{names[t] if names and 0 <= t < len(names) else t}:{tile}" for t, tile in due)
         print(f"[planner burst {self.burst_count}] it {self.it}: {tr.num_updates - steps0} steps on {len(due)} due tile(s) ({tiles}; {n_due} samples, {frac:.0%} of a batch) | "
-              f"aff {losses.get('affordance', float('nan')):.3f} occ {losses.get('occupancy', float('nan')):.4f} acc {losses.get('occ_acc', float('nan')):.3f}", flush=True)
+              f"aff {losses.get('affordance', float('nan')):.3f} occ {losses.get('occupancy', float('nan')):.4f} acc {losses.get('occ_acc', float('nan')):.3f}" + (f" | kl aff {losses['kl_aff']:.4f} occ {losses['kl_occ']:.4f} lambda {losses['kl_lambda']:.3f}" if 'kl_aff' in losses else ""), flush=True)
         return {**losses, "burst_tiles": float(len(due)), "burst_due_frac": float(frac)}
 
     def _build_fns(self):
@@ -2175,6 +2180,7 @@ class ACPRunner:
             **({"planner_trainer": self.planner_trainer.state_dict()} if self.planner_trainer is not None else {}),
             **({"term_head": self.term_head.state_dict(), "opt_term": self.opt_term.state_dict()} if self.term_head is not None else {}),
             **({"kl_anchor": self.kl_anchor.state()} if self.kl_anchor is not None else {}),
+            **({"planner_kl_teacher": self.planner_kl.state()} if getattr(self, "planner_kl", None) is not None else {}),
         }, self._sidecar(path))  # fmt: skip
 
     @staticmethod
@@ -2273,6 +2279,11 @@ class ACPRunner:
         if self.planner_trainer is not None and "planner_trainer" in ck:  # a Stage 1 sidecar has no planner: it starts from its initial weights
             self.planner_trainer.load_state_dict(ck["planner_trainer"])
             self.planner_trainer.set_lr(self.cfg["planner_lr"])  # the saved optimizer carries its own lr: this run's ``planner_lr`` wins (experiment 3 lowers it)
+        if getattr(self, "planner_kl", None) is not None:  # (a Stage 2 sidecar has none: the teacher stays the planner the run starts from)
+            if "planner_kl_teacher" in ck:
+                self.planner_kl.load_state(ck["planner_kl_teacher"])
+            elif ck.get("iteration", 0) > 0 and "critic_goal" in ck:
+                print("[planner-kl] WARNING: resuming a Stage 3 run without a saved teacher: the teacher is the resumed planner", flush=True)
 
     def train_mode(self) -> None:
         """Training mode of the policy and the normalizers (``OnPolicyRunner.train_mode``)."""

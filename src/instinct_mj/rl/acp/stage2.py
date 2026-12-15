@@ -651,6 +651,8 @@ class PlannerTrainer:
         self.pretrain_replay, self.pretrain_frac = pretrain_replay, (pretrain_frac if pretrain_replay is not None else 0.0)
         """A fixed replay (the pretraining data) that every batch draws ``pretrain_frac`` of its samples from (``planner_pretrain_replay``)."""
         self.num_updates = 0
+        self.aux = None
+        """Optional extra loss of every optimizer step (``planner_anchor.PlannerAnchor.loss``): ``aux(planner)`` -> (loss, parts) or None."""
 
     def set_lr(self, lr: float) -> None:
         """Learning rate of the planner optimizer (after ``load_state_dict``, which restores the saved one)."""
@@ -700,6 +702,12 @@ class PlannerTrainer:
                 loss.backward()
                 for k, v in parts.items():
                     acc[k] = acc.get(k, 0.0) + (v if k == "affordance" else v / self.sub_batches)  # affordance: already a share of the batch
+            if self.aux is not None:
+                extra = self.aux(self.planner)
+                if extra is not None:
+                    extra[0].backward()
+                    for k, v in extra[1].items():
+                        acc[k] = acc.get(k, 0.0) + v
             self.opt.step()
             self.num_updates += 1
         return {k: float(v) / self.updates_per_iter for k, v in acc.items()}
