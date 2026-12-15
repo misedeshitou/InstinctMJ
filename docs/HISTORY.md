@@ -33,6 +33,19 @@
 
 ### 2026-12-15
 
+#### KL 锚：goal 环境 δ_b 按地形取 EO75 S3 中位数、标定值写成开关默认值；eval_tracker 收进阶段 0 跟踪的两个功能
+- 原因：KLT-G1 第 1 步标定后，原计划 goal 环境 δ_b = δ_a 太紧。EO75 S3 m10000 在 goal 环境离 S1 的 D 约 1.0（梯子 1.8），但能过大部分 goal 地形；S1 当控制器在 goal L0 总成功率只有 0.22（EO75 S2 0.47）。δ_b = 0.20 会让 λ 一路翻倍，把策略拉回一个过不去的老师。用户 12-15 同意改成按地形取 EO75 S3 中位数、起身不锚。另外 teacher_cmp 用的 scratch 脚本 `eval_tracker_phase_cur.py`（失败时的 clip 进度、强制接触来源）要收进仓库。
+- 改动：
+  - `rl/acp/kl_anchor.py`：标定值写成常量 `DELTA = 0.20`、`LAMBDA0`（S2 (a) 0.67 / (b) 0.70，S3 (a) 0.077 / (b) 0.023）、`GOAL_DELTA`（stairs_up 0.92、stairs_down 1.05、gap 0.97、beam 1.02、stepping_stones 1.01、climb_over 0.97、ladder 1.81、getup 不锚）。`ACP_KL_REF` / `ACP_KL_PLAN` 新增取值 `on`（按阶段取标定值）；省略 `@λ₀` 时也按阶段取（以前是 1）。`ACP_KL_PLAN` 的头一个 δ 只管参考环境，goal 环境默认用 `GOAL_DELTA`，可用 `地形:δ` 覆盖、`地形:off` 关掉；关掉的地形不进 (b) 的 loss 和梯度诊断，D 照常记录。只设 `ACP_KL_TEACHER` 仍然只记录。
+  - `scripts/acp/eval_tracker.py`：每个 clip 输出 `fail_progress`（没走到 clip 结尾的回合结束时的 clip 进度）；新增 `--contact-source reference|planner`（替代 scratch 的 `EVAL_SRC` 猴子补丁），JSON 里记录 `contact_source`。
+  - `docs/plans/kl_teacher_anchor_g1.md`：4.8 节换成新表和原因，4.9 节记下 goal 命令不是分布外，第 6 节改开关写法。
+- 开关 / 默认：锚仍然默认关（不设 `ACP_KL_TEACHER` 训练不变）。实验组写法：`ACP_KL_TEACHER=<S1 ckpt> ACP_KL_CLIP_W=<tsv> ACP_KL_REF=on ACP_KL_PLAN=on`。
+- 验证（5090D-17，v9，`ACP_SCAN_POOL/NOISE/OCCLUSION=off`、`ACP_LABEL_KEEP=0`）：
+  - 解析：`on` 在 S2 / S3 分别给出 (0.20, 0.67/0.70) 和 (0.20, 0.077/0.023)；`0.2@0,getup:2.0,ladder:off`、非法值报错都符合预期。
+  - S3 冒烟（EO75 S2 m10000 起 80 次，`klt_smoke_s3_def`）：启动日志 7 个 goal 地形的 δ 和表一致，`not anchored: ['plan_goal/getup']`；getup 的 λ 一直是 0。第 50 次自适应后参考环境 (a) λ 0.077 → 0.154（D 0.34 > 1.5·0.20），goal 各地形 λ 0.023 → 0.012（D 0.2–0.4，远低于 δ/1.5）；锚梯度占比 (a) 约 0.1、(b) 约 0.01。
+  - S3 开销：同一张卡先后跑不带锚的 80 次（`klt_smoke_s3_nokl`），第 30–80 次带锚平均 0.946、不带锚 0.962 it/s，慢约 1.7 %；第 10–20 次 0.98 / 1.02，慢约 3 %；显存多 0.2 GB。带锚那次前半段 GPU1 上同时跑了两个短评测，数字偏保守。
+  - eval_tracker：EO75 S2 m10000、梯子 4 个 clip、`--contact-source reference`，8 回合，success 4 个都是 1.00，和 teacher_cmp 的 scratch 结果（16 回合，1.00）一致；`fail_progress`、`contact_source` 写进了 JSON。不关 scan 开关时同一个 checkpoint 得 0（当前默认的 scan 处理和这个旧 checkpoint 不一致），评测旧 checkpoint 要像 KLT 的其它命令一样关掉。`--contact-source planner` 没有单独测。
+- 实验效果：待补（第 2 步 S2 四组、第 3 步 S3 2×2）。
 #### 跟踪器的 S1 老师锚（KL 锚，KLT-G1 第 1 步），默认关（7fd0c0d）
 - 改动：新增 `rl/acp/kl_anchor.py`：动作距离 D = ‖π − π₁‖² / A（π₁ = 冻结的 S1 actor，用它自己的归一化器），(a) 反事实参考观测、(b) 实际执行的观测两种锚，每组自适应 λ（不退火）、按 clip 加权。S2 的策略更新（CUDA graph 内）和 S3 的更新（参考环境 (a)+(b)，goal 环境按地形类型 (b)）都接上；探针环境执行参考目标，只用于监控。新增 `scripts/acp/kl_probe.py`（测已有 checkpoint 相对 S1 的 D 分布和梯度范数，标定 δ、λ₀）、`scripts/acp/kl_clip_weights.py`（由第 0 步评测生成 clip 权重表）。
 - 原因：η_obs → 1 以后跟踪器再也看不到参考接触目标，S1 的接触跟踪（梯子 / 攀爬 / 起身的手接触）会被遗忘；EO75 靠 25 % 环境真的执行参考目标来保，代价见 `docs/plans/kl_teacher_anchor_g1.md` 第 2 节。锚只在输出上和 S1 比对，不执行。

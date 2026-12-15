@@ -19,10 +19,12 @@ the runners' ``policy_graph_state``; the statistics leave the update as one vect
 
 Switches (all off by default; the run is unchanged without ``ACP_KL_TEACHER``):
   ACP_KL_TEACHER=<model_<it>.pt>                                 the teacher actor and its policy normalizer (a Stage 1 checkpoint)
-  ACP_KL_REF=<delta>[@<lambda0>]                                 (a); lambda0 default 1, 0 = log only
-  ACP_KL_PLAN=<delta>[@<lambda0>][,<arena type>:<delta>...]     (b); per-type deltas of the Stage 3 goal starts (others: <delta>)
+  ACP_KL_REF=on | <delta>[@<lambda0>]                            (a); 0 = log only
+  ACP_KL_PLAN=on | <delta>[@<lambda0>][,<arena type>:<delta>|off...]   (b) of the reference starts (<delta>) and of the Stage 3 goal starts
+                                                                 (per arena type: ``GOAL_DELTA`` unless overridden; off: that type is not anchored)
   ACP_KL_CLIP_W=<tsv>                                            clip weights (``scripts/acp/kl_clip_weights.py``); clips not in the table: 1
   ACP_KL_PROBE=<fraction>                                        probe envs that always execute the reference targets (monitor; ``ACPRunner``)
+``on`` / a missing ``@<lambda0>`` take the calibrated values of the stage (``DELTA``, ``LAMBDA0``).
 """
 
 from __future__ import annotations
@@ -39,23 +41,42 @@ ADAPT_EVERY = 50
 ROWS = 16384
 """About this many imagined states per anchor term and update (every ``stride``-th step of the horizon)."""
 
+# KLT-G1 step 1 calibration (docs/HISTORY.md, 2026-12-15, teacher S2EXP-G1 S1 m50000, sets/g1_main/v9).
+DELTA = 0.20
+"""delta of (a) and of (b) on the reference starts: 0.5 x the median D(o_ref) of EO75 S2 m10000 on ladder + climbing + get-up (0.407)."""
+LAMBDA0 = {"s2": {"ref": 0.67, "plan": 0.70}, "s3": {"ref": 0.077, "plan": 0.023}}
+"""lambda0 per stage: the anchor gradient at about 10 % of the actor gradient (EO75 S2 / S3 m10000). The return gradient of Stage 3 is an order of
+magnitude smaller than that of Stage 2, hence a separate Stage 3 value."""
+GOAL_DELTA: dict[str, float | None] = {"stairs_up": 0.92, "stairs_down": 1.05, "gap": 0.97, "beam": 1.02, "stepping_stones": 1.01,
+                                       "climb_over": 0.97, "ladder": 1.81, "getup": None}
+"""delta of (b) on the Stage 3 goal starts per arena type: the median D(o_plan) of EO75 S3 m10000 there, a deviation known to still pass these
+terrains (the teacher itself reaches 0.22 overall on the goal arena at level 0). None = not anchored: get-up (median D 5.9, the teacher and EO75
+S2 both 0.09 at level 0). Types not in the table take the delta of the reference starts."""
 
-def _parse(name: str, per_type: bool) -> tuple[float, float, dict[str, float]] | None:
-    """``<delta>[@<lambda0>][,<type>:<delta>...]`` of the variable ``name`` (unset / "0" / "off": None)."""
+
+def _parse(name: str, per_type: bool, stage: str) -> tuple[float, float, dict[str, float | None]] | None:
+    """``on`` | ``<delta>[@<lambda0>][,<type>:<delta>|off...]`` of the variable ``name`` (unset / "0" / "off": None); ``on`` and a missing
+    lambda0 take the calibrated values of ``stage`` ("s2" / "s3")."""
     v = os.environ.get(name, "").strip()
     if not v or v.lower() in ("0", "off", "none"):
         return None
     head, *rest = [x.strip() for x in v.split(",") if x.strip()]
-    d, lam = head.split("@", 1) if "@" in head else (head, "1")
-    delta, lam0 = float(d), float(lam)
+    lam_default = LAMBDA0[stage]["ref" if name == "ACP_KL_REF" else "plan"]
+    if head.lower() == "on":
+        delta, lam0 = DELTA, lam_default
+    else:
+        d, lam = head.split("@", 1) if "@" in head else (head, None)
+        delta, lam0 = float(d), lam_default if lam is None else float(lam)
     if delta <= 0 or lam0 < 0:
         raise ValueError(f"{name}={v!r}: delta must be > 0 and lambda0 >= 0")
-    over = {}
+    over: dict[str, float | None] = {}
     for r in rest:
         if not per_type or ":" not in r:
-            raise ValueError(f"{name}={v!r}: expected <delta>[@<lambda0>]" + ("[,<arena type>:<delta>...]" if per_type else ""))
-        k, x = r.split(":", 1)
-        over[k.strip()] = float(x)
+            raise ValueError(f"{name}={v!r}: expected on | <delta>[@<lambda0>]" + ("[,<arena type>:<delta>|off...]" if per_type else ""))
+        k, x = (s.strip() for s in r.split(":", 1))
+        over[k] = None if x.lower() == "off" else float(x)
+        if over[k] is not None and over[k] <= 0:
+            raise ValueError(f"{name}={v!r}: delta of {k} must be > 0 (or off)")
     return delta, lam0, over
 
 
@@ -75,7 +96,8 @@ def grad_norm(grads) -> torch.Tensor:
 def from_env(runner) -> "KLAnchor | None":
     """The anchor of the ``ACP_KL_*`` switches for ``runner`` (``ACPRunner`` / ``ACPStage3Runner``, called by ``setup_training``), None when off."""
     path = os.environ.get("ACP_KL_TEACHER", "").strip()
-    ref, plan = _parse("ACP_KL_REF", False), _parse("ACP_KL_PLAN", True)
+    stage = "s3" if hasattr(runner, "goal_term") else "s2"
+    ref, plan = _parse("ACP_KL_REF", False, stage), _parse("ACP_KL_PLAN", True, stage)
     clip_w = os.environ.get("ACP_KL_CLIP_W", "").strip()
     if not path:
         if ref is not None or plan is not None or clip_w:
@@ -124,9 +146,13 @@ class KLAnchor(nn.Module):
                 raise ValueError(f"ACP_KL_PLAN: unknown arena types {sorted(unknown)} (types: {self.types})")
             self.delta[1], self.lam0[1] = d_b, l_b
             for k, t in enumerate(self.types):
-                self.delta[2 + k], self.lam0[2 + k] = over.get(t, d_b), l_b
+                d = over[t] if t in over else GOAL_DELTA.get(t, d_b)
+                if d is not None:
+                    self.delta[2 + k], self.lam0[2 + k] = d, l_b
         self.on_a, self.on_b = self.lam0[0] > 0, any(x > 0 for x in self.lam0[1:])
         self.register_buffer("lam", torch.tensor(self.lam0, dtype=torch.float32, device=dev))
+        # the goal rows of an arena type that is off stay out of L_b and of its gradient diagnostics (their D is still logged); log only: all rows
+        self.register_buffer("in_b", torch.tensor([0.0] + [0.0 if plan is not None and math.isnan(d) else 1.0 for d in self.delta[1:]], device=dev))
         names = list(runner.motion_names)
         w = torch.ones(len(names))
         if clip_w_path:
@@ -152,6 +178,7 @@ class KLAnchor(nn.Module):
         self.n_ad = 0
         print(f"[kl] teacher {teacher_path} (obs {obs_dim}); " + ", ".join(
             f"{n}: delta {d:.4g} lambda0 {l:.4g}" for n, d, l in zip(self.group_names, self.delta, self.lam0) if not math.isnan(d))
+            + (f"; not anchored: {[n for n, d in zip(self.group_names[2:], self.delta[2:]) if math.isnan(d)]}" if plan is not None and self.types else "")
             + ("" if (self.on_a or self.on_b) else " (log only: no group has lambda0 > 0)") + f"; ~{ROWS} rows per term, lambda adapted every {ADAPT_EVERY} updates", flush=True)
 
     # ------------------------------------------------------------------------------------------------
@@ -202,7 +229,8 @@ class KLAnchor(nn.Module):
             grp_sum.index_add_(0, gi, D_goal.detach())
             grp_w.index_add_(0, gi, torch.ones_like(D_goal))
             if goal_in_loss:
-                num_b, den_b, lnum_b = num_b + D_goal.sum(), den_b + D_goal.numel(), lnum_b + (lam[gi] * D_goal).sum()
+                wg = self.in_b[gi]
+                num_b, den_b, lnum_b = num_b + (wg * D_goal).sum(), den_b + wg.sum(), lnum_b + (wg * lam[gi] * D_goal).sum()
         raw_b, L_b = num_b / den_b.clamp(min=1e-6), lnum_b / den_b.clamp(min=1e-6)
         ones = torch.ones_like(D_ref)
         fam_stats = [torch.zeros(self.F, device=dev).index_add_(0, fam, x) for x in (D_ref.detach(), ones, D_plan.detach())]

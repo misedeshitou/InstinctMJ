@@ -24,7 +24,11 @@ robot / the reference contact flag; ratio < 1 = fewer steps than the reference) 
 Both signals are debounced the same way first (a foot is down once its flag has been on for ``--step-min-steps`` steps and up again once it has been off as
 long), so that a chattering measured contact does not count as steps.
 
-    ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.eval_tracker <checkpoint> [--task sm|xy|bm|c|ch5|<id>] [--mode paper|robust] [--num-envs 128] [--episodes 8] [--clip-regex .*] [--out eval.json]
+Per clip also the clip progress (0..1) at the end of every episode that did not reach the clip end (``fail_progress``: where the tracker drops out).
+``--contact-source reference|planner``: the contact targets of the observation (a Stage 2 / 3 checkpoint follows its planner by default; ``reference``
+measures whether it still tracks the reference contacts, ``planner`` puts the planner of the checkpoint in front of a Stage 1 tracker).
+
+    ACP_DATASET=<dir> python -m instinct_mj.scripts.acp.eval_tracker <checkpoint> [--task sm|xy|bm|c|ch5|<id>] [--mode paper|robust] [--num-envs 128] [--episodes 8] [--clip-regex .*] [--contact-source reference|planner] [--out eval.json]
 """
 
 from __future__ import annotations
@@ -76,6 +80,7 @@ def main() -> None:
     parser.add_argument("--clip-regex", default=".*", help="only the clips whose name matches")
     parser.add_argument("--ppo-task", default=None, help="the checkpoint is of this PPO task (instinct_rl OnPolicyRunner, e.g. Instinct-ACP-Track-RP1-PPO-v1): its policy acts; the ACP runner of --task is built only for the kinematics / reference / contact readers (no checkpoint)")
     parser.add_argument("--step-min-steps", type=int, default=3, help="stepping metric: a foot is down (up) once its contact flag has been on (off) for this many control steps; touchdown = up -> down")
+    parser.add_argument("--contact-source", default=None, choices=("reference", "planner"), help="contact targets of the observation (default: the runner option of the run the checkpoint comes from)")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
     paper = args.mode == "paper"
@@ -99,7 +104,10 @@ def main() -> None:
         import yaml
         agent.update({k: v for k, v in yaml.safe_load(open(_saved)).items() if not isinstance(v, dict) and k in agent})
     agent.update(planner_record_steps=1, compile=False, compile_policy=False, buffer_steps=64, warmup_steps=32)
+    if args.contact_source is not None:
+        agent.update(contact_source=args.contact_source, train_planner=args.contact_source == "planner")
     runner = load_runner_cls(args.task)(vec, agent, None, device)
+    print(f"[eval] contact source {runner.cfg['contact_source']}, planner {runner.planner is not None}", flush=True)
     if args.ppo_task is None:
         runner.load(args.checkpoint)
     runner.resume_path = None  # the policy only: the sidecar (world model, critic, bins) is not needed and its DR-range xi encoding does not match a --mode paper env (no DR)
@@ -129,6 +137,7 @@ def main() -> None:
     final_xy_episodes: list[list[float]] = [[] for _ in range(num_clips)]  # horizontal pelvis error at the end of every finished episode
     onsets: list[list[torch.Tensor]] = [[] for _ in range(num_clips)]
     max_xy_episodes: list[list[float]] = [[] for _ in range(num_clips)]  # per clip: the largest horizontal pelvis error of every finished episode
+    fail_prog: list[list[float]] = [[] for _ in range(num_clips)]  # per clip: the clip progress at the end of every episode that did not reach the clip end
     from instinct_mj.rl.acp.robot_profile import env_profile
 
     feet = [i for i, n in enumerate(env_profile(env).contact_links) if "ankle" in n]
@@ -219,6 +228,11 @@ def main() -> None:
                         z_end_episodes[k].append(ze)
                         if abs(gf) > 0.3:
                             climb_episodes[k].append(gr / gf)
+                    cid = motion.clip_id[f1[first_ids]]
+                    prog = (f1[first_ids] - motion.clip_start[cid]).float() / (motion.clip_end[cid] - motion.clip_start[cid]).float().clamp(min=1)
+                    for k, pr, r_ in zip(clip.tolist(), prog.tolist(), reached.tolist()):
+                        if not r_:
+                            fail_prog[k].append(pr)
                     for k, v, v_end in zip(clip.tolist(), maxxy[first_ids].tolist(), xy[first_ids].tolist()):
                         max_xy_episodes[k].append(v)
                         final_xy_episodes[k].append(v_end)
@@ -249,7 +263,7 @@ def main() -> None:
                    label_agreement=float(agree_n[k] / agree_d[k].clamp(min=1)), onset_err_median=float(o.median()) if len(o) else float("nan"),
                    onset_err_p90=float(torch.quantile(o, 0.9)) if len(o) else float("nan"), onsets=len(o),
                    touchdowns=float(td_robot[k]), touchdowns_ref=float(td_ref[k]), both_feet=float(both_robot[k] / live_steps[k].clamp(min=1)),
-                   both_feet_ref=float(both_ref[k] / live_steps[k].clamp(min=1)))
+                   both_feet_ref=float(both_ref[k] / live_steps[k].clamp(min=1)), fail_progress=sorted(round(x, 2) for x in fail_prog[k]))
         rows.append(row)
         if row["episodes"] > 0:
             for key in ("survive", "success", "strict_success", "label_agreement"):
@@ -294,7 +308,7 @@ def main() -> None:
     print(f"overall (mean over {len(valid)} clips, {int(count.sum())} episodes, {int(unfinished.sum())} unfinished): survive {overall['survive']:.3f} success {overall['success']:.3f} strict {overall['strict_success']:.3f} label agreement {overall['label_agreement']:.3f}")
     print(f"peak GPU memory allocated by torch: {torch.cuda.max_memory_allocated() / 2**30:.2f} GB")
     if args.out:
-        json.dump(dict(checkpoint=args.checkpoint, task=args.task, mode=args.mode, failure=thresholds, overall=overall, families=summary, clips=rows, max_xy_episodes={names[k]: v for k, v in enumerate(max_xy_episodes) if v}), open(args.out, "w"), indent=1)
+        json.dump(dict(checkpoint=args.checkpoint, task=args.task, mode=args.mode, contact_source=runner.cfg["contact_source"], failure=thresholds, overall=overall, families=summary, clips=rows, max_xy_episodes={names[k]: v for k, v in enumerate(max_xy_episodes) if v}), open(args.out, "w"), indent=1)
 
 
 if __name__ == "__main__":
