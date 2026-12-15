@@ -33,6 +33,12 @@
 
 ### 2026-12-15
 
+#### 跟踪器的 S1 老师锚（KL 锚，KLT-G1 第 1 步），默认关（7fd0c0d）
+- 改动：新增 `rl/acp/kl_anchor.py`：动作距离 D = ‖π − π₁‖² / A（π₁ = 冻结的 S1 actor，用它自己的归一化器），(a) 反事实参考观测、(b) 实际执行的观测两种锚，每组自适应 λ（不退火）、按 clip 加权。S2 的策略更新（CUDA graph 内）和 S3 的更新（参考环境 (a)+(b)，goal 环境按地形类型 (b)）都接上；探针环境执行参考目标，只用于监控。新增 `scripts/acp/kl_probe.py`（测已有 checkpoint 相对 S1 的 D 分布和梯度范数，标定 δ、λ₀）、`scripts/acp/kl_clip_weights.py`（由第 0 步评测生成 clip 权重表）。
+- 原因：η_obs → 1 以后跟踪器再也看不到参考接触目标，S1 的接触跟踪（梯子 / 攀爬 / 起身的手接触）会被遗忘；EO75 靠 25 % 环境真的执行参考目标来保，代价见 `docs/plans/kl_teacher_anchor_g1.md` 第 2 节。锚只在输出上和 S1 比对，不执行。
+- 开关 / 默认：全部默认关，不设 `ACP_KL_TEACHER` 时训练不变。`ACP_KL_TEACHER=<S1 ckpt>`、`ACP_KL_REF=δ[@λ₀]`、`ACP_KL_PLAN=δ[@λ₀][,地形:δ,...]`、`ACP_KL_CLIP_W=<tsv>`、`ACP_KL_PROBE=<比例>`。
+- 验证：5090D-17、v9。编译通过；S1 m50000 对自己测 D 在所有族上都是 0；S2 冒烟带锚 130 次、不带锚 60 次，S3 冒烟 60 次，D、λ 都有日志、没有报错；三个已有 checkpoint 的标定见「训练 / 评测记录」KLT-G1 第 1 步。**还没测**每次迭代比不带锚慢多少（目标 ≤ 15 %）。
+- 实验效果：待补（第 2 步 S2 四组对照）。
 #### 不对称接触标签项默认开：ACP_LABEL_NEG=4,1、ACP_LABEL_BODY_W=3,1（bb08b40）
 - 改动：`acp_env_cfg.label_asym_params` 在变量不设时用 `LABEL_ASYM_DEFAULTS`（`ACP_LABEL_NEG` 4,1、`ACP_LABEL_BODY_W` 3,1，即 yzq formal / LBLASYM-G1 lbl 组的值）。三个阶段的参考跟踪 `track_contact_label` 都用它（S2 / S3 有 `ACP_LABEL_KEEP`，参考接触标签不退火），想象里同一套参数（`params/env.yaml` 里记录）。
 - 原因：用户 12-15。LBLASYM-G1（S1 8000 / S2 10000 / S3 6000，v10）S3 m6000 分地形 lbl / ctrl：平均 .705 / .564，beam .58 / 0，stones .19 / 0，stairs_up .90 / .65；梯子两组都是 0（S1 太短）。
@@ -839,6 +845,17 @@
 
 ## 二、训练 / 评测记录
 
+#### KLT-G1 第 1 步：标定 δ、λ₀ 和 S1 的 goal 检查（2026-12-15，5090D-17 GPU0 / GPU1）
+- 代码：7fd0c0d（主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v9；开关：`ACP_KL_TEACHER` = S2EXP-G1 S1 m50000，`ACP_KL_CLIP_W=exp/KLT-G1/teacher_clip_w.tsv`，`ACP_SCAN_POOL/NOISE/OCCLUSION=off`、`ACP_LABEL_KEEP=0`；`kl_probe.py --num-envs 1024 --collect 400 --batches 8 --eta-obs 1`。
+- 验证什么：按计划第 7 节第 1 步，用已有 checkpoint 相对 S1 的 D 定 δ_a、λ₀，并检查 S1 在 S3 goal 环境能不能当老师。
+- 结果：
+  - 手接触族（梯子 + 攀爬 + 起身）D(o_ref) 中位数：EO75 S2 m10000 0.407，S2 frozen m6000 0.406，EO75 S3 m10000（参考环境）0.523。S1 对自己 0。
+  - **δ_a = 0.5 × 0.407 ≈ 0.20**，相当于每个关节动作差的均方根 0.45（策略输出单位），乘 action scale 0.25 ≈ 0.11 rad（约 6.4°）。
+  - λ₀（锚梯度占 10 %）：S2（EO75 S2 m10000）|g_J| 14.1、|g_D(o_ref)| 2.09、|g_D(o_plan)| 2.00 → (a) 0.67、(b) 0.70。S3（EO75 S3 m10000）|g_J| 只有 1.68、|g_D(o_plan)| 7.22 → (a) 0.077、(b) 0.023，和 S2 差一个量级，S3 要单独定 λ₀。
+  - S3 goal 环境的 D(o_plan) 中位数（EO75 S3 m10000）：stairs_up 0.92、stairs_down 1.05、gap 0.97、beam 1.02、stepping_stones 1.01、climb_over 0.97、ladder 1.81、getup 5.87，是参考环境的 4–5 倍（getup 约 30 倍）。
+  - goal 检查（L0，eval_goal 每地形 64 回合）：S1 actor + EO75 S2 规划器 0.221，EO75 S2 自己 0.473；S1 在 beam 0、stepping_stones 0、climb_over 0.06、stairs_up 0.34。
+- 结论 / 后续：S2 和 S3 参考环境按计划用 δ_a = 0.20。S3 goal 环境如果按计划取 δ_b = δ_a（gap / stones / beam 取 4·δ_a），等于把一个能过这些地形的策略拉回 S1，而 S1 在 L0 上就过不去，getup 更是差得远。goal 命令本身不是分布外（方向向量在两个阶段都饱和到单位长度），差别来自 goal 地形上的状态。goal 环境的 δ_b 怎么取待用户决定，第 2 步 S2 对照不受影响。
+- 产物：服务器 `runs/instinctmj/exp/KLT-G1/eval/probe/{s1self,s2frozen_m6000,eo75_s2_m10000_hand,eo75_s3_m10000}.json`、`goal_L0_*.json`，日志 `exp/KLT-G1/logs/klt_probe_*.log`。
 #### SCAN-G1 S1 训练时长评测：各技能成功率随迭代（2026-12-15，5090D-17 GPU0 / GPU3）
 - 原因：LBLASYM-G1（S1 只训 8000）两组梯子都是 0，SCAN-G1（S1 30000）的 S3 早期梯子到过 .48。要确定 S1 该训多久。
 - 做法：eval_tracker（paper 模式，每个片段从 phase 0 跑到结尾，每个片段 8 回合，数据集 sets/g1_main/v9 共 69 个片段）评测 `rp1AcpTrackV1_SCAN-G1` m2000–m30000，每 2000 一个点，加 m4000；按 metadata 的 `dataset` 字段分技能（同训练日志 `sim/terminated_fraction/<技能>` 的分组）。worktree `InstinctMJ-SCAN-G1` @a8fd9d4，脚本 `/data/miku/work/scan_s1_tracker_curve.sh`。
