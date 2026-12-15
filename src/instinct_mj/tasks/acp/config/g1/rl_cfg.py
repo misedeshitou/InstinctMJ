@@ -70,6 +70,17 @@ class G1AcpStage2RunnerCfg(G1AcpTrackRunnerCfg):
     restart_iteration: bool = True
     wm_only_iters: int = 0  # the world model comes from Stage 1
     eta_obs_max: float = 0.75  # 2026-12-12 (user): the EO75 switches are the defaults: 1 - 0.75 of the env steps keep the reference command
+    # 2026-12-15 (user): the Stage 2 of SCAN-G1-S3D3K ("S2-B") is the default. Starts from a Stage 1 checkpoint and the pretrained planner
+    # (``pretrain_planner.py collect`` (command labels) + ``train``: ``--agent.planner-checkpoint <out>/planner_<tag>.pt``). The planner is frozen
+    # until 7000 (both annealings over), then a burst of 200 optimizer steps every 300 iterations (the first at 7300: the controller adapts
+    # first) on command labels, every batch 25 % from the pretraining replay (``replay_train.pt`` beside the planner checkpoint); the replays
+    # are saved at the end (Stage 3 starts from them).
+    planner_update_start_iter: int = 7000
+    planner_burst_period: int = 300
+    planner_burst_steps: int = 200
+    planner_label_source: str = "command"
+    planner_pretrain_replay: str = "auto"
+    save_replays_on_finish: bool = True
 
     def __post_init__(self):
         super().__post_init__()

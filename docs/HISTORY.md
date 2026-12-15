@@ -31,6 +31,27 @@
 
 ## 一、改动记录
 
+### 2026-12-15
+
+#### 默认分支改成 g1_scan_reconstract；SCAN-G1-S3D3K 的 S2 / S3 设置改成代码默认值，S3 也用 command 标签（未提交）
+- 改动：
+  - 分支：`acp_origin_reconstruct_g1` 合并进 `g1_scan_reconstract`（4f06578，只有 HISTORY 冲突，两边都保留）。合并带进来的会影响训练的变化：训练集默认 `sets/g1_main/v10`（4057f91），S3 梅花桩改成左右交替两列（a9252d9），不对称接触标签 `ACP_LABEL_NEG` / `ACP_LABEL_BODY_W`（197f22c，默认关）。`CLAUDE.md` / `AGENTS.md` 和仓库外的 fleet 配置（`repos.txt`、`projects/InstinctMJ.conf`、`Code/AGENTS.md`）的默认分支都改成 `g1_scan_reconstract`。
+  - G1 / RP1 Stage 2 默认（`config/g1/rl_cfg.py`）：`planner_update_start_iter` 7000、`planner_burst_period` 300、`planner_burst_steps` 200、`planner_label_source` command、`planner_pretrain_replay` auto（planner checkpoint 同目录下的 `replay_train.pt`，每个 batch 25 %）、`save_replays_on_finish` True。
+  - G1 / RP1 Stage 3 默认（`config/g1/rl_stage3_cfg.py`）：`max_iterations` 8000、`save_interval` 500、`planner_update_start_iter` 3000、`planner_label_source` command（目标回合仍是 hindsight）、`planner_replay_init` / `transition_replay_init` auto（加载的 `model_<it>.pt` 同目录下的 `replay_<it>_planner.pt` / `_transitions.pt`；转移 replay 格式不合时跳过，比如 S2 的进 S3）、`save_replays_on_finish` True。
+  - `pretrain_planner.py collect` 默认 `--labels command --train-steps 6000 --val-steps 1500`。
+  - Stage 2 没有预训练 planner（没传 `planner_checkpoint`，checkpoint 里也没有 planner）而 `planner_update_start_iter` > 0 时打 WARNING（随机 planner 会一直冻结到 7000）。
+- 原因：用户 12-15：以后默认用 scan 分支；不要靠一堆开关和启动脚本传参，复现直接 checkout 提交。SCAN-G1-S3D3K 的设置之前都是 `scan_g1_s2b.sh` / `scan_g1_s3d3k.sh` 传的 `--agent.*` 参数；用户另外要求 S3 也用 command 标签（S3D3K 的 S3 是默认 hindsight，replay 里 S2 的 command 样本和 S3 的 hindsight 样本混在一起）。
+- 开关 / 默认：没有新开关，以上都是默认值；"auto" 找不到文件时等于关。回到旧行为用原来的参数（如 `--agent.planner-update-start-iter 0 --agent.planner-burst-period 0 --agent.planner-label-source hindsight --agent.planner-pretrain-replay ""`）。现在三个阶段只需要传起点：
+  `pretrain_planner.py collect <S1>/model_30000.pt --out <P>` → `pretrain_planner.py train --out <P> --tag s30` → `instinct-train Instinct-ACP-Stage2-RP1-v1 --agent.load-run <S1> --agent.load-checkpoint model_30000.pt --agent.planner-checkpoint <P>/planner_s30.pt` → `instinct-train Instinct-ACP-Stage3-RP1-v1 --agent.load-run <S2> --agent.load-checkpoint model_10000.pt`（S1 默认 30000、S2 10000、S3 8000）。
+  和 S3D3K 仍有的差别：S3 用 command 标签（S3D3K 是 hindsight）；数据集默认 v10（S3D3K 是 v9，严格复现加 `ACP_DATASET=~/Datasets/sets/g1_main/v9` 或 checkout 13c9513）；S3 梅花桩地形不同。
+- 验证（5090D-17 GPU0，临时 worktree = 4f06578 + 本改动，`ACP_DATASET=v9` 以复用 SCAN-G1 的产物，只传起点路径，脚本 `runs/instinctmj/debug/smoke1215.sh`，日志 `runs/instinctmj/debug/20261215_defaults_smoke/`）：
+  - collect（S1 m30000，100 + 50 步）：默认 command 标签，val 收到 3 个成功回合 436 条样本。
+  - S2 从 S1 m30000 + `planner_s30.pt`，20 次：自动找到 `replay_train.pt`（55 万条，25 %），`labels command ... optimizer steps from iteration 7000`，结束时存了 `replay_20_{planner,transitions}.pt`。
+  - S3 从 SCAN-G1 S2-B m10000，40 次：`labels command ... from iteration 3000`，自动恢复 S2 的 planner replay（34 万参考样本，command），S2 的转移 replay 字段不同被跳过；用 command 标签收进 11 个成功回合，没有报错；结束时存了 replay。
+  - S3 从冒烟的 m40 续训到 45：自动恢复 `replay_40_transitions.pt`（264 × 2048）和 `replay_40_planner.pt`。
+  - 没覆盖到：S2 的 burst（7300 起）和 S3 的 burst（3000 起）在冒烟里没触发。这两段代码没改，S2-B / S3D3K 的正式 run 里跑过；S3 用 command 标签更新 planner 的效果要等正式训练。
+- 实验效果：待补（S3 command 标签 vs S3D3K 的 hindsight 还没有对照）。
+
 ### 2026-12-14
 
 #### G1 训练集切到 sets/g1_main/v10：梅花桩多坑深（4057f91）

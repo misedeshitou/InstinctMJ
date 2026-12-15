@@ -437,6 +437,10 @@ class ACPRunner:
             print(f"[planner] labels {c['planner_label_source']}, strict success {c['planner_strict_success']}"
                   + (f" (recall >= {c['planner_strict_min_recall']}, {c['planner_strict_radius']} m, +-{c['planner_strict_window']} steps)" if c["planner_strict_success"] else "")
                   + f", optimizer steps from iteration {c['planner_update_start_iter']}", flush=True)
+            if c["planner_update_start_iter"] > 0 and not c["planner_checkpoint"] and not getattr(self, "planner_loaded", False):
+                print(f"[planner] WARNING: the planner is randomly initialized and frozen until iteration {c['planner_update_start_iter']} (Stage 2 "
+                      f"default since 2026-12-15): pass --agent.planner-checkpoint <pretrain_planner.py out>/planner_<tag>.pt, or "
+                      f"--agent.planner-update-start-iter 0 for the paper's planner from scratch", flush=True)
             points_sensor = self.unwrapped.scene["acp_contact_points"]
             self.contact_point_ids = [points_sensor.primary_names.index(name) for name in profile.contact_links]
             self.last_contact_pos = torch.zeros(self.N, NUM_CONTACT, 3, device=device)
@@ -642,12 +646,17 @@ class ACPRunner:
     def pretrain_replay_args(self) -> dict:
         """``PlannerTrainer`` arguments of ``planner_pretrain_replay`` / ``planner_pretrain_frac`` (none when off)."""
         c = self.cfg
-        if not c["planner_pretrain_replay"]:
+        path = c["planner_pretrain_replay"]
+        if path == "auto":  # ``replay_train.pt`` of ``pretrain_planner.py collect`` beside the pretrained planner (none without one)
+            cand = os.path.join(os.path.dirname(os.path.expanduser(c["planner_checkpoint"])), "replay_train.pt") if c["planner_checkpoint"] else ""
+            path = cand if cand and os.path.exists(cand) else ""
+            print(f"[planner] pretraining replay (auto): {path or 'none (no replay_train.pt beside the planner checkpoint)'}", flush=True)
+        if not path:
             return {}
         from .stage2 import load_saved_replay
 
-        replay, _ = load_saved_replay(os.path.expanduser(c["planner_pretrain_replay"]), self.device, self.group_names, self.clip_names, check_switches=True)
-        print(f"[planner] pretraining replay {c['planner_pretrain_replay']}: {len(replay)} samples, {c['planner_pretrain_frac']:.0%} of every batch, "
+        replay, _ = load_saved_replay(os.path.expanduser(path), self.device, self.group_names, self.clip_names, check_switches=True)
+        print(f"[planner] pretraining replay {path}: {len(replay)} samples, {c['planner_pretrain_frac']:.0%} of every batch, "
               f"{len(replay) * replay.sample_bytes / 2**30:.2f} GiB", flush=True)
         return dict(pretrain_replay=replay, pretrain_frac=c["planner_pretrain_frac"])
 
@@ -844,13 +853,34 @@ class ACPRunner:
             msg += f"; planner: {rp.ref_size} reference + {rp.goal_size} goal samples -> {prefix}_planner.pt"
         print(msg, flush=True)
 
-    def load_transition_replay(self, path: str) -> None:
-        """``transition_replay_init``: copy a saved transition replay (``save_replays``) into the empty buffer."""
+    def replay_init_path(self, kind: str) -> str:
+        """The file of ``transition_replay_init`` / ``planner_replay_init`` (``kind`` "transition" / "planner"): the configured path, or with
+        "auto" the ``replay_<it>_{transitions,planner}.pt`` that ``save_replays_on_finish`` wrote beside the loaded checkpoint ``model_<it>.pt``
+        (a Stage 3 started from a Stage 2 checkpoint, a resumed run); "" when there is none (or the planner replay of a run without a planner)."""
+        v = self.cfg.get(f"{kind}_replay_init", "")
+        if v != "auto":
+            return os.path.expanduser(v) if v else ""
+        if kind == "planner" and getattr(self, "replay", None) is None:
+            return ""
+        path = ""
+        if self.resume_path:
+            path = os.path.join(os.path.dirname(self.resume_path), f"replay_{self.checkpoint_it}_{'transitions' if kind == 'transition' else 'planner'}.pt")
+            path = path if os.path.exists(path) else ""
+        print(f"[replays] {kind} replay init (auto): {path or 'none beside the loaded checkpoint'}", flush=True)
+        return path
+
+    def load_transition_replay(self, path: str, strict: bool = True) -> None:
+        """``transition_replay_init``: copy a saved transition replay (``save_replays``) into the empty buffer. ``strict`` False ("auto"): a
+        replay of another shape (a Stage 2 one into Stage 3: other fields) is skipped with a message instead of an error."""
         saved = torch.load(path, map_location="cpu", weights_only=False)
         b = self.buffer
         if (saved["T"], saved["N"]) != (b.T, b.N) or set(saved["data"]) != set(b.data):
-            raise ValueError(f"{path}: replay (T {saved['T']}, N {saved['N']}, {sorted(saved['data'])}) does not match this run's "
-                             f"(T {b.T}, N {b.N}, {sorted(b.data)})")
+            msg = (f"{path}: replay (T {saved['T']}, N {saved['N']}, {sorted(saved['data'])}) does not match this run's "
+                   f"(T {b.T}, N {b.N}, {sorted(b.data)})")
+            if not strict:
+                print(f"[replays] transitions not restored (auto): {msg}", flush=True)
+                return
+            raise ValueError(msg)
         for k, v in saved["data"].items():
             b.data[k].copy_(v.to(b.data[k].device))
         b.ptr, b.size = int(saved["ptr"]), int(saved["size"])
@@ -1859,10 +1889,11 @@ class ACPRunner:
             store_code_state(self.log_dir, self.git_status_repos)
         c = self.cfg
         stats = {"ep_len": [], "term": [], "done": [], "jl_soft": [], "rec_episodes": [], "rec_samples": []}
-        if c.get("transition_replay_init", ""):
-            self.load_transition_replay(os.path.expanduser(c["transition_replay_init"]))
-        if c.get("planner_replay_init", ""):
-            self.load_planner_replay(os.path.expanduser(c["planner_replay_init"]))
+        tr_init, pl_init = self.replay_init_path("transition"), self.replay_init_path("planner")
+        if tr_init:
+            self.load_transition_replay(tr_init, strict=c.get("transition_replay_init") != "auto")
+        if pl_init:
+            self.load_planner_replay(pl_init)
         self.collect(c["warmup_steps"], stats)  # also refills the (unsaved) replay buffer after a resume
         t_start = time.time() - self.wall_offset
         t_log = time.time()
@@ -2111,6 +2142,7 @@ class ACPRunner:
             if "planb" in loaded_dict:
                 planb.check_planner(loaded_dict["planb"], f"the planner of {path}")
             self.planner.load_state_dict(loaded_dict["planner_state_dict"])
+            self.planner_loaded = True
         self.checkpoint_it = loaded_dict["iter"]
         # a new stage counts its iterations (lr, eta schedules) from 0: only when the checkpoint is of the previous stage (it has no trained
         # planner; a Stage 2 checkpoint resumes at its own iteration)

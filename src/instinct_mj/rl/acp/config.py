@@ -296,7 +296,8 @@ class ACPRunnerCfg:
     """Timing slack [steps] of ``planner_strict_success`` before the start and after the end of a reference segment (0.5 s)."""
     planner_pretrain_replay: str = ""
     """``replay_train.pt`` of ``scripts/acp/pretrain_planner.py collect``: kept beside the live replay, every planner batch draws
-    ``planner_pretrain_frac`` of its samples from it (same group-uniform / clip-uniform sampling). "" = off (default)."""
+    ``planner_pretrain_frac`` of its samples from it (same group-uniform / clip-uniform sampling). "auto": the ``replay_train.pt`` beside
+    ``planner_checkpoint`` if there is one (the G1 / RP1 Stage 2 default since 2026-12-15). "" = off (default)."""
     planner_pretrain_frac: float = 0.25
     """Share of every planner batch drawn from ``planner_pretrain_replay`` (user 2026-12-10: 25 %)."""
     # ---- Stage 3 alternating planner / controller updates (user 2026-12-11; default off = the planner steps every iteration) ----
@@ -330,11 +331,13 @@ class ACPRunnerCfg:
     ``load_saved_replay`` / ``planner_pretrain_replay``, plus the goal tiles). Default False."""
     transition_replay_init: str = ""
     """A ``replay_<it>_transitions.pt`` of ``save_replays_on_finish``: copied into the transition replay before the warmup collection (same
-    ``buffer_steps``, number of envs and fields required). "" = off (default)."""
+    ``buffer_steps``, number of envs and fields required). "auto": the ``replay_<it>_transitions.pt`` beside the loaded ``model_<it>.pt`` if
+    there is one and it fits (else skipped; the G1 / RP1 Stage 3 default since 2026-12-15). "" = off (default)."""
     planner_replay_init: str = ""
     """2026-12-13 (user: resume a Stage 3 run past its budget, and start Stage 3 from the replay of its Stage 2 run): a
     ``replay_<it>_planner.pt`` of ``save_replays_on_finish`` loaded into the empty planner replay before the warmup collection (reference
-    rings, plain ring and goal tiles; same dataset and plan-B label switches required, ``ACPRunner.load_planner_replay``). "" = off (default)."""
+    rings, plain ring and goal tiles; same dataset and plan-B label switches required, ``ACPRunner.load_planner_replay``). "auto": the
+    ``replay_<it>_planner.pt`` beside the loaded ``model_<it>.pt`` if there is one (the G1 / RP1 Stage 3 default since 2026-12-15). "" = off (default)."""
     # ---- official HybridRobotics/supermimic: the remaining parameters ----
     wm_nominal: str = "0.01,0.02,0.1,3.14"
     """Nominal errors of the Bryson loss on the official gencoord loss blocks: root position [m], root rotation [rad] (rotation matrix x sqrt(1/2)), joint position [rad], joint

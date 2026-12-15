@@ -16,8 +16,13 @@ Every ``--eval-every`` steps the planner is scored on ``replay_val.pt`` per grou
 and recall / precision / false-positive rate at the thresholds of ``--thresholds``, the top-1 target error. Saves ``planner_<tag>.pt``
 (the ``AttentionContactPlanner`` state dict, for ``--agent.planner-checkpoint``) and ``metrics_<tag>.json``.
 
-    ACP_DATASET=~/Datasets/sets/g1_main/v7 python -m instinct_mj.scripts.acp.pretrain_planner collect <S1 run>/model_30000.pt --out <dir>
-    python -m instinct_mj.scripts.acp.pretrain_planner train --out <dir> --tag w3 --hand-pos-weight 3
+    python -m instinct_mj.scripts.acp.pretrain_planner collect <S1 run>/model_30000.pt --out <dir>
+    python -m instinct_mj.scripts.acp.pretrain_planner train --out <dir> --tag s30
+    instinct-train Instinct-ACP-Stage2-RP1-v1 --agent.load-run <S1 run> --agent.load-checkpoint model_30000.pt --agent.planner-checkpoint <dir>/planner_s30.pt
+    instinct-train Instinct-ACP-Stage3-RP1-v1 --agent.load-run <S2 run> --agent.load-checkpoint model_10000.pt
+
+The defaults (since 2026-12-15) are the SCAN-G1-S3D3K settings: collect 6000 + 1500 steps with command labels; Stage 2 finds
+``replay_train.pt`` beside the planner checkpoint (25 % of every planner batch) and Stage 3 the replays Stage 2 saved beside its checkpoint.
 """
 
 from __future__ import annotations
@@ -81,7 +86,8 @@ def collect(args) -> None:
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
     agent.update(train_planner=True, planner_checkpoint="", planner_ref_tile_capacity=args.tile_capacity, planner_ref_budget_gb=args.budget_gb,
-                 compile=False, compile_policy=False, planner_label_source=args.labels, planner_strict_success=False, planner_pretrain_replay="")
+                 compile=False, compile_policy=False, planner_label_source=args.labels, planner_strict_success=False, planner_pretrain_replay="",
+                 planner_update_start_iter=0)  # (no update happens; 0: no frozen-random-planner warning)
     runner = load_runner_cls(args.task)(vec, agent, None, device)
     runner.load(args.checkpoint)
     assert runner.it == 0, f"the runner continues at iteration {runner.it}: not a Stage 1 checkpoint into a restarting stage"
@@ -229,14 +235,14 @@ def main() -> None:
     c.add_argument("--task", default="Instinct-ACP-Stage2-RP1-v1")
     c.add_argument("--out", required=True)
     c.add_argument("--num-envs", type=int, default=0, help="0: the task's")
-    c.add_argument("--train-steps", type=int, default=3000)
-    c.add_argument("--val-steps", type=int, default=1000)
+    c.add_argument("--train-steps", type=int, default=6000)
+    c.add_argument("--val-steps", type=int, default=1500)
     c.add_argument("--chunk", type=int, default=100)
     c.add_argument("--tile-capacity", type=int, default=20000, help="samples per clip ring (Stage 2: 5000)")
     c.add_argument("--budget-gb", type=float, default=8.0)
     c.add_argument("--seed", type=int, default=1)
-    c.add_argument("--labels", choices=("hindsight", "command"), default="hindsight",
-                   help="hindsight: the robot's own next contacts (the paper); command: the env's contact command of every step (user 2026-12-10)")
+    c.add_argument("--labels", choices=("hindsight", "command"), default="command",
+                   help="command (default since 2026-12-15, SCAN-G1-S3D3K): the env's contact command of every step (user 2026-12-10); hindsight: the robot's own next contacts (the paper)")
     t = sub.add_parser("train")
     t.add_argument("--out", required=True)
     t.add_argument("--tag", required=True)
