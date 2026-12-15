@@ -858,6 +858,14 @@
 
 ## 二、训练 / 评测记录
 
+#### KLT-SCAN-G1：scan 模型 S1 从头训练 + 老师锚对照 A·def / C·anc（2026-12-16 01:08 起，5090D-17 GPU4）
+- 代码：S1 b21b823（worktree `/data/miku/work/InstinctMJ-KLT-SCAN-G1-S1`，脚本 `/data/miku/work/klt_scan_g1_s1.sh`、判定 `klt_scan_g1_s1_rule.py`）；数据：sets/g1_main/v10；开关：全部代码默认（scan 池化 / 噪声 / 遮挡、不对称标签 4,1 / 3,1、DC 电机），只显式写 `ACP_DATASET`；迭代：S1 40000（停止规则不过就续到 50000），S2 A / C 各 10000，S3 A·def / C·anc 各 8000。计划和时间表见 `docs/plans/klt_scan_g1.md`。
+- 验证什么：在现在的默认配置（scan + 不对称标签 + v10）上，S2 / S3 用 η → 1 + S1 老师锚 + 规划器锚（C·anc）能不能替代 EO75（A·def）：S3 最终效果不差，同时保住 S1 的接触跟踪（梯子 / 攀爬 / 起身的手接触）。老师从旧线 S2EXP-G1 S1 m50000（无 scan、无 DC 电机）换成这次的 S1，clip 权重、δ、λ₀ 跟着重做。
+- S1 停止规则：训到 40000 后评 m30000 … m40000（eval_tracker，paper，v10 全部 96 clip，每 clip 8 回合，按 metadata `dataset` 分族），梯子 ≥ 0.7 且攀爬 ≥ 0.6 连续两点成立取第二点为 S1_FINAL；不成立续训到 50000 再评。之后同卡跑老师评测（16 回合）→ 新 `teacher_clip_w.tsv`，再采集 + 预训练规划器。
+- 进度：12-16 01:03 第一次启动在 GPU1；S1 进程占满 31.5 GB，放不下原计划的同卡边训边评，停掉改成训完再评。被 SIGKILL 的进程让 GPU1 停在 100 % 利用率、无进程（stuck），需要管理员重置。01:08 在 GPU4 重启，启动日志确认 scan 三项开、`label_neg [4,1]` / `body_w [3,1]`、v10、bins 先验各族占比和 v9 相同（stepping_stones 16.2 %）。
+- 结果：待补
+- 产物：服务器 `runs/instinctmj/exp/KLT-SCAN-G1/`
+
 #### KLT-G1 第 1 步：标定 δ、λ₀ 和 S1 的 goal 检查（2026-12-15，5090D-17 GPU0 / GPU1）
 - 代码：7fd0c0d（主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v9；开关：`ACP_KL_TEACHER` = S2EXP-G1 S1 m50000，`ACP_KL_CLIP_W=exp/KLT-G1/teacher_clip_w.tsv`，`ACP_SCAN_POOL/NOISE/OCCLUSION=off`、`ACP_LABEL_KEEP=0`；`kl_probe.py --num-envs 1024 --collect 400 --batches 8 --eta-obs 1`。
 - 验证什么：按计划第 7 节第 1 步，用已有 checkpoint 相对 S1 的 D 定 δ_a、λ₀，并检查 S1 在 S3 goal 环境能不能当老师。
