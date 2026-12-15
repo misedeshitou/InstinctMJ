@@ -67,10 +67,14 @@ parser.add_argument("--noise", type=float, default=None, help="std of the Gaussi
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--width", type=int, default=960)
 parser.add_argument("--distance", type=float, default=4.5, help="camera distance [m]")
-parser.add_argument("--out", required=True)
+parser.add_argument("--out", default=None, help="output dir (default: exp/<E>/eval/<slot>_m<N>/course of the checkpoint's experiment, see exp_paths)")
 parser.add_argument("--gpu", type=int, default=0)
 parser.add_argument("--no-contacts", action="store_true", help="do not draw the planner target contact points and the actual contact points")
 args = parser.parse_args()
+from instinct_mj.scripts.acp.exp_paths import eval_dir, video_prefix  # noqa: E402
+
+args.out = eval_dir(args.checkpoint, "course", args.out)
+VIDEO_PREFIX = video_prefix(args.checkpoint, "course")
 if args.render > 0:
     os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
 
@@ -532,7 +536,7 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
         dr.rectangle([8, PH - 50, PW - 8, PH - 10], fill=col)
         dr.text((16, PH - 42), msg, fill=(255, 255, 255), font=font)
         frames += [np.asarray(img)] * int(1.5 * 25)
-        name = f"run{run['run']}_{run['passed']}of{S}.mp4"
+        name = f"{VIDEO_PREFIX}run{run['run']}_{run['passed']}of{S}.mp4"
         mediapy.write_video(os.path.join(args.out, name), frames, fps=25, codec="h264", crf=26)
         print(f"{name}: {msg}", flush=True)
 

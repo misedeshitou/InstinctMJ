@@ -31,6 +31,48 @@
 
 ## 一、改动记录
 
+### 2026-12-14
+
+#### G1 训练集切到 sets/g1_main/v10：梅花桩多坑深（4057f91）
+- 改动：`config/rp1/acp_tracking_cfg.py` 的 `MOTION_FOLDER` v9 → v10（96 条）。v10 = v9 + 9 条梅花桩片段各 3 个新坑深（0.5–0.8 / 0.8–1.2 / 1.2–1.5 m 各一，27 个都不同），构建 `builds/g1_main/v10/pit_depths.py` @ e4596ad，详见 `docs/datasets/g1_mix.md`。
+- 原因：用户 12-14：同一段动作配不同深度的坑，增加地形多样性（v9 坑 0.48–0.64 m，S3 梅花桩格子 1.5 m）。
+- 开关 / 默认：默认 v10；`ACP_DATASET=~/Datasets/sets/g1_main/v9` 回到旧集。v9 的 planner 预训练 replay（`S2EXP-G1/pretrain`）按片段存，和 v10 对不上，v10 上要重新 collect。
+- 验证：见 g1_mix.md；训练冒烟见 LBLASYM-G1。
+- 实验效果：待补（LBLASYM-G1）。
+
+#### 不对称接触标签项 ACP_LABEL_NEG / ACP_LABEL_BODY_W（197f22c）
+- 改动：`track_contact_label` 可选不对称形式（移植 yzq PartyMimic 的 `--label_neg` / `--body_w`，他的 A.73）：每个部位 `w_b · c_b · (f_b − (1 − f_b) · neg_b)` 再对 9 个部位取平均。参考不接触时碰到了罚 `neg_b`（论文是 1），`w_b` 是部位权重。两个变量都是 `<脚>,<其余>`（一个值 = 全部部位）；脚按名字取 `FEET`（脚踝 roll 连杆），不照搬 PartyMimic 的位置顺序（他的脚在第 0、1 位，我们在第 3、4 位）。env 奖励和想象奖励共用 `rewards.contact_label_value`；价值上界（`ACPMDP.max_step_reward`，Vm 和 reset bins 的 G_max）把这一项按最大值 mean(body_w) 算（4,1 / 3,1 时 1.44）。
+- 原因：用户 12-14：平地拖步、不抬脚（上面 gait_diag 的分析：S2 结束时控制器就基本不抬脚）。对称形式下"双脚一直着地"在走路片段上仍是正分（参考 60 % 着地时每只脚 +0.2，完美迈步 +0.6）；neg=4 时变成 −1.0。yzq A.73：Stage 1 落脚次数 / 参考从 0.3–0.6 提到 1.06–1.24，`label_neg 4,1` 和 `body_w 3,1` 要一起开（只开 label_neg：0.85–1.09）。
+- 开关 / 默认：`ACP_LABEL_NEG=4,1 ACP_LABEL_BODY_W=3,1`（yzq formal 的值）；不设 = 论文的对称项，和之前逐位一致（(1,1) 时公式相同，单测验证）。建 env 配置时读，记在 `params/env.yaml` 的 `track_contact_label.params`。作用于所有阶段的参考跟踪（S2 / S3 有 `ACP_LABEL_KEEP` 时这一项不退火；S3 只在参考 env 上）。
+- 验证（5090D-17 GPU0，`runs/instinctmj/debug/20261214_label_asym/`）：CPU 单测（(1,1) = 对称项；左脚错碰 −4·3/9，对碰 +3/9，膝错碰 −1/9）；`check_stage3`（64 env，100 步）`track_contact_label` env / 想象差 0（均值 1.96），另外 3 项 FAIL（梯子子目标、retention、课程）12-12 footmiss 冒烟里就有，与本改动无关；S3 从 EO75 S3 m10000 续训 20 iter 正常，Vm 上界 38.0 → 42.4（+5 · 0.444 · dt / (1 − γ) = 4.4）；S1 从头 6 iter（wm-only 2）正常，env.yaml 记下了参数。
+- 实验效果：待补。
+
+#### 平地拖步、不抬脚的分析（gait_diag.py 9ab2ffe；12-14，不改训练代码）
+- 现象（用户 12-14）：平地上走路拖着步子，不抬脚。
+- 工具：`scripts/acp/gait_diag.py`：goal 环境，gap L0（−4.0…−0.8 m）/ climb_over L0（−3.0…−0.9 m）的平地段，每格 64 回合；统计每米步数、单脚离地时间占比、每步抬脚高度（踝连杆离地后最高点 − 离地时高度）、着地时滑动占比、每次离地时 planner 目标离脚的水平距离。结果 `runs/instinctmj/debug/20261214_gait/`。
+- 结果（gap:0，climb_over:0 基本一样）：
+
+  | checkpoint | 脚落点 miss | v m/s | 每米步数 | 抬脚 中位 / p90 | planner 步长 |
+  |---|---|---|---|---|---|
+  | EO75 S2 m10000（S3ADAPT/S3FOOT 起点） | — | 0.55 | 7.5 | 0.0 / 1.0 cm | 0.33 m |
+  | SCAN S2 m10000（SCAN S3-c 起点） | — | 0.53 | 11.0 | 0.0 / 1.1 cm | 0.44 m |
+  | S3ADAPT-EO75 m1000 / m8000 | 关 | 0.66 / 0.57 | 6.3 / 6.9 | 1.5 / 1.2 cm | 0.30 / 0.26 m |
+  | S3FOOT-EO75 m1000 / m10000 | 开 | 0.58 / 0.53 | 7.8 / 10.7 | 1.3 / 0.9 cm | 0.19 m |
+  | SCAN S3-c m2000 / m10000 | 开 | 0.68 / 0.48 | 9.7 / 14.1 | 0.6 / 0.7 cm | 0.16 m |
+  | 参考：LAFAN1 走路 2 条 / gap 片段 38 条 | | 0.46–0.67 / 0.41–0.74 | 2.3–2.5 / 3.8–7.2 | 12–13 cm / 中位 3–9、p90 7–15 cm | 同一只脚 1 m / 0.2–0.56 m |
+
+- 结论：
+  1. 源头在控制器：S2 结束时控制器在 goal 环境（只有 planner 目标，没有参考动作）里就基本不抬脚，planner 要求的步长 0.33–0.44 m 还正常。
+  2. Stage 3 奖励里没有任何项要求抬脚（slippage 只罚着地两步以上、脚速 > 0.5 m/s 的滑动，抬 1 cm 就能避开），正则项又偏向小动作，所以碎步一直保持。
+  3. planner 用机器人自己的接触做 hindsight 标签，步长跟着碎步缩短（0.33 → 0.16–0.19 m），形成循环；`ACP_S3_FOOT_MISS` 让步子更碎（每米 6.9 → 10.7 步）。
+
+#### Stage 3 梅花桩改成左右交替两列，按 G1 踏石片段分级（a9252d9）
+- 改动：`build_stepping_stones` 改成左右交替的两列石块。第一块在左还是右随机；两列中心距每个格子取 U(0.26, 0.32) m，两列之间至少留 2 cm。L0→L9：平均步距 0.20→0.50 m；方石边长 0.26→0.20 m；石块数 5（L0–3）/ 6（L4–6）/ 7（L7–9）；每块横向扰动 0→±0.03 m；顶面 L0–6 和地面齐平，L7–9 U(±0.03) m。步距模式（`stone_steps`）：L0–2 等距；L3–5 加逐渐变小 / 变大（±0.08 m）；L6–9 再加长短交替、中间最长（0.08→0.12 m）；每一步都在 [0.18, 0.56] m 以内。平台边缘到第一块、最后一块到平台边缘都是一个平均步距。`foot_precision.py` 的踏石区间改成从 `params["centers"]` 算。
+- 原因：原来是一列石块，横向偏移独立随机、左右不交替，高度图上就是一条断开的窄带，和梁很像，技能调用容易和梁混淆（用户 12-14）。`sets/g1_main/v9` 的 9 条踏石片段（Stage 1 / 2 的地形）全部左右交替，两列中心距约 0.28 m（0.24–0.33）；多数是 Ø0.20 m 圆柱，也有 0.22 m 方桩和 0.24–0.28 m 木桩；沿前进方向步距 0.18–0.56 m，有等距、逐渐变小、逐渐变大、长短交替、中间最长几种；顶面全部和地面齐平；每条 5–6 块。新地形的各级参数都按这个范围取，数据片段大致对应：L0–2 ≈ posts_equal / closing，L3–5 ≈ alternate_14_48 / expanded / stretch，L6–7 ≈ alternate_12_36，L8–9 ≈ close_32_24_16_8 / stakes。高低差和第 7 块是用户要求加的，超出数据范围。
+- 开关 / 默认：没有开关，旧的单列版本不保留。之前 eval_goal 的 stepping_stones 成绩不能和改后的直接比。
+- 验证：`check_goal_terrains` OK（在格子内、出生点 / 目标在表面上、能走到、pitch 随等级单调）；各级俯视预览在本地 `logs/terrain_preview/stepping_stones_staggered_20261214.png`。
+- 实验效果：待补。
+
 ### 2026-12-13
 
 #### 梯子摔倒终止 ACP_S3_LADDER_FALL（f412cc1）
@@ -769,6 +811,43 @@
 
 ## 二、训练 / 评测记录
 
+#### SCAN-G1 S1 训练时长评测：各技能成功率随迭代（2026-12-15，5090D-17 GPU0 / GPU3）
+- 原因：LBLASYM-G1（S1 只训 8000）两组梯子都是 0，SCAN-G1（S1 30000）的 S3 早期梯子到过 .48。要确定 S1 该训多久。
+- 做法：eval_tracker（paper 模式，每个片段从 phase 0 跑到结尾，每个片段 8 回合，数据集 sets/g1_main/v9 共 69 个片段）评测 `rp1AcpTrackV1_SCAN-G1` m2000–m30000，每 2000 一个点，加 m4000；按 metadata 的 `dataset` 字段分技能（同训练日志 `sim/terminated_fraction/<技能>` 的分组）。worktree `InstinctMJ-SCAN-G1` @a8fd9d4，脚本 `/data/miku/work/scan_s1_tracker_curve.sh`。
+- 结果（成功率；括号里是片段数）：
+
+| 技能 | 2k | 4k | 6k | 8k | 10k | 12k | 14k | 16k | 18k | 20k | 22k | 24k | 26k | 28k | 30k |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ladder (4) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | .06 | .12 | .09 | .47 | .38 | .59 | .78 | .72 |
+| climbing (5) | .10 | .05 | .05 | .03 | 0 | 0 | .05 | 0 | 0 | .03 | .03 | .03 | 0 | .60 | .65 |
+| balance_beams (3) | 0 | 0 | .08 | 0 | .08 | .83 | .62 | .79 | .12 | 1.00 | .42 | .71 | .50 | .67 | .92 |
+| stepping_stones (9) | 0 | .12 | .33 | .42 | .47 | .35 | .81 | .35 | .58 | .97 | .38 | .81 | .65 | .65 | .68 |
+| stairs (4) | 0 | .16 | .62 | .88 | .97 | .78 | .94 | .94 | .91 | .94 | .97 | .97 | 1.00 | .97 | .91 |
+| gaps (39) | .15 | .90 | .99 | 1.00 | .98 | .99 | 1.00 | .95 | 1.00 | .98 | .92 | .97 | .96 | .97 | .97 |
+| walking (2) | .50 | .50 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| ground_recovery (3) | 0 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| 全部 (69) | .11 | .59 | .72 | .74 | .75 | .76 | .83 | .75 | .78 | .86 | .75 | .84 | .82 | .88 | .89 |
+
+- 训练日志对照：LBLASYM 两组到 8k 的 `sim/terminated_fraction/<技能>` 和 SCAN-G1 几乎重合（梯子 0.87–0.90 vs 0.90）。S2EXP-G1 的 S1（训到 50k）：梯子失败比例 16k 前约 0.90，18k–22k 降到 0.58，之后基本平（50k 0.53）；攀爬一直在降（20k 0.53 → 50k 0.31）。
+- 结论：
+  - 技能学会的先后：getup ≈ 4k，平地 / gap ≈ 6–8k，楼梯 ≈ 8–10k，平衡木 ≈ 12k，梅花桩 ≈ 14–20k，梯子 ≈ 22–28k，攀爬 ≈ 28k（26k 还是 0，28k 一下到 .60）。8000 次时梯子、攀爬、平衡木都是 0。
+  - **S1 至少训 30000，推荐 40000**；30k 起每 2k 跑一次 eval_tracker，连续两个 checkpoint 梯子 ≥ .7、攀爬 ≥ .6 就可以停，平衡木 / 梅花桩看连续三个点的平均（片段少，单点能差 0.5 以上），最多 50k。v10 多了 96 条梅花桩片段，梯子在采样里占比更小，可能要更久。
+- 产物：服务器 `runs/instinctmj/exp/SCAN-G1/eval/s1_tracker/m*.json`。
+
+#### LBLASYM-G1：不对称接触标签项从 S1 起 + 对照（2026-12-14，5090D-17 GPU0 / GPU1）
+- 代码：3138cdb（worktree `/data/miku/work/InstinctMJ-LBLASYM-G1`，脚本 `/data/miku/work/lblasym_g1.sh lbl|ctrl`）；数据：sets/g1_main/v10；开关：lbl 组 `ACP_LABEL_NEG=4,1 ACP_LABEL_BODY_W=3,1`，ctrl 组不设；迭代：S1 从头 8000 / S2 10000 / S3 6000（用户定）
+- 流程：S1 → 用本组 S1 m8000 重新 collect（command 标签）+ 预训练 planner（`exp/LBLASYM-G1/pretrain/<arm>/`）→ S2（planner 冻结到 7000，之后 S2-B burst + 25 % 本组预训练 replay）→ S3-c（planner 从 2000 更新）；之后 gait_diag / evaluate_all / eval_goal L0–3 自动跑。冒烟（`runs/instinctmj/debug/20261214_lblasym_smoke/`）S1 / collect / 预训练 / S2 burst / S3 都通过。
+- 验证什么：不对称标签能不能让平地抬脚（gait_diag 抬脚高度、每米步数）并且不伤各地形成功率；对照 ctrl 同流程同数据。
+- 结果（12-14 22:30 两组都跑完）：
+  - 分地形 eval_goal L0–3（每地形 64 回合）：lbl m3000 .566 / m6000 **.705**；ctrl m3000 .424 / m6000 .564。m6000 分地形 lbl / ctrl：stairs_up .90 / .65，stairs_down 1.00 / .98，gap 1.00 / 1.00，beam **.58 / 0**，stones **.19 / 0**，climb_over .97 / .87，getup 1.00 / 1.00，ladder 0 / 0。
+  - 赛道 evaluate_all（L0，64 次，摔倒 / 超时就重置）：lbl m6000 前 6 段 ≥ 63/64，stones 33/64，ladder 0/64；ctrl m6000 beam 0/64、stones 0/64、ladder 0/64。全程两组都是 0（卡在梯子）。
+  - gait_diag（gap / climb_over L0 的平地段）：S2 m10000 lbl 每米 3.4 步、planner 步长 .56–.66，ctrl 每米 12.5 步、步长 .35；S3 m6000 lbl 8.8 vs ctrl 9.4 步/米，差别基本没了。摆动脚抬高中位数两组都只有约 1 cm（swing_h50 .010–.013 m）。
+  - S3 前段梯子补测（12-15，eval_goal paper L0–2，每级 100 回合，`eval/ladder_curve/`）：lbl m500–2500 为 0 / .077 / .003 / 0 / 0；ctrl 全是 0。对照 SCAN-G1 S3-c m1000 .19、m2000 .477。
+- 结论 / 后续：
+  - 不对称标签明显提高了地形成功率（beam 0 → .58、stones 0 → .19、stairs_up .65 → .90），但没解决抬脚（平地抬脚约 1 cm，和 ctrl 一样）。只跑了 seed 1。
+  - 梯子两组都是 0，原因是 S1 只训了 8000：S1 8k 时梯子跟踪完全没学会（训练日志梯子失败比例 lbl .87 / ctrl .90，和 SCAN-G1 8k 的 .90 一样；SCAN-G1 S1 的离线评测梯子到 22k 才起来，见上一节「SCAN-G1 S1 训练时长评测」）。S2 里梯子参考跟踪失败比例一直在 .81–.86（SCAN-G1 S2 .63–.66），S3 前段也从没爬上去过，不是后来丢的。
+  - 后续：S1 至少训 30000（推荐 40000，按 eval_tracker 停）后再比较不对称标签。
+- 产物：服务器 `runs/instinctmj/exp/LBLASYM-G1/`
 #### SCAN-G1：扫描模型（max 池化 + 结构噪声 + 遮挡洞）从 S1 起的三阶段（12-12 20:46 起，5090D-17 GPU1）
 - 原因：用户 12-12 要求在扫描模型默认打开（589c90f）的代码上从 S1 重新训练到 S3，其余设置用默认值（EO75：`ACP_PLANB`、`ACP_LABEL_KEEP`、S2 `eta_obs_max` 0.75、三个阶段都有 DC 电机，S3 bursts / bins / 20 s / 地形自适应）。
 - 用户定的设置：S1 30000；S2 前先在新扫描下采集并预训练 planner（`pretrain_planner.py collect --labels command` + `train --tag s30`）；S2 从第 0 轮起更新 planner（代码默认，和 EO75-G1 的冻结 planner 不同）；S2 / S3 各 10000。
@@ -790,6 +869,10 @@
 - S2：`rp1AcpStage2V1_SCAN-G1-S2B` 10000（退火默认；planner 冻结到 7000，之后每 300 次 burst 200 步，command 标签，25 % scan 预训练 replay，每 1000 存）；S3：`rp1AcpStage3V1_SCAN-G1-S3C` 5000（planner 从 2000 开始更新，每 500 存）。结束时存 replay。评测 `eval/scan_g1_s2b`。
 - 12-13 用户：S3 预算加到 10000。外层脚本 `scan_g1_s2b.sh` 在 S3-c it≈4420 时停掉（训练进程保留，避免它的评测和续训抢 GPU1）；`/data/miku/work/scan_g1_s3r10k.sh`（worktree `InstinctMJ-SCAN-G1-S3R` @13c9513，日志 `runs/launch/SCAN-G1-S3R.log`）等 5000 结束后从 model_5000 带存档的 planner + 转移 replay 续训到 10000（设置不变），再跑原脚本的评测（S2 m7000–10000 L0，S3 m1000–10000 L0–2，`eval/scan_g1_s2b`）。
 - 12-13 用户：SCAN-G1 S3-d：从 S2-B m10000 + S2 的 planner replay（34 万参考样本，command 标签）起 S3，`planner_update_start_iter 3000`，共 8000，其余同 S3-c；转移 replay 和 S3-c 一样由 warmup 收集（S2 存档格式不合）。`rp1AcpStage3V1_SCAN-G1-S3D3K`，worktree `InstinctMJ-SCAN-G1-S3D3K` @13c9513，脚本 `/data/miku/work/scan_g1_s3d3k.sh`，5090D-17 GPU0，评测 `eval/scan_g1_s3d3k`（m1000–8000 梯子 L0–2）。结果：待补。
+- 12-14 最终效果评测（`scan_final_eval.sh`，5090D-17 GPU0/1；赛道 evaluate_all 64 次 render-best，难度 = 各地形训练到的最高难度（四舍五入 terrain_max_level）；分地形 eval_goal L0–3 paper 100 回合）。对照组是不带 scan 的同一配方 S3C-G1 m5000：
+  - 赛道全程（getup→gap→climb→su→sd→beam→stones→ladder）：SCAN-S3C m3000 15/64、m4000 6/64、m5000 0、m10000 0；S3D3K m4500 11/64、m7283 0；无 scan m5000 0。m10000：gap3 41/64（23 次摔倒）、stairs_up 23/64、beam 0/64、stones L1 0/64、梯子 0/64（50 次超时）。S3D3K m7283 除梯子外全部 ≥ 59/64，梯子 0/64（48 次超时）。
+  - 分地形平均成功率：SCAN m3000 .771、m4000 .761、m5000 .567、m10000 .511；S3D3K m7283 .739；无 scan m5000 .749。梯子 L0–2：SCAN m2000 .477（峰值）→ m4000 .03 → m6000 起 0；无 scan S3C m500 .627 → m3000 起 0。
+  - 结论：scan 模型让梯子在 S3 早期（planner 冻结 / 刚开始更新时）能爬到更高（SCAN m2000–3000 的梯子和全程通过率都好于其他所有 G1 run），但 planner 开始更新之后几千次迭代内梯子全部退化到 0，和无 scan 的结果一样。S3-c 续训到 10000 只会更差（beam、stones、gap、stairs_up 都退化）；S3D3K（S2 planner replay + planner 从 3000 开始更新）的非梯子地形最稳。最好的 checkpoint 是 SCAN-S3C m3000（全程 15/64，梯子 30 %）和 S3D3K m4500（全程 11/64，梯子 45 %）。结果 `exp/SCAN-G1/eval/s3c_m{5000,10000}`、`exp/SCAN-G1-S3D3K/eval/s3_m7283`、`exp/S2B-G1/eval/s3c_m5000`。
 - 结果：待补。
 
 #### S3FOOT-EO75（12-12 起，5090D-17 GPU2）

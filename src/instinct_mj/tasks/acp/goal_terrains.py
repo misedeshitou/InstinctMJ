@@ -54,7 +54,7 @@ NUM_TYPES = len(TERRAIN_TYPES)
 ARENA_TYPES = ("stairs_up", "stairs_down", "gap", "beam", "ladder", "stepping_stones", "climb_over", "getup")
 """The terrain types of the training arena (``GoalArenaCfg.types``, in the order of ``TERRAIN_TYPES``), branch ``acp_origin_reconstruct_g1``
 (2026-12-07, user): only the terrains of the reference data acp_origin_reconstruct_g1_v1, with the parameter ranges of its clips (see the
-builders): stairs (``stairs``), gaps (``precision_stepping/gaps``), beam (``balance_beams``), one-row stepping stones (``precision_stepping/stepping_stones``), climbing over a high
+builders): stairs (``stairs``), gaps (``precision_stepping/gaps``), beam (``balance_beams``), stepping stones in two staggered rows (``precision_stepping/stepping_stones``), climbing over a high
 box (``climbing``), ladder (``ladder_climbing``, added in v2), get-up (``ground_recovery``; back in the arena now that the data has get-up clips).
 Not in the arena (builders kept): platform, walled stairs, walk-up ramp, pallets, discrete platforms, uneven climb, vault (no such data), and
 ``REMOVED_TYPES`` (box up / down, double stones: removed from Stage 3 training and evaluation, 2026-12-12, user)."""
@@ -352,27 +352,62 @@ def build_climb_over(d: float, rng: np.random.Generator) -> GoalTile:
                     slip=True, heading_any=False, params=dict(height=h, depth=depth))  # fmt: skip
 
 
-def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
-    """One row of square stepping stones over a pit (one foot per stone), from a ground platform to a ground platform.
+STONE_STEP_LIMITS = (0.18, 0.56)
+"""Range of one step between stepping stones along the travel direction [m] (G1 data ``precision_stepping/stepping_stones``, sets/g1_main/v9)."""
 
-    G1 data (``precision_stepping/stepping_stones``, 60 clips): one row of 5 - 6 posts, top 0.11 - 0.27 m (median 0.19), centre distance
-    0.34 - 0.96 m (median 0.55), tops level with the ground in 52 of 60 clips (the rest -0.10 ... +0.17 m). Level 0 -> 9: top 0.28 -> 0.14 m,
-    centre distance 0.35 -> 0.70 m, 5 -> 8 stones, lateral offset U(+-(0.05 -> 0.15)) m, top height U(+-(0 -> 0.10)) m. The platform edges are
-    one centre distance before the first / after the last stone (the step on and off the row is a stone step)."""
-    s, pitch, n = lerp(0.28, 0.14, d), lerp(0.35, 0.70, d), int(round(lerp(5, 8, d)))
-    dy, dz = lerp(0.05, 0.15, d), lerp(0.0, 0.10, d)
-    x0 = -(n + 1) * pitch / 2  # the start platform edge (a virtual stone 0)
+
+def stone_steps(a: float, m: int, level: int, rng: np.random.Generator) -> tuple[str, list[float]]:
+    """``m`` steps between consecutive stones along the travel direction, mean ``a``, by the spacing patterns of the G1 stone clips
+    (2026-12-14, user): ``equal`` (posts_equal_28 / 32), ``closing`` (shorter towards the end: posts_closing, posts_close_32_24_16_8),
+    ``opening`` (longer towards the end: expanded_posts_62cm), ``alternate`` (short / long: posts_alternate_12_36, _14_48), ``stretch``
+    (longest in the middle: posts_stretch_14_26_44_26_14). Levels 0 - 2: equal; 3 - 5: equal / closing / opening, amplitude 0.08 m; 6 - 9: all
+    five, amplitude 0.08 -> 0.12 m. The amplitude is cut so that every step stays inside ``STONE_STEP_LIMITS``."""
+    if level <= 2 or m < 2:
+        return "equal", [a] * m
+    pattern = str(rng.choice(("equal", "closing", "opening") if level <= 5 else ("equal", "closing", "opening", "alternate", "stretch")))
+    u = np.linspace(-1.0, 1.0, m)
+    shape = {"equal": np.zeros(m), "closing": -u, "opening": u, "alternate": np.where(np.arange(m) % 2 == 0, -1.0, 1.0),
+             "stretch": 1.0 - 2.0 * np.abs(u)}[pattern]  # fmt: skip
+    shape = shape - shape.mean()
+    if np.abs(shape).max() > 0:
+        shape = shape / np.abs(shape).max()
+    amp = 0.08 if level <= 5 else lerp(0.08, 0.12, (level - 6) / 3)
+    amp = min(amp, STONE_STEP_LIMITS[1] - a, a - STONE_STEP_LIMITS[0])
+    return pattern, [float(a + amp * v) for v in shape]
+
+
+def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
+    """Stepping stones over a pit in two staggered rows (left / right foot alternating), from a ground platform to a ground platform.
+
+    G1 data (``precision_stepping/stepping_stones``, the 9 clips of sets/g1_main/v9): 5 - 6 stones, alternately left and right of the path
+    (row centre distance 0.24 - 0.33 m, ~0.28 m), round posts of 0.20 m (also 0.22 m squares, 0.24 - 0.28 m stakes), step along the travel
+    direction 0.18 - 0.56 m with equal / closing / opening / alternating / stretched spacing, tops level with the ground in all 9 clips.
+    2026-12-14 (user): was one row of stones (independent lateral jitter, not alternating), which looks like a broken beam in the heightmap and
+    called the beam skill. Level 0 -> 9: mean step a 0.20 -> 0.50 m (the spacing pattern: ``stone_steps``), square stones 0.26 -> 0.20 m, 5 (levels
+    0 - 3) / 6 (4 - 6) / 7 (7 - 9) stones, row centre distance U(0.26, 0.32) m per tile (at least 2 cm between the rows), lateral jitter per stone U(+-(0 -> 0.03)) m, tops level
+    with the ground up to level 6 and U(+-0.03) m on levels 7 - 9; the first stone is left or right at random. The platform edges are one mean
+    step a before the first stone centre and after the last one."""
+    level = int(round(d * (NUM_LEVELS - 1)))
+    a, s = lerp(0.20, 0.50, d), lerp(0.26, 0.20, d)
+    n = 5 if level <= 3 else 6 if level <= 6 else 7
+    jit, dz = lerp(0.0, 0.03, d), 0.03 if level >= 7 else 0.0
+    w = float(rng.uniform(max(0.26, s + 2 * jit + 0.02), 0.32))  # at least 2 cm between the rows (no merged strip on the easy levels)
+    pattern, steps = stone_steps(a, n - 1, level, rng)
+    side = 1.0 if rng.random() < 0.5 else -1.0  # side of the first stone (+y: left)
+    x_start = -(2 * a + sum(steps)) / 2  # the start platform edge
+    xs = x_start + a + np.concatenate(([0.0], np.cumsum(steps)))
+    x_end = float(xs[-1] + a)
     boxes, tops, centers = [pit_floor()], [], []
-    for k in range(1, n + 1):
-        x, y, z = x0 + k * pitch, float(rng.uniform(-dy, dy)), float(rng.uniform(-dz, dz))
+    for k, x in enumerate(xs):
+        y = side * (1 if k % 2 == 0 else -1) * w / 2 + float(rng.uniform(-jit, jit))
+        z = float(rng.uniform(-dz, dz))
         boxes.append(block(x - s / 2, x + s / 2, y - s / 2, y + s / 2, z - 0.4, z))
-        tops.append(z), centers.append((x, y))
-    x_end = x0 + (n + 1) * pitch
-    boxes += [slab(-HX, x0 + s / 2), slab(x_end - s / 2, HX)]
-    ly = float(np.mean([c[1] for c in centers]))  # the line of the row (the stones are jittered around it)
-    return GoalTile(boxes, [Patch((-4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, ly, 0.0), (0.8, LINE_Y_JITTER))], z_low=min(0.0, min(tops)),
-                    heading_any=False, v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE, params=dict(size=s, pitch=pitch, num_stones=n, lateral=dy, height_jitter=dz, tops=tops,
-                                                   centers=centers, start_edge=x0 + s / 2, end_edge=x_end - s / 2))  # fmt: skip
+        tops.append(z), centers.append((float(x), y))
+    boxes += [slab(-HX, x_start), slab(x_end, HX)]
+    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, 0.0, 0.0), (0.8, LINE_Y_JITTER))], z_low=min(0.0, min(tops)),
+                    heading_any=False, v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE,
+                    params=dict(size=s, pitch=a, num_stones=n, pattern=pattern, steps=steps, row_distance=w, lateral=jit, height_jitter=dz,
+                                first_side=side, tops=tops, centers=centers, start_edge=float(x_start), end_edge=x_end))  # fmt: skip
 
 
 def build_uneven_climb(d: float, rng: np.random.Generator) -> GoalTile:

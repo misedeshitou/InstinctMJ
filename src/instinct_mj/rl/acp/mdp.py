@@ -32,7 +32,7 @@ from .sdf_contact import VIOLATION_D, VIOLATION_REF_CLEARANCE, VIOLATION_TAU, ge
 from instinct_mj.tasks.acp.mdp.observations import PI_SCANNER, PI_WIDE_SHAPE, WIDE_SCAN_NUM_X, WIDE_SCAN_NUM_Y, pi_scan_dim, pi_wide_offsets, wide_scan_offsets
 from instinct_mj.tasks.acp.mdp import scan_view
 from instinct_mj.tasks.acp.mdp import failure
-from instinct_mj.tasks.acp.mdp.rewards import contact_target_distance
+from instinct_mj.tasks.acp.mdp.rewards import contact_label_value, contact_target_distance, label_asym_vectors
 
 SCAN_NY, SCAN_NX = 11, 17  # planner scan, y-major (y outer, x inner), as the env
 TRACKER_Y, TRACKER_X = slice(2, 9), slice(4, 13)  # tracker scan = central 7 (y) x 9 (x) block
@@ -390,6 +390,10 @@ class ACPMDP:
         from instinct_mj.tasks.acp import planb
 
         self.commanded = "commanded_contact_label" in self.p
+        lp = self.p["track_contact_label"]  # asymmetric label term (``ACP_LABEL_NEG`` / ``ACP_LABEL_BODY_W``, recorded in params/env.yaml); None: the paper's
+        self.label_asym = label_asym_vectors(lp.get("label_neg"), lp.get("body_w"), device)
+        self.term_max = {"track_contact_label": float(self.label_asym[1].mean())} if self.label_asym is not None else {}
+        """Largest value of a term when it is not 1 (``max_step_reward``): the asymmetric label term reaches mean(body_w)."""
         self.label_keep = planb.label_keep()  # ``ACP_LABEL_KEEP``: track_contact_label does not fade with eta_rew (``weights``)
         # (the env's value when it registers the commanded-contact terms: recorded in params/env.yaml)
         self.commanded_planner_only = False  # Stage 3 (eta_rew = 1): the reference side of the commanded-contact terms has weight 0 and is skipped
@@ -817,7 +821,7 @@ class ACPMDP:
         else:
             t["track_joint_pos"] = torch.exp(-(err_q**2).sum(-1) / sq(P["track_joint_pos"]["sigma"]))
         t["track_joint_vel"] = torch.exp(-((qd[..., ids] - m.qd[f][..., ids]) ** 2).sum(-1) / sq(P["track_joint_vel"]["sigma"]))
-        t["track_contact_label"] = (contact * (2.0 * m.flag(f, phase).float() - 1.0)).mean(-1)
+        t["track_contact_label"] = contact_label_value(contact, m.flag(f, phase), self.label_asym)
         exec_b = mv(yaw_mat(pel_R).transpose(-1, -2).unsqueeze(1), bp - pel_p.unsqueeze(1))
         ref_b = mv(yaw_mat(rR).transpose(-1, -2).unsqueeze(1), ref_links - rp.unsqueeze(1))
         t["track_contact_pos_base"] = torch.exp(-((exec_b - ref_b) ** 2).sum((-1, -2)) / sq(P["track_contact_pos_base"]["sigma"]))
@@ -966,7 +970,7 @@ class ACPMDP:
         """Largest per-step reward of the imagined objective at ``eta_rew``: the sum of the positive reward weights x dt (``names``: the terms the objective
         contains, default all of the env's). The discounted value of the objective is bounded by this / (1 - gamma) (official ``ActorCriticPolicyLearner._v_max``)."""
         w = self.weights(eta_rew)
-        return sum(max(float(w[n]), 0.0) for n in (w if names is None else names)) * self.dt
+        return sum(max(float(w[n]), 0.0) * self.term_max.get(n, 1.0) for n in (w if names is None else names)) * self.dt
 
     # ---------------- critic ----------------
     def critic_features(self, S, f, phase, origin, xi_n, goal_pos, goal_yaw, fk=None) -> torch.Tensor:

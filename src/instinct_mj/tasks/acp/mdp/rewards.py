@@ -92,11 +92,36 @@ def track_joint_vel(
     return torch.exp(-err.square().sum(-1) / sigma**2)
 
 
-def track_contact_label(env: ManagerBasedRlEnv, command_name: str, force_threshold: float = 1.0) -> torch.Tensor:
-    """(1/9) sum_b c_meas_b (2 c_ref_b - 1)."""
+def label_asym_vectors(label_neg, body_w, device) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Per-body (9,) ``label_neg`` and ``body_w`` of the asymmetric contact-label term from the (feet, others) pairs of the params
+    (``acp_env_cfg.label_asym_params``); the feet are the bodies ``FEET`` (ankle roll links of G1 and RP1, by name). None when both are absent."""
+    if label_neg is None and body_w is None:
+        return None
+    from instinct_mj.rl.acp.robot_profile import CONTACT_BODIES, FEET
+
+    feet = torch.zeros(len(CONTACT_BODIES), dtype=torch.bool, device=device)
+    feet[list(FEET)] = True
+    vec = lambda p: torch.where(feet, float(p[0]), float(p[1]))  # noqa: E731
+    return vec(label_neg if label_neg is not None else (1.0, 1.0)), vec(body_w if body_w is not None else (1.0, 1.0))
+
+
+def contact_label_value(contact: torch.Tensor, flag: torch.Tensor, asym: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
+    """(B,) the contact-label term of contacts ``contact`` (B, 9) (0/1 or probabilities) against the reference flags ``flag`` (B, 9).
+    ``asym`` None: the paper's (1/9) sum_b c_b (2 f_b - 1). ``asym`` = (label_neg, body_w) (9,) (yzq's PartyMimic ``--label_neg`` /
+    ``--body_w``, A.73): (1/9) sum_b w_b c_b (f_b - (1 - f_b) neg_b): a contact the reference does not have costs ``neg_b`` instead of 1,
+    and the body weighs ``w_b``. Its largest value is mean(body_w) (``ACPMDP.max_step_reward``). (1, 1) everywhere = the paper's term."""
+    flag = flag.float()
+    if asym is None:
+        return (contact * (2.0 * flag - 1.0)).mean(-1)
+    neg, w = asym
+    return (contact * (flag - (1.0 - flag) * neg) * w).mean(-1)
+
+
+def track_contact_label(env: ManagerBasedRlEnv, command_name: str, force_threshold: float = 1.0, label_neg=None, body_w=None) -> torch.Tensor:
+    """(1/9) sum_b c_meas_b (2 c_ref_b - 1); with ``label_neg`` / ``body_w`` (feet, others) the asymmetric form of ``contact_label_value``."""
     term: AcpReferenceContacts = env.command_manager.get_term(command_name)
     measured = measured_contact_flags(env, command_name, force_threshold).float()
-    return (measured * (2.0 * term.ref_contact_flag.float() - 1.0)).mean(-1)
+    return contact_label_value(measured, term.ref_contact_flag, label_asym_vectors(label_neg, body_w, measured.device))
 
 
 def track_contact_pos_base(env: ManagerBasedRlEnv, command_name: str, sigma: float = 1.0) -> torch.Tensor:
