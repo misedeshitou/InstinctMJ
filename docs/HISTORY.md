@@ -33,6 +33,13 @@
 
 ### 2026-12-15
 
+#### 不对称接触标签项默认开：ACP_LABEL_NEG=4,1、ACP_LABEL_BODY_W=3,1（未提交）
+- 改动：`acp_env_cfg.label_asym_params` 在变量不设时用 `LABEL_ASYM_DEFAULTS`（`ACP_LABEL_NEG` 4,1、`ACP_LABEL_BODY_W` 3,1，即 yzq formal / LBLASYM-G1 lbl 组的值）。三个阶段的参考跟踪 `track_contact_label` 都用它（S2 / S3 有 `ACP_LABEL_KEEP`，参考接触标签不退火），想象里同一套参数（`params/env.yaml` 里记录）。
+- 原因：用户 12-15。LBLASYM-G1（S1 8000 / S2 10000 / S3 6000，v10）S3 m6000 分地形 lbl / ctrl：平均 .705 / .564，beam .58 / 0，stones .19 / 0，stairs_up .90 / .65；梯子两组都是 0（S1 太短）。
+- 开关 / 默认：默认开；`ACP_LABEL_NEG=off ACP_LABEL_BODY_W=off` 回到论文的对称项（12-15 之前没设这两个变量的 run，包括 SCAN-G1 / S3D3K，评测不受影响，但续训要加这两个 off）；单独设一个只改那一个。
+- 验证：本地按变量组合检查解析（不设 → 4,1 / 3,1；两个 off → 无参数 = 论文；`ACP_LABEL_NEG=2,1` → 2,1 + 默认 3,1）。用户要求不跑冒烟；这组值在 LBLASYM-G1 的 S1 / S2 / S3 正式 run 里用环境变量跑过同一条代码路径。
+- 实验效果：和 LBLASYM-G1 lbl 组相同的设置，数字见上；在 S1 30000 + SCAN 默认配置下的效果待补。
+
 #### 默认分支改成 g1_scan_reconstract；SCAN-G1-S3D3K 的 S2 / S3 设置改成代码默认值，S3 也用 command 标签（e1cb55f）
 - 改动：
   - 分支：`acp_origin_reconstruct_g1` 合并进 `g1_scan_reconstract`（4f06578，只有 HISTORY 冲突，两边都保留）。合并带进来的会影响训练的变化：训练集默认 `sets/g1_main/v10`（4057f91），S3 梅花桩改成左右交替两列（a9252d9），不对称接触标签 `ACP_LABEL_NEG` / `ACP_LABEL_BODY_W`（197f22c，默认关）。`CLAUDE.md` / `AGENTS.md` 和仓库外的 fleet 配置（`repos.txt`、`projects/InstinctMJ.conf`、`Code/AGENTS.md`）的默认分支都改成 `g1_scan_reconstract`。

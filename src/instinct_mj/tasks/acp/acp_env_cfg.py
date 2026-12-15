@@ -208,16 +208,22 @@ def planned_contact_form() -> tuple[str, float]:
     return form, float(os.environ.get("ACP_PLANNED_CONTACT_SIGMA", default))
 
 
+LABEL_ASYM_DEFAULTS = {"ACP_LABEL_NEG": "4,1", "ACP_LABEL_BODY_W": "3,1"}
+"""Values of ``label_asym_params`` when the variable is unset (2026-12-15, user: the asymmetric label term is the default; yzq formal / LBLASYM-G1)."""
+
+
 def label_asym_params() -> dict:
     """Asymmetric ``track_contact_label`` (2026-12-14, user: port of yzq's PartyMimic ``--label_neg 4,1 --body_w 3,1``, ABLATIONS A.73, against the
     feet that do not lift): ``ACP_LABEL_NEG=<feet>,<others>`` is what a contact the reference does not have costs (paper: 1), ``ACP_LABEL_BODY_W=<feet>,<others>``
     the weight of the body in the term (one value: all bodies). The feet are the ankle roll links (by name, not by position: PartyMimic's body order differs).
-    Unset (default): no params, the paper's symmetric term (the runs before 2026-12-14). Read when the config is built, recorded in ``params/env.yaml``;
-    yzq's result needed both together (A.73: either alone did not restore the steps)."""
+    Unset: ``LABEL_ASYM_DEFAULTS`` (4,1 / 3,1: default on since 2026-12-15, user, after LBLASYM-G1: beam 0 -> .58, stones 0 -> .19, stairs_up
+    .65 -> .90 at S3 m6000); ``off`` / ``0``: no params, the paper's symmetric term (the runs before 2026-12-15 that did not set them). Read when the
+    config is built, recorded in ``params/env.yaml``; yzq's result needed both together (A.73: either alone did not restore the steps)."""
     out = {}
     for var, key, lo in (("ACP_LABEL_NEG", "label_neg", 0.0), ("ACP_LABEL_BODY_W", "body_w", 1e-9)):
-        raw = os.environ.get(var, "").strip().lower()
-        if raw in ("", "off", "0", "false", "no"):
+        raw = os.environ.get(var)
+        raw = LABEL_ASYM_DEFAULTS[var] if raw is None or not raw.strip() else raw.strip().lower()
+        if raw in ("off", "0", "false", "no"):
             continue
         vals = tuple(float(x) for x in raw.split(","))
         if len(vals) == 1:
