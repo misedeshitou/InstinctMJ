@@ -7,6 +7,7 @@
 - **改代码、跑调试、做验证都在云服务器上做**，不在本地 Windows 上改了再拷过去。本地只用来看代码、运行 `fleet` 脚本和跟用户沟通。
 - 用 `bash ~/.claude/skills/fleet/fssh.sh <机器> '<命令>'`（或 `/fleet ssh`）在服务器上执行；改完的代码在服务器上 `git commit` 并 `git push`，本地要用时再 `git pull`。不要用 rsync / scp 把本地代码覆盖到服务器。
 - **动手前先 `git fetch`，确认分支是 `g1_scan_reconstract` 且和 `origin/g1_scan_reconstract` 一致**（`git status -sb`；2026-12-15 起的默认分支，G1 + 扫描模型；`acp_origin_reconstruct_g1` / `acp_origin_reconstruct` / `acp_reconstruct` 只在用户明确要求时改）。服务器上有很多旧 worktree（`~/InstinctMJ` 可能还停在 `acp-scan-soft`，`/data/miku/work/*` 是分离的旧提交），不要在过期的副本里提交。
+- **所有改动默认都提交到 `g1_scan_reconstract`**（用户 2026-12-15 要求），包括 `docs/plans/`、`docs/HISTORY.md` 等文档。用户说某个文件"在某个分支上"、或者文件最早是在别的分支上写的，也照样在 `g1_scan_reconstract` 上改、push；只有用户明确要求时才同步到 `acp_origin_reconstruct_g1` 等旧分支（`git checkout <分支> -- <文件>` 或 cherry-pick），同步后两边的内容要一致。`g1_scan_reconstract` 已经检出在别的 worktree、主仓库切不过去时，在主仓库 `git switch --detach origin/g1_scan_reconstract` 后提交，再 `git push origin HEAD:g1_scan_reconstract`，不要在别人正在用的 worktree 里改。
 - 调试和评测用 `launch.sh --mode debug|eval`（或 `run.sh debug|eval`）启动，让脚本选卡；不要自己占卡。纯 CPU 的检查（import、构造 cfg、小张量测试）也要设 `CUDA_VISIBLE_DEVICES=""`。跑完确认进程已退出。
 - 数据集用 `ACP_DATASET=<目录>` 指定，不要往仓库里放数据。
 
