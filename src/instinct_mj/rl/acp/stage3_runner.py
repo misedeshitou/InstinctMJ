@@ -127,7 +127,7 @@ class ACPStage3Runner(ACPRunner):
         """``eta_obs_max`` < 1 (yzq's EO75): the reference envs get the planner command with probability ``eta_obs_max`` (the reference command otherwise),
         the goal envs always (they have no reference)."""
         cap = float(self.cfg.get("eta_obs_max", 1.0))
-        return 1.0 if cap >= 1.0 else torch.where(self.is_goal, 1.0, cap)
+        return self.probe_eta(1.0 if cap >= 1.0 else torch.where(self.is_goal, 1.0, cap))  # (``ACP_KL_PROBE``: some reference envs observe the reference targets)
 
     # ------------------------------------------------------------------------------------------------
     def setup_training(self) -> None:
@@ -342,6 +342,8 @@ class ACPStage3Runner(ACPRunner):
             no_ref = (torch.zeros(B, NUM_CONTACT, 3, device=self.device), torch.zeros(B, NUM_CONTACT, dtype=torch.bool, device=self.device))
             use_all = torch.ones(B, dtype=torch.bool, device=self.device)
         Ss, As, Aps, Aps2, Ls, Pw, Pb, Hard, Fks = [], [], [], [], [], [], [], [], []  # Fks: ``kin.forward_all`` of the states S_0 .. S_H
+        kl_every = self.kl_anchor.stride(HZ, B) if self.kl_anchor is not None else 0
+        Og = []  # teacher anchor (b): the detached executed observations of every kl_every-th step
         wm_contact0 = s["wm_contact0"] if self.wm_contact_feedback else None
 
         def observe(fk, hist, push):
@@ -367,6 +369,8 @@ class ACPStage3Runner(ACPRunner):
                 break
             Aps.append(a_prev), Aps2.append(a_prev2)
             obs = self.assemble(o_hist, pscan, *no_ref, goal_noisy, (use_all, ptgt))
+            if kl_every and t % kl_every == 0:
+                Og.append(obs.detach())
             a = self.ac.actor(self.pol_norm(obs))
             step_args = (S, fk, a, a_prev, xi_n)
             if self.wm_contact_spec:
@@ -381,7 +385,7 @@ class ACPStage3Runner(ACPRunner):
             Ss.append(S), As.append(a), Ls.append(logits), Hard.append(hard.detach())
         return {"S0": unflatten_state(s["s"]), "S": S, "Ss": Ss, "As": As, "Aps": Aps, "Aps2": Aps2, "Ls": Ls, "Pw": Pw, "Pb": Pb, "Hard": Hard, "Fks": Fks,
                 "lp_hist": lp_hist, "ep0": s["ep_step"].float(), "xi": xi, "xi_n": xi_n, "gpos": gpos, "gyaw": gyaw, "tile": s["tile"],
-                "f0": s["f"], "phase": s["phase"], "origin": s["origin"], "contact_prev0": s["contact_prev"],
+                "f0": s["f"], "phase": s["phase"], "origin": s["origin"], "contact_prev0": s["contact_prev"], "Og": Og,
                 "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ()) + ((s["frz_sv"],) if "frz_sv" in s else ())) if "frz_w" in s else None}  # fmt: skip
 
     # ------------------------------------------------------------------------------------------------
@@ -526,9 +530,14 @@ class ACPStage3Runner(ACPRunner):
         std_m, std_g = self._scale(ret_m["J"], x["rs:prev"][0], x["rs:has"][0]), self._scale(ret_g["J"], x["rs:prev"][1], x["rs:has"][1])
         J_m = ret_m["J"] / std_m
         J_g = ret_g["J"] / std_g
+        kl = self.kl_anchor
+        if kl is not None:  # teacher anchor: (a) / (b) on the reference starts, (b) on the goal starts per arena type (not in the loss during the Vfs warmup)
+            kl_l = kl.losses(**kl.ref_terms(self, im_m), **kl.goal_terms(self, im_g, grad=not warm), goal_in_loss=not warm)
         loss = -(J_m.sum() / B_m) if warm else -(J_m.sum() + J_g.sum()) / (B_m + B_g)
         self.opt_pi.zero_grad(set_to_none=not graph)
         loss.backward()
+        if kl is not None:
+            kl_stats = kl.add_grads(list(self.ac.actor.parameters()), *kl_l)
         gn = nn.utils.clip_grad_norm_(self.ac.actor.parameters(), 1.0)
         nn.utils.clip_grad_value_(self.ac.actor.parameters(), 0.1)
         if graph and torch.cuda.is_current_stream_capturing():
@@ -546,6 +555,8 @@ class ACPStage3Runner(ACPRunner):
         with torch.no_grad():
             term_means["jl_soft"] = self.mdp.joint_violation(ret_m["S_all"][4])[0]
             term_means["jl_hard"] = ret_m["hard"]
+        if kl is not None:
+            term_means["kl"] = kl_stats  # (``policy_update`` hands it to the anchor)
         r_comb = (ret_m["reward"] * B_m + ret_g["reward"] * B_g) / (B_m + B_g)
         log = {"goal/imagination_reward": ret_g["reward"], "goal/imagination_survival": ret_g["survival"], "goal/vfs_loss": vg_loss, "goal/return_std": std_g, "ref/return_std": std_m,
                "goal/return_mean": J_g.detach().mean(), "ref/return_mean": J_m.detach().mean(), **ret_g["terms"]}  # fmt: skip
@@ -564,7 +575,8 @@ class ACPStage3Runner(ACPRunner):
     def policy_graph_state(self) -> dict:
         """The tensors the captured update reads through Python objects (their addresses are checked at every replay): the base runner's plus the goal critic and the stumbling head."""
         planner = [self.planner] if self.planner is not None else []
-        return graph_state([self.wm, self.ac, self.critic, self.critic_goal, self.stumble_head, self.pol_norm, *planner], [self.opt_pi, self.opt_v, self.opt_vg],
+        return graph_state([self.wm, self.ac, self.critic, self.critic_goal, self.stumble_head, self.pol_norm, *planner, *([self.kl_anchor] if self.kl_anchor is not None else [])],
+                           [self.opt_pi, self.opt_v, self.opt_vg],
                            grad_modules=[self.ac.actor, self.critic, self.critic_goal])  # (the stumbling head's own gradients belong to its eager trainer)
 
     def policy_update(self):
@@ -603,6 +615,9 @@ class ACPStage3Runner(ACPRunner):
             out = {k: v.clone() for k, v in captured(x).items()}  # (the next replay overwrites the graph's outputs)
         self.ret_std = {"ref": out["rs"][0], "goal": out["rs"][1]}
         term_means = {k[2:]: v for k, v in out.items() if k.startswith("t:")}
+        kl_st = term_means.pop("kl", None)
+        if kl_st is not None:
+            self.kl_anchor.record(kl_st)
         self._log_stage3(warm, {k[2:]: v for k, v in out.items() if k.startswith("l:")})
         return out["pi"], out["v"], out["ir"], out["gn"], out["surv"], term_means
 

@@ -259,6 +259,8 @@ class ACPRunner:
         self.N = env.num_envs
         self.it = 0
         self.num_skipped_iterations = 0  # iterations of ``learn`` without a complete world-model window: no WM / policy update, ``it`` not advanced (see ``learn``)
+        self.kl_anchor = None  # ``ACP_KL_TEACHER``: the teacher anchor of the tracker (``kl_anchor.py``), built by ``setup_training``
+        self.kl_probe = None  # ``ACP_KL_PROBE``: (N,) envs that always observe the reference contact targets (monitor), built by ``setup_training``
         self._skipped_streak = 0
         self.git_status_repos = [instinct_rl.__file__]
         self.resume_path: str | None = None
@@ -367,6 +369,19 @@ class ACPRunner:
         families = [monitor_family(e) for e in yaml_entries]
         self.family_names = sorted(set(families))
         self.clip_family = torch.tensor([self.family_names.index(f) for f in families], device=device)  # family of every clip (bins monitors)
+        from . import kl_anchor
+
+        self.kl_anchor = kl_anchor.from_env(self)  # (docs/plans/kl_teacher_anchor_g1.md; None without ACP_KL_TEACHER)
+        probe = kl_anchor.probe_fraction()
+        if probe > 0:
+            if self.planner is None:
+                raise ValueError("ACP_KL_PROBE: probe envs are a Stage 2 / 3 option (Stage 1 always observes the reference targets)")
+            mask = torch.arange(self.N, device=device) % max(1, round(1 / probe)) == 0
+            if getattr(self, "is_goal", None) is not None:  # Stage 3: reference envs only
+                mask &= ~self.is_goal
+            self.kl_probe = mask
+            self._probe_episodes = torch.zeros(2, len(self.family_names), device=device)  # (ended, terminated) episodes of the probe envs per clip family
+            print(f"[kl] probe envs: {int(mask.sum())} of {self.N} always observe the reference contact targets (ACP_KL_PROBE={probe})", flush=True)
         self.static = self.reader.static_context(self.mdp)  # (N, XI_STATIC_DIM) startup DR context of every env
         self.mdp.xi_mean, self.mdp.xi_scale = dr_range_xi_stats(self.reader)  # official supermimic SimContext: midpoint / half-width of the env's DR ranges
         xi_n0 = self.mdp.normalize_xi(self.dims.make_xi(self.static, self.reader.dynamic_context()))
@@ -712,7 +727,14 @@ class ACPRunner:
 
     def obs_eta(self) -> float | torch.Tensor:
         """Probability of the planner command in the observation of the real envs: ``eta()[0]`` (the Stage 3 runner: a per-env (N,) tensor with ``eta_obs_max`` < 1)."""
-        return self.eta()[0]
+        return self.probe_eta(self.eta()[0])
+
+    def probe_eta(self, eta: float | torch.Tensor) -> float | torch.Tensor:
+        """``ACP_KL_PROBE``: ``eta`` with probability 0 of the planner command in the probe envs (they execute the reference contact targets)."""
+        if self.kl_probe is None:
+            return eta
+        base = eta if torch.is_tensor(eta) else torch.full((self.N,), float(eta), device=self.device)
+        return torch.where(self.kl_probe, torch.zeros_like(base), base)
 
     @torch.no_grad()
     def plan_contacts(self, obs: torch.Tensor, planner_obs: torch.Tensor, eta_obs: float) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1285,6 +1307,10 @@ class ACPRunner:
                 fam = self.clip_family[clip[done_ids]]
                 self._family_episodes[0].index_add_(0, fam, torch.ones_like(fam, dtype=torch.float))
                 self._family_episodes[1].index_add_(0, fam, terminated[done_ids].float())
+                if self.kl_probe is not None:
+                    pm = self.kl_probe[done_ids].float()
+                    self._probe_episodes[0].index_add_(0, fam, pm)
+                    self._probe_episodes[1].index_add_(0, fam, pm * terminated[done_ids].float())
                 tm = self.unwrapped.termination_manager
                 fired = torch.stack([tm.get_term(n)[done_ids] for n in self._term_names[:-1]] + [bad[done_ids]]).float()  # (terms, ended envs)
                 self._family_terms.index_add_(1, fam, fired)
@@ -1588,6 +1614,8 @@ class ACPRunner:
         Su, Reps = [], []  # the states continued from (the reference where the deviation exceeded ``eps_rep``) and where that happened
         clip_end = self.motion.clip_end[self.motion.clip_id[f0]]  # last frame of the clip of every start
         Ss, As, Aps, Aps2, Fs, Ls, Gs, Ptgt, Hard = [], [], [], [], [], [], [], [], []
+        kl_every = self.kl_anchor.stride(HZ, B) if self.kl_anchor is not None else 0
+        Oref, Oplan = [], []  # teacher anchor: the detached observations of every kl_every-th step with the reference / the executed contact targets
         fk = fk0 = self.fk_all(S)  # forward kinematics of the current state, computed once: the new state's comes out of ``step_wm`` (or ``fk_all`` of the replaced state)
         Fk, Fkc = [], []  # ``fk`` of the predicted states (Ss) and of the states continued from (Su)
         pert = None if mdp.perturb is None else mdp.perturb.init(B, self.device)  # plan B: the observed reference targets' dropouts / fakes (from none at the start)
@@ -1609,6 +1637,11 @@ class ACPRunner:
                 Ptgt.append((targets_to_world(*mdp.estimated_pose(pelvis_hist, odo_delay, odo_drift), ptgt), pvalid))
                 choice = (use, ptgt)
             obs = self.assemble(o_hist, pscan, tgt, valid, goal_noisy, choice)
+            if kl_every and t % kl_every == 0:
+                with torch.no_grad():
+                    o_plan = obs.detach()
+                    o_ref = o_plan if choice is None else self.kl_anchor.reference_obs(o_plan, choice[0], mdp.noisy_targets(tgt, valid), self.targets_slice)
+                Oref.append(o_ref), Oplan.append(o_plan)
             a = self.ac.actor(self.pol_norm(obs))
             if c["imagine_action_noise"] > 0:
                 a = a + c["imagine_action_noise"] * torch.randn_like(a)
@@ -1643,7 +1676,7 @@ class ACPRunner:
                 "Aps": Aps, "Aps2": Aps2, "Fs": Fs, "Ls": Ls, "Gs": Gs, "Ptgt": Ptgt, "Hard": Hard, "lp_hist": lp_hist, "ep0": ep0, "eta_rew": eta_rew, "plan_rew": plan_rew,
                 "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ()) + ((s["frz_sv"],) if "frz_sv" in s else ())) if "frz_w" in s else None,
                 "frzr0": tuple(s[k] for k in FRZR_KEYS) if FRZR_KEYS[0] in s else None,
-                "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc}  # fmt: skip
+                "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc, "Oref": Oref, "Oplan": Oplan}  # fmt: skip
 
     def _wmres_cut(self, im: dict):
         """wmres: the truncation of the imagination BPTT (``research/glm_proposal.md`` §3 / §5, AHAC-style).
@@ -1714,7 +1747,8 @@ class ACPRunner:
     def policy_graph_state(self) -> dict:
         """The tensors the captured policy update reads through Python objects, address-checked at every replay (see :func:`graph_state`); a subclass with more modules extends it.
         (Stage 2: the frozen planner is trained eagerly, in place, outside the graph: its parameters are read, its gradients are not the graph's.)"""
-        return graph_state([self.wm, self.ac, self.critic, self.pol_norm, *([self.planner] if self.planner is not None else [])], [self.opt_pi, self.opt_v], grad_modules=[self.ac.actor, self.critic])
+        return graph_state([self.wm, self.ac, self.critic, self.pol_norm, *([self.planner] if self.planner is not None else []), *([self.kl_anchor] if self.kl_anchor is not None else [])],
+                           [self.opt_pi, self.opt_v], grad_modules=[self.ac.actor, self.critic])
 
     def _policy_graph_step(self, x: dict) -> dict:
         """The body of the captured policy update (``cuda_graph_policy``): the inputs are the imagination starts ``s`` / histories ``h`` as ``"s:key"`` / ``"h:key"``."""
@@ -1738,7 +1772,7 @@ class ACPRunner:
         s, h = self.sample_valid_starts(self.cfg["pi_batch"])
         captured = getattr(self, "_captured_policy", None)
         if captured is None:
-            return self._policy_step(s, h)
+            return self.kl_record(self._policy_step(s, h))
         dev = self.device
         eta_obs, eta_rew = self.eta()
         mode = self.policy_graph_mode(eta_obs, eta_rew)
@@ -1751,7 +1785,14 @@ class ACPRunner:
         etas = {"e:obs": torch.tensor(eta_obs, device=dev), "e:rew": torch.tensor(eta_rew, device=dev), "e:vmax": torch.tensor(self.v_max, device=dev)}
         out = captured({**{"s:" + k: v for k, v in s.items()}, **{"h:" + k: v for k, v in h.items()}, **etas})
         out = {k: v.clone() for k, v in out.items()}  # (the next replay overwrites the graph's outputs)
-        return out["pi"], out["v"], out["ir"], out["gn"], out["surv"], {k[2:]: v for k, v in out.items() if k.startswith("t:")}
+        return self.kl_record((out["pi"], out["v"], out["ir"], out["gn"], out["surv"], {k[2:]: v for k, v in out.items() if k.startswith("t:")}))
+
+    def kl_record(self, res: tuple) -> tuple:
+        """Hand the teacher-anchor statistics of a policy update (the "kl" entry of its terms) to the anchor."""
+        st = res[5].pop("kl", None)
+        if st is not None:
+            self.kl_anchor.record(st)
+        return res
 
     def _policy_step(self, s: dict, h: dict, graph_eta: tuple | None = None):
         """The policy update from the sampled imagination starts (see :meth:`policy_update`); capture-safe when ``_captured_policy`` is set.
@@ -1829,9 +1870,13 @@ class ACPRunner:
         if c["abpt_one_step_weight"] > 0 and not c["no_critic"]:  # ABPT-style value gradient: the one-step return with the critic bootstrap
             J1 = r[0] + c["gamma"] * (1 - d[0]) * self.value_bound(self.critic(feats_at(slice(0, B))), v_max)
             J = (1 - c["abpt_one_step_weight"]) * J + c["abpt_one_step_weight"] * J1
+        kl = self.kl_anchor
+        if kl is not None:  # teacher anchor (a) / (b) on the detached observations of the imagination (only the actor's output gets their gradient)
+            kl_l = kl.losses(**kl.ref_terms(self, im))
         loss = -J.mean()
         self.opt_pi.zero_grad(set_to_none=not graph)
         loss.backward()
+        kl_stats = kl.add_grads(list(self.ac.actor.parameters()), *kl_l) if kl is not None else None
         gn = nn.utils.clip_grad_norm_(self.ac.actor.parameters(), 1.0)
         nn.utils.clip_grad_value_(self.ac.actor.parameters(), 0.1)
         if not c["no_critic"]:
@@ -1870,6 +1915,8 @@ class ACPRunner:
         with torch.no_grad():
             term_means["jl_soft"] = mdp.joint_violation(S_all[4])[0]  # fraction of controlled joints beyond the soft limits
             term_means["jl_hard"] = torch.stack(im["Hard"]).mean()  # ... beyond the hard range
+        if kl_stats is not None:
+            term_means["kl"] = kl_stats  # (a vector: ``kl_record`` takes it out before the terms are logged)
         return loss.detach(), v_loss.detach(), (r_sum / HZ / mdp.dt).mean(), gn.detach(), cT.mean().detach(), term_means
 
     # ------------------------------------------------------------------------------------------------
@@ -2035,6 +2082,19 @@ class ACPRunner:
                         row.update(self.planner_group_stats())
                     planner_msg = (f"| planner replay {len(self.replay)} ep {int(sum(stats_h['rec_episodes']))} loss_aff {row.get('planner/affordance', float('nan')):.3f} "
                                    f"occ {row.get('planner/occupancy', float('nan')):.3f} acc {row.get('planner/occ_acc', float('nan')):.3f} ")
+                kl_msg = ""
+                if self.kl_anchor is not None:
+                    kl_row, kl_msg = self.kl_anchor.log_row()
+                    row.update(kl_row)
+                if self.kl_probe is not None:  # failure share of the episodes of the probe envs (they execute the reference targets)
+                    pe = self._probe_episodes.tolist()
+                    self._probe_episodes.zero_()
+                    if sum(pe[0]) > 0:
+                        row["kl_probe/terminated_fraction"] = sum(pe[1]) / sum(pe[0])
+                    for i, name in enumerate(self.family_names):
+                        if pe[0][i] > 0:
+                            row[f"kl_probe/terminated_fraction/{name}"] = pe[1][i] / pe[0][i]
+                    kl_msg += f" | probe term {row.get('kl_probe/terminated_fraction', float('nan')):.3f} ({int(sum(pe[0]))} ep)"
                 if self.writer is not None:
                     for k, v in row.items():
                         if not math.isnan(v):
@@ -2046,6 +2106,8 @@ class ACPRunner:
                       f"ep_len {row['sim/episode_length']:.1f} term {term_frac:.2f} "
                       f"eta {row['stage2/eta_obs']:.2f}/{row['stage2/eta_rew']:.2f} {pen_msg}{planner_msg}| {ips:.2f} it/s mem {row['perf/max_mem_gb']:.1f}G res {row['perf/reserved_gb']:.1f}G"
                       + (f" | skipped {self.num_skipped_iterations}" if self.num_skipped_iterations else ""), flush=True)  # fmt: skip
+                if kl_msg:
+                    print(f"  kl it {self.it}{kl_msg}", flush=True)
                 lad = [v for k, v in row.items() if k.startswith("sim/terminated_fraction/") and "ladder" in k]
                 if lad:  # the ladder clips: failure share of their ended episodes (mean over the ladder families)
                     print(f"  ladder it {self.it} term {sum(lad) / len(lad):.3f}", flush=True)
@@ -2112,6 +2174,7 @@ class ACPRunner:
             **({"bin_G": self.reset_bins.bin_G, "bin_w_avg": self.reset_bins.bin_w_avg, "bin_clip": self.reset_bins.bin_clip, "bin_local": self.reset_bins.bin_local, "bins_v2": self.reset_bins.v2} if self.reset_bins is not None else {}),
             **({"planner_trainer": self.planner_trainer.state_dict()} if self.planner_trainer is not None else {}),
             **({"term_head": self.term_head.state_dict(), "opt_term": self.opt_term.state_dict()} if self.term_head is not None else {}),
+            **({"kl_anchor": self.kl_anchor.state()} if self.kl_anchor is not None else {}),
         }, self._sidecar(path))  # fmt: skip
 
     @staticmethod
@@ -2161,6 +2224,8 @@ class ACPRunner:
             self.opt_wm.load_state_dict(ck["opt_wm"])
         self.critic.load_state_dict(ck["critic"])
         self.opt_v.load_state_dict(ck["opt_v"])
+        if self.kl_anchor is not None and "kl_anchor" in ck:
+            self.kl_anchor.load_state(ck["kl_anchor"])
         self.wall_offset, self.sim_steps = ck["wall_time"], ck["sim_steps"]
         assert self.checkpoint_it == ck["iteration"]
         if not (torch.allclose(ck["xi_mean"].to(self.device), self.mdp.xi_mean) and torch.allclose(ck["xi_scale"].to(self.device), self.mdp.xi_scale)):  # the encoding is fixed by the env's DR ranges
