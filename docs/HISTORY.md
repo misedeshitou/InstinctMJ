@@ -33,7 +33,7 @@
 
 ### 2026-12-15
 
-#### 默认分支改成 g1_scan_reconstract；SCAN-G1-S3D3K 的 S2 / S3 设置改成代码默认值，S3 也用 command 标签（未提交）
+#### 默认分支改成 g1_scan_reconstract；SCAN-G1-S3D3K 的 S2 / S3 设置改成代码默认值，S3 也用 command 标签（e1cb55f）
 - 改动：
   - 分支：`acp_origin_reconstruct_g1` 合并进 `g1_scan_reconstract`（4f06578，只有 HISTORY 冲突，两边都保留）。合并带进来的会影响训练的变化：训练集默认 `sets/g1_main/v10`（4057f91），S3 梅花桩改成左右交替两列（a9252d9），不对称接触标签 `ACP_LABEL_NEG` / `ACP_LABEL_BODY_W`（197f22c，默认关）。`CLAUDE.md` / `AGENTS.md` 和仓库外的 fleet 配置（`repos.txt`、`projects/InstinctMJ.conf`、`Code/AGENTS.md`）的默认分支都改成 `g1_scan_reconstract`。
   - G1 / RP1 Stage 2 默认（`config/g1/rl_cfg.py`）：`planner_update_start_iter` 7000、`planner_burst_period` 300、`planner_burst_steps` 200、`planner_label_source` command、`planner_pretrain_replay` auto（planner checkpoint 同目录下的 `replay_train.pt`，每个 batch 25 %）、`save_replays_on_finish` True。
