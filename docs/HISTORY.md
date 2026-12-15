@@ -877,6 +877,7 @@
 - 验证什么：在现在的默认配置（scan + 不对称标签 + v10）上，S2 / S3 用 η → 1 + S1 老师锚 + 规划器锚（C·anc）能不能替代 EO75（A·def）：S3 最终效果不差，同时保住 S1 的接触跟踪（梯子 / 攀爬 / 起身的手接触）。老师从旧线 S2EXP-G1 S1 m50000（无 scan、无 DC 电机）换成这次的 S1，clip 权重、δ、λ₀ 跟着重做。
 - S1 停止规则：训到 40000 后评 m30000 … m40000（eval_tracker，paper，v10 全部 96 clip，每 clip 8 回合，按 metadata `dataset` 分族），梯子 ≥ 0.7 且攀爬 ≥ 0.6 连续两点成立取第二点为 S1_FINAL；不成立续训到 50000 再评。之后同卡跑老师评测（16 回合）→ 新 `teacher_clip_w.tsv`，再采集 + 预训练规划器。
 - 进度：12-16 01:03 第一次启动在 GPU1；S1 进程占满 31.5 GB，放不下原计划的同卡边训边评，停掉改成训完再评。被 SIGKILL 的进程让 GPU1 停在 100 % 利用率、无进程（stuck），12-16 跑一个 1 秒的 torch 小任务后恢复。01:08 在 GPU4 重启，启动日志确认 scan 三项开、`label_neg [4,1]` / `body_w [3,1]`、v10、bins 先验各族占比和 v9 相同（stepping_stones 16.2 %）。
+- 12-16 02:08 串联脚本上线（用户要求实验自动接下去）：`/data/miku/work/klt_scan_g1_chain.sh`（只用 CPU，pid 在 `runs/launch/klt_scan_chain.pid`）等 S1 流水线 ALL_DONE，然后 A 线接 S1 的卡、C 线挑另一张空卡（按 launch.sh 同样的规则：clean / ghost、CPU < 80 %、本组最多 2 张卡；没卡每 10 分钟重试，最多 24 h），两条线各跑 `/data/miku/work/klt_scan_g1_line.sh A|C`：S2 10000 → S2 评测（阶段 0 跟踪参考 / 规划器、手接触、gait；A 线另跑 S1 手接触基线和新老师的 kl_probe 标定，只记录）→ S3 8000 → S3 m4000 / m8000 评测（串联赛道、eval_goal L0–3、阶段 0 跟踪、gait、foot_precision）。代码固定在 worktree `InstinctMJ-KLT-SCAN-G1-S23` @fed8e97。冒烟（SCAN-G1 S1 m30000 + 它的预训练规划器、v9，S2 / S3 各 30 次，评测缩小）：A、C 两条线都 ALL_DONE，所有评测都有产物；产物在 `runs/instinctmj/debug/20261216_klt_chain_smoke/`。日志：`exp/KLT-SCAN-G1/logs/pipeline/{s1,chain,A,C}.log`。
 - 结果：待补
 - 产物：服务器 `runs/instinctmj/exp/KLT-SCAN-G1/`
 
