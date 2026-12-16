@@ -878,8 +878,28 @@
 - S1 停止规则：训到 40000 后评 m30000 … m40000（eval_tracker，paper，v10 全部 96 clip，每 clip 8 回合，按 metadata `dataset` 分族），梯子 ≥ 0.7 且攀爬 ≥ 0.6 连续两点成立取第二点为 S1_FINAL；不成立续训到 50000 再评。之后同卡跑老师评测（16 回合）→ 新 `teacher_clip_w.tsv`，再采集 + 预训练规划器。
 - 进度：12-16 01:03 第一次启动在 GPU1；S1 进程占满 31.5 GB，放不下原计划的同卡边训边评，停掉改成训完再评。被 SIGKILL 的进程让 GPU1 停在 100 % 利用率、无进程（stuck），12-16 跑一个 1 秒的 torch 小任务后恢复。01:08 在 GPU4 重启，启动日志确认 scan 三项开、`label_neg [4,1]` / `body_w [3,1]`、v10、bins 先验各族占比和 v9 相同（stepping_stones 16.2 %）。
 - 12-16 02:08 串联脚本上线（用户要求实验自动接下去）：`/data/miku/work/klt_scan_g1_chain.sh`（只用 CPU，pid 在 `runs/launch/klt_scan_chain.pid`）等 S1 流水线 ALL_DONE，然后 A 线接 S1 的卡、C 线挑另一张空卡（按 launch.sh 同样的规则：clean / ghost、CPU < 80 %、本组最多 2 张卡；没卡每 10 分钟重试，最多 24 h），两条线各跑 `/data/miku/work/klt_scan_g1_line.sh A|C`：S2 10000 → S2 评测（阶段 0 跟踪参考 / 规划器、手接触、gait；A 线另跑 S1 手接触基线和新老师的 kl_probe 标定，只记录）→ S3 8000 → S3 m4000 / m8000 评测（串联赛道、eval_goal L0–3、阶段 0 跟踪、gait、foot_precision）。代码固定在 worktree `InstinctMJ-KLT-SCAN-G1-S23` @fed8e97。冒烟（SCAN-G1 S1 m30000 + 它的预训练规划器、v9，S2 / S3 各 30 次，评测缩小）：A、C 两条线都 ALL_DONE，所有评测都有产物；产物在 `runs/instinctmj/debug/20261216_klt_chain_smoke/`。日志：`exp/KLT-SCAN-G1/logs/pipeline/{s1,chain,A,C}.log`。
-- 结果：待补
-- 产物：服务器 `runs/instinctmj/exp/KLT-SCAN-G1/`
+- 进度（12-16）：S1 停止规则通过，S1_FINAL = m36000（10:04）。10:43 起 S2 A（GPU4）/ C（GPU0）各 10000 次，14:02 / 14:04 跑完，代码 fed8e97，S1 m36000 起训，预训练规划器 `pretrain/planner_s36.pt`，规划器从 S2 第 7000 次起每 300 次 burst 200 步；C 的 S1 老师锚开（`ACP_KL_TEACHER` + `ACP_KL_CLIP_W`，δ 0.20 取标定值），A 不加。S2 评测后 14:09 / 14:10 链路自动接 S3（Canc / Adef，各 8000 次）。
+- S2 m10000 评测（eval_tracker，paper，v10 全部 96 clip × 16 回合；S1 m36000 是老师评测，同样 16 回合）：
+
+| 技能（clip 数，按 clip 名前缀粗分） | S1 ref | A ref | C ref | A plan | C plan |
+|---|---|---|---|---|---|
+| 总体 | .87 | .77 | .76 | .62 | .77 |
+| gap（39） | .96 | .99 | .98 | .82 | .98 |
+| posts / stones（28） | .69 | .37 | .41 | .42 | .46 |
+| climb（7） | .88 | .68 | .80 | .72 | .85 |
+| beam（3） | .62 | .50 | .77 | .54 | .75 |
+| ladder（4） | 1.00 | 1.00 | .91 | .97 | .92 |
+| exact / stakes（4） | .97 | .89 | .59 | .09 | .45 |
+| forward_walk（2） | 1.00 | 1.00 | 0.00 | 0.00 | 0.00 |
+
+  - ref = 参考接触目标，plan = 规划器给目标。**plan 下 C 总体 .77 对 A .62**，ground_recovery A 0.00 / C .94、lafan1 A .31 / C .97，A 的规划器目标明显更差；ref 下两组几乎一样（.77 / .76）。两组都比 S1（.87）低，posts 掉得最多（.69 → .37 / .41）。
+  - **C 的 forward_walk 两个 clip 全 0**（A 1.00），ref / plan 都是，C 的 exact 也从 .97 降到 .59。待查：是锚把策略拉住导致平地行走 clip 失败，还是 η → 1 造成的。
+  - hand（arms，wrist 召回 any / near，S1 m36000 → A → C）：climb .98 / .83 → .85 / .48 → .97 / .65；ladder .89 / .83 → .88 / .67 → .75 / .48；recovery .94 / .89 → .78 / .44 → .85 / .48。A 的 climb 片段数从 251 掉到 122；C 的 climb extra_contact 0.376（A 0.074、S1 0.031）。
+  - gait（gap L0 / climb_over L0）：A v_fwd .35 / .37、steps/m 12.3 / 10.0（碎步）、slide .11 / .13；C v_fwd .66 / .63、steps/m 4.1 / 4.7、slide .04 / .05。C 的步态明显更正常（沿用 S1 的步态，没有碎步）。
+  - 训练内指标（第 10000 次）：D_ref A 0.80（λ 0，只记录）/ C 0.21（λ 0.54）；term .49 / .39；梯子 term .59 / .41；imag_r 5.71 / 4.92。
+  - 小结：锚确实把 C 拉在 S1 附近（D 0.21 对 0.80），步态保住，plan 下总体更好；手接触（ladder recall）C 反而更低，ladder ref .91 / hand near .48，没有保住的证据。S2 单点评测，一个种子，差距要等 S3 再看。
+- 结果：S3 待补。
+- 产物：服务器 `runs/instinctmj/exp/KLT-SCAN-G1/`（`eval/s2{A,C}_m10000/`、`eval/s1_m36000/`）
 
 #### KLT-G1 第 1 步：标定 δ、λ₀ 和 S1 的 goal 检查（2026-12-15，5090D-17 GPU0 / GPU1）
 - 代码：7fd0c0d（主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v9；开关：`ACP_KL_TEACHER` = S2EXP-G1 S1 m50000，`ACP_KL_CLIP_W=exp/KLT-G1/teacher_clip_w.tsv`，`ACP_SCAN_POOL/NOISE/OCCLUSION=off`、`ACP_LABEL_KEEP=0`；`kl_probe.py --num-envs 1024 --collect 400 --batches 8 --eta-obs 1`。
