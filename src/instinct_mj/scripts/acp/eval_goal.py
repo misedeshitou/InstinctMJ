@@ -23,6 +23,12 @@ Per episode (``reach`` condition = pelvis within ``--xy-tol`` of the goal horizo
   fall     the episode ended by a failure termination (``goal_fall``, ``contact_violation``, ...) or a non-finite state;
   t_reach  the time of the first step with the reach condition [s];  min_xy  the smallest horizontal goal distance over the steps within the
            vertical tolerance (10 m if none);  heading  |goal heading error| at the end of the hold episodes [rad].
+  low      the pelvis was lower than ``--low-floor`` (0.45 m, ``LADDER_FALL_FLOOR``) above the floor of the tile (``z_low``, as ``goal_fall``) at
+           some step: on the ground. Only the ladder terminates on it, so elsewhere a robot that fell and got up again still succeeds. Meaningful
+           on the tiles crossed on or above their floor (climb_over, ladder, stairs up); get-up tiles start below it;
+  retreats the times the pelvis came back more than ``--retreat-margin`` (0.15 m) before the first obstacle edge of the tile
+           (``first_obstacle_x``) after having been that far past it: attempts given up or fallen back from (tiles without an edge: 0);
+  clean    success with neither ``low`` nor a retreat (crossed in one go).
 
 Modes: ``paper`` = the task's Play config (no domain randomization, no observation noise, no action delay) and no action noise; ``robust`` =
 the training config (domain randomization, observation noise, action delay) plus Gaussian action noise ``--noise`` (default 0.1).
@@ -54,7 +60,7 @@ import torch
 import instinct_mj.tasks  # noqa: F401  (registers the tasks)
 from instinct_mj.rl import InstinctRlVecEnvWrapper
 from instinct_mj.tasks.acp.goal_terrains import (
-    BUILDERS, NUM_LEVELS, GoalArena, Patch, arena_draw_order, first_obstacle_x, select_eval_types,
+    BUILDERS, LADDER_FALL_FLOOR, NUM_LEVELS, GoalArena, Patch, arena_draw_order, first_obstacle_x, select_eval_types,
 )
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls
 from instinct_mj.scripts.acp.exp_paths import eval_dir, find_exp  # noqa: E402
@@ -118,6 +124,9 @@ def main() -> None:
                         "line (get-up) keep their own spawn")
     parser.add_argument("--xy-tol", type=float, default=0.5, help="reach: horizontal pelvis distance to the goal below this [m] (curriculum 0.5)")
     parser.add_argument("--z-tol", type=float, default=0.1, help="reach: |pelvis height - goal height| below this [m] (curriculum 0.1)")
+    parser.add_argument("--low-floor", type=float, default=LADDER_FALL_FLOOR,
+                        help="low: pelvis lower than this [m] above the floor of the tile at some step (default: the fall floor of the ladder)")
+    parser.add_argument("--retreat-margin", type=float, default=0.15, help="retreat: the pelvis this far [m] past the first obstacle edge, then this far before it")
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0 in paper mode, 0.1 in robust mode)")
     parser.add_argument("--max-retries", type=int, default=3, help="re-queues of an episode ended by illegal_reset_contact")
     parser.add_argument("--seed", type=int, default=0, help="torch seed (spawn / goal sampling, reset and action noise)")
@@ -142,11 +151,11 @@ def main() -> None:
     if any(not 0 <= level < NUM_LEVELS for level in levels):
         raise SystemExit(f"levels must be in 0 .. {NUM_LEVELS - 1}")
     difficulties = make_arena(cfg.scene, args.arena_seed, types, *args.difficulty_range)
+    edges = [[None if tile.getup else first_obstacle_x(tile) for tile in row] for row in cfg.scene.arena.tiles]
     if args.spawn_dist > 0:
-        for row in cfg.scene.arena.tiles:
-            for i, tile in enumerate(row):
-                edge = first_obstacle_x(tile)
-                if edge is not None and not tile.getup:
+        for row, row_edges in zip(cfg.scene.arena.tiles, edges):
+            for i, (tile, edge) in enumerate(zip(row, row_edges)):
+                if edge is not None:
                     sp = tile.spawn[0].center
                     row[i] = dataclasses.replace(tile, spawn=[Patch((max(edge - args.spawn_dist, sp[0]), sp[1], sp[2]), (0.0, 0.0))])
     env = load_env_cls(args.task)(cfg=cfg, device=device)
@@ -199,6 +208,10 @@ def main() -> None:
     reached = torch.zeros(N, dtype=torch.bool, device=device)
     t_reach = torch.full((N,), float("nan"), device=device)
     min_xy = torch.full((N,), 10.0, device=device)
+    low = torch.zeros(N, dtype=torch.bool, device=device)
+    past = torch.zeros(N, dtype=torch.bool, device=device)  # the pelvis is past the first obstacle edge (with the margin)
+    retreats = torch.zeros(N, dtype=torch.long, device=device)
+    edge_x = torch.tensor([[float("nan") if e is None else e for e in row] for row in edges], device=device).flatten()  # per tile, tile frame
     cell_type = torch.tensor([c[0] for c in cells], device=device)
     cell_level = torch.tensor([c[1] for c in cells], device=device)
     episodes: list[dict] = []
@@ -218,6 +231,7 @@ def main() -> None:
         gt.level[ids] = cell_level[c]
         env.reset(env_ids=ids)  # ``reset_goal_envs``: spawn and goal on the tile of (terrain_type, level)
         reached[ids], t_reach[ids], min_xy[ids] = False, float("nan"), 10.0
+        low[ids], past[ids], retreats[ids] = False, False, 0
 
     start(list(range(N)))
     obs, extras = vec.get_observations()
@@ -237,6 +251,13 @@ def main() -> None:
         t_reach = torch.where(ok & ~reached, ep_len.float() * dt, t_reach)
         reached |= ok
         min_xy = torch.where(z_ok, torch.minimum(min_xy, dist), min_xy)
+        tile, pos = gt.tile_id, gt.base_pos_w
+        origin = gt.tables.origin[tile]
+        low |= pos[:, 2] < gt.tables.z_low[tile] + origin[:, 2] + args.low_floor
+        x_edge = pos[:, 0] - origin[:, 0] - edge_x[tile]  # NaN (no edge): never past, never back
+        back = past & (x_edge < -args.retreat_margin)
+        retreats += back
+        past = (past | (x_edge > args.retreat_margin)) & ~back
         bad = ~(torch.isfinite(robot.data.root_link_pos_w).all(-1) & torch.isfinite(robot.data.joint_pos).all(-1))
         done = tm.dones | bad | (ep_len >= max_steps)
         if not bool(done.any()):
@@ -252,6 +273,7 @@ def main() -> None:
                 cell=cell_of[live].tolist(), failed=failed.tolist(), illegal=illegal.tolist(), success=success.tolist(), reach=reached[live].tolist(),
                 hold=(success & ok[live]).tolist(), t_reach=t_reach[live].tolist(), min_xy=min_xy[live].tolist(), final_xy=dist[live].tolist(),
                 final_dz=dz[live].tolist(), heading=dpsi[live].abs().tolist(), length=(ep_len[live].float() * dt).tolist(), fired=fired.tolist(),
+                low=low[live].tolist(), retreats=retreats[live].tolist(), clean=(success & ~low[live] & (retreats[live] == 0)).tolist(),
             )  # fmt: skip
             for k, i in enumerate(live.tolist()):
                 c = rows["cell"][k]
@@ -283,6 +305,10 @@ def main() -> None:
             success=k / n if n else float("nan"), success_ci95=[lo, hi],
             reach=sum(e["reach"] for e in eps) / n if n else float("nan"), hold=sum(e["hold"] for e in eps) / n if n else float("nan"),
             fall=sum(e["failed"] for e in eps) / n if n else float("nan"),
+            clean=sum(e["clean"] for e in eps) / n if n else float("nan"), low=sum(e["low"] for e in eps) / n if n else float("nan"),
+            retreat=sum(e["retreats"] > 0 for e in eps) / n if n else float("nan"),
+            success_low=sum(e["success"] and e["low"] for e in eps) / n if n else float("nan"),
+            success_retreat=sum(e["success"] and e["retreats"] > 0 for e in eps) / n if n else float("nan"),
             t_reach_median=float(np.median(t_r)) if t_r else float("nan"), min_xy_median=float(np.median([e["min_xy"] for e in eps])) if n else float("nan"),
             final_xy_median=float(np.median([e["final_xy"] for e in eps])) if n else float("nan"),
             hold_heading_median=float(np.median(hold_heading)) if hold_heading else float("nan"),
@@ -296,7 +322,8 @@ def main() -> None:
     print(f"\nmode {args.mode}, checkpoint {args.checkpoint}, arena seed {args.arena_seed}, difficulty {args.difficulty_range[0]:g} .. "
           f"{args.difficulty_range[1]:g}, {args.episodes} episodes per cell, action noise {noise:g}")
     print("success [%] per terrain type (rows) and level (columns; difficulty " + " ".join(f"{difficulties[level]:.2f}" for level in levels) + ")")
-    print(f"{'type':20s} " + " ".join(f"{level:>4d}" for level in levels) + f" {'mean':>6s} {'reach':>6s} {'hold':>6s} {'fall':>6s} {'L50':>4s} {'L80':>4s}")
+    print(f"{'type':20s} " + " ".join(f"{level:>4d}" for level in levels)
+          + f" {'mean':>6s} {'reach':>6s} {'hold':>6s} {'fall':>6s} {'clean':>6s} {'s+low':>6s} {'s+retr':>6s} {'L50':>4s} {'L80':>4s}")
     per_type = {}
     for t in types:
         rows = [r for r in per_cell if r["type"] == t]
@@ -304,6 +331,7 @@ def main() -> None:
         per_type[t] = dict(
             success=float(np.mean([r["success"] for r in rows])), reach=float(np.mean([r["reach"] for r in rows])),
             hold=float(np.mean([r["hold"] for r in rows])), fall=float(np.mean([r["fall"] for r in rows])),
+            **{key: float(np.mean([r[key] for r in rows])) for key in ("clean", "low", "retreat", "success_low", "success_retreat")},
             L50=level_threshold(rates, 0.5) if rates else None, L80=level_threshold(rates, 0.8) if rates else None,
             ended_by={name: float(np.mean([r["ended_by"].get(name, 0.0) for r in rows])) for name in cause_names},
         )  # fmt: skip
@@ -311,14 +339,16 @@ def main() -> None:
         l50 = f"{s['L50']:4d}" if s["L50"] is not None else "   -"
         l80 = f"{s['L80']:4d}" if s["L80"] is not None else "   -"
         print(f"{t:20s} " + " ".join(f"{100 * rate(t, level):4.0f}" for level in levels)
-              + f" {100 * s['success']:6.1f} {100 * s['reach']:6.1f} {100 * s['hold']:6.1f} {100 * s['fall']:6.1f} {l50} {l80}")  # fmt: skip
+              + f" {100 * s['success']:6.1f} {100 * s['reach']:6.1f} {100 * s['hold']:6.1f} {100 * s['fall']:6.1f} {100 * s['clean']:6.1f}"
+              + f" {100 * s['success_low']:6.1f} {100 * s['success_retreat']:6.1f} {l50} {l80}")  # fmt: skip
     for t in types:
         causes = ", ".join(f"{name} {v:.2f}" for name, v in per_type[t]["ended_by"].items() if v > 0 and name not in ("goal_time_out", "time_out"))
         if causes:
             print(f"  {t}: ended by {causes}")
-    overall = {key: float(np.mean([r[key] for r in per_cell])) for key in ("success", "reach", "hold", "fall")}
+    overall = {key: float(np.mean([r[key] for r in per_cell])) for key in ("success", "reach", "hold", "fall", "clean", "low", "retreat", "success_low", "success_retreat")}
     print(f"overall (mean over {len(per_cell)} cells, {len(episodes)} episodes, {sum(invalid)} re-run after {ILLEGAL_RESET}): "
-          f"success {overall['success']:.3f} reach {overall['reach']:.3f} hold {overall['hold']:.3f} fall {overall['fall']:.3f}")
+          f"success {overall['success']:.3f} reach {overall['reach']:.3f} hold {overall['hold']:.3f} fall {overall['fall']:.3f} "
+          f"clean {overall['clean']:.3f} (success with low {overall['success_low']:.3f}, with a retreat {overall['success_retreat']:.3f})")
     print(f"{steps} steps in {time.time() - t0:.0f} s; peak GPU memory allocated by torch: {torch.cuda.max_memory_allocated() / 2**30:.2f} GB")
 
     out = args.out

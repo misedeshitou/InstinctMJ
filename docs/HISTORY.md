@@ -33,6 +33,13 @@
 
 ### 2026-12-17
 
+#### eval_goal：落地 / 后退 / 一次过统计
+- 原因：S3 策略在 climb_over 上“爬上去、摔下来、调整再走”也算成功（`goal_fall` 只在梯子上有 `fall_floor`），成功率看不出这种差别。要比较 A·def / C·anc 的重试情况，并在收紧 goal 环境的锚、给 climb_over 加终止条件之前先有统一口径。
+- 改动（`scripts/acp/eval_goal.py`）：每回合多记 `low`（骨盆曾低于 tile 地面以上 `--low-floor`）、`retreats`（骨盆越过第一个障碍边沿 `--retreat-margin` 之后又退回到边沿前同样距离的次数）、`clean`（成功且两者都没有，即一次过）。每级 / 每类 / 总体多出 `clean`、`low`、`retreat`、`success_low`、`success_retreat`，打印表多 `clean`、`s+low`、`s+retr` 三列。原有字段和数值不变。
+- 开关 / 默认：`--low-floor 0.45`（= `LADDER_FALL_FLOOR`）、`--retreat-margin 0.15`；没有开关，默认统计。
+- 注意：`low` 只在路线位于地面以上的地形有意义（climb_over、梯子、上楼梯）；带坑地形的地面是坑底，起身地形一开始就低于阈值。`retreats` 只看前后位置，站在箱前把骨盆探过边沿超过 0.15 m 再退回来也算一次。
+- 验证：5090D-17 GPU1，C·anc S3 m8000，`--types '^climb_over$' --levels 0,5 --episodes 32 --num-envs 256`（paper）跑通：L0 success .84、L5 .00；两级平均 clean .375 + success_low .047 = success .422，success_retreat 0。另用 numpy 按同样的表达式跑了合成轨迹（后退 1 次 / 2 次、在边沿余量内探身、无边沿、落地），结果符合预期。**没做**：对照视频核对被标记的回合；其它地形没跑。
+- 实验效果：待补（A·def / C·anc m8000 在 climb_over L0–L9 上的统计）。
 #### S3 goal 环境低难度地形：gap 加宽、梅花桩打乱节奏（用户要求）
 - 原因：用户观察到低难度的 gap 和梅花桩用平常步幅直接迈过就能走，不需要瞄准落脚点，课程难度升不上去。代码上：成功判定只看是否到达目标；`commanded_contact_miss` 的落脚失误以规划器目标点为基准，不看桩 / 坑沿。成因没有单独做实验验证。
 - 改动（`goal_terrains.py`）：
