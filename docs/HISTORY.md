@@ -926,6 +926,27 @@
 
 ## 二、训练 / 评测记录
 
+#### KLT-S3TIGHT-G1：S3 收紧 climb_over / ladder 的老师锚 δ，三组各 6000 次（2026-12-17 02:04 起，5090D-17 GPU1 / GPU2 / GPU3）
+- 代码：bdf4dea（worktree `/data/miku/work/InstinctMJ-KLT-S3TIGHT-G1`，climb_over 箱高 0.55 → 1.00 m）；数据：sets/g1_main/v10；起点：KLT-SCAN-G1 C 线 S2 m10000（`rp1AcpStage2V1_KLT-SCAN-G1-C/2026-12-16_10-43-55_rp1AcpStage2V1_stage2_GPU0`）；任务 `Instinct-ACP-Stage3-RP1-v1`，seed 1，2048 envs，6000 次，每 500 次存一个 checkpoint。脚本 `/data/miku/work/klt_s3tight_line.sh <ctrl|tight|tightEO>`（先清掉全部 `ACP_*`，开关只给训练命令，评测只带数据集）。
+- 三组共同的开关：`ACP_KL_TEACHER` = S1 m36000（`exp/KLT-SCAN-G1/S1_FINAL`）、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`、`ACP_KL_PROBE=0.05`、`ACP_KL_REF=on`、`ACP_PLANNER_KL=on`。各组不同的：
+
+| 组 | 卡 | `ACP_KL_PLAN` | `eta_obs_max` | `ACP_LABEL_KEEP` | run |
+|---|---|---|---|---|---|
+| ctrl | GPU1 | `on`（climb_over δ 0.97、ladder δ 1.81） | 1.0（`--agent.eta-obs-max 1.0`） | 0（`track_contact_label` 权重 0） | `rp1AcpStage3V1_KLT-S3TIGHT-G1-ctrl/2026-12-17_02-04-16_rp1AcpStage3V1_stage3_GPU1` |
+| tight | GPU2 | `on,climb_over:0.30,ladder:0.50` | 1.0 | 0 | `rp1AcpStage3V1_KLT-S3TIGHT-G1-tight/2026-12-17_02-04-38_rp1AcpStage3V1_stage3_GPU2` |
+| tightEO | GPU3 | `on,climb_over:0.30,ladder:0.50` | 0.75（代码默认） | 开（代码默认，`track_contact_label` 权重 5） | `rp1AcpStage3V1_KLT-S3TIGHT-G1-tightEO/2026-12-17_02-05-00_rp1AcpStage3V1_stage3_GPU3` |
+
+  - ctrl 的开关和 KLT-SCAN-G1 的 C·anc S3 相同，区别是箱高（新 0.55 → 1.00 m）和迭代数（6000 对 8000）。其余 goal 地形三组都用 `GOAL_DELTA`，getup 不锚。规划器锚 λ 1.0 → 0.1（3000 次起、5000 次内），beam / stepping_stones 权重 0，和 C·anc 相同。
+  - δ 0.30 / 0.50（加力线 D 0.45 / 0.75）是起点，不是标定出来的值。依据：旧 C·anc m8000 末段训练日志的 D 是 climb_over 0.62、ladder 1.49，goal 各地形的 λ 全在下限 0.0023；kl_probe 在新箱高上量到 climb_over 均值 D 0.88（C·anc）/ 0.50（A·def）。
+- 验证什么：
+  - δ 收紧后 climb_over / ladder 的 goal λ 是否离开下限、有没有顶到上限 2.3，D 是否降到加力线以下。
+  - 动作是否更接近 S1（D 和视频），以及代价：climb_over / ladder 分级成功率、clean / low / retreat、课程等级，其它 goal 地形有没有被带低。
+  - tightEO：收紧的 δ 加上 EO75（参考环境 75 % 观测规划器命令 + 保留 `track_contact_label`）相对 tight 的差别。
+  - ctrl：新箱高上的对照。旧 C·anc 是旧箱高训练的，不能直接和 tight 比。
+- 冒烟（02:00 前，debug 模式，30 次 + 小规模评测，`debug/20261217_klt_s3tight_smoke/`）：tight、tightEO 训练和 6 项评测全部跑通，0 个失败；ctrl 没有单独冒烟（和 tight 只差 δ 字符串）。
+- 评测（训练结束后同一张卡上自动跑，m3000 和 m6000）：`eval_goal.py` L0–L3 × 64 回合（`terrain/paper_seed0.json`）；climb_over + ladder 全 10 级 × 100 回合（`terrain/climb_ladder.json`，含 clean / low / retreat）；`evaluate_all.py` 64 回合；`eval_tracker.py` 参考目标 16 回合；gait_diag；foot_precision。产物 `exp/KLT-S3TIGHT-G1/eval/s3<组>_m<迭代>/`，日志 `exp/KLT-S3TIGHT-G1/logs/s3tight_<组>.log` 和 `logs/pipeline/<组>.log`。
+- 结果：待补。
+
 #### KLT-SCAN-G1：规划器命令偏多少时 S1 的回答开始不可靠（2026-12-17 01:19–01:29，5090D-17 GPU1 / GPU2）
 - 代码：9b64955 + 当时未提交的诊断改动（提交为 488065e，主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v10（96 段）；checkpoint：S1 m36000（`S1_FINAL`），A·def / C·anc 的 S2 m10000；开关：脚本清掉全部 `ACP_*`，probe 带 `ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`。脚本 `/data/miku/scratch/20261217_s1_cmd_dev/run.sh`：`kl_probe.py <S2 m10000> --eta-obs 1 --num-envs 1024 --collect 400 --batches 8`；`eval_tracker_targets.py <扰动> <S1 m36000> --task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 1024 --contact-source reference --episodes 8`；结果 (3) 用 340f423 + `eval_tracker_teacher.py`，脚本 `run_teacher.sh`。
 - 验证什么：老师锚 (b) 用规划器命令问 S1。(1) S1 自己闭环执行时，接触目标偏多少开始掉成功率；(2) S2 m10000 的规划器命令实际离同一状态的参考命令多远。
