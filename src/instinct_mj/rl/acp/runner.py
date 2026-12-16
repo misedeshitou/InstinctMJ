@@ -1621,6 +1621,7 @@ class ACPRunner:
         Ss, As, Aps, Aps2, Fs, Ls, Gs, Ptgt, Hard = [], [], [], [], [], [], [], [], []
         kl_every = self.kl_anchor.stride(HZ, B) if self.kl_anchor is not None else 0
         Oref, Oplan = [], []  # teacher anchor: the detached observations of every kl_every-th step with the reference / the executed contact targets
+        Kcmd = []  # the two commands of those steps without the observation noise: (reference targets, validity, planner targets, validity, use) (``kl_probe.py``)
         fk = fk0 = self.fk_all(S)  # forward kinematics of the current state, computed once: the new state's comes out of ``step_wm`` (or ``fk_all`` of the replaced state)
         Fk, Fkc = [], []  # ``fk`` of the predicted states (Ss) and of the states continued from (Su)
         pert = None if mdp.perturb is None else mdp.perturb.init(B, self.device)  # plan B: the observed reference targets' dropouts / fakes (from none at the start)
@@ -1647,6 +1648,8 @@ class ACPRunner:
                     o_plan = obs.detach()
                     o_ref = o_plan if choice is None else self.kl_anchor.reference_obs(o_plan, choice[0], mdp.noisy_targets(tgt, valid), self.targets_slice)
                 Oref.append(o_ref), Oplan.append(o_plan)
+                if choice is not None:
+                    Kcmd.append((tgt, valid, ptgt, pvalid, use))
             a = self.ac.actor(self.pol_norm(obs))
             if c["imagine_action_noise"] > 0:
                 a = a + c["imagine_action_noise"] * torch.randn_like(a)
@@ -1681,7 +1684,7 @@ class ACPRunner:
                 "Aps": Aps, "Aps2": Aps2, "Fs": Fs, "Ls": Ls, "Gs": Gs, "Ptgt": Ptgt, "Hard": Hard, "lp_hist": lp_hist, "ep0": ep0, "eta_rew": eta_rew, "plan_rew": plan_rew,
                 "frz0": ((s["frz_w"], s["frz_m"]) + ((s["frz_lw"], s["frz_la"]) if "frz_lw" in s else ()) + ((s["frz_sv"],) if "frz_sv" in s else ())) if "frz_w" in s else None,
                 "frzr0": tuple(s[k] for k in FRZR_KEYS) if FRZR_KEYS[0] in s else None,
-                "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc, "Oref": Oref, "Oplan": Oplan}  # fmt: skip
+                "Su": Su, "Reps": Reps, "fk0": fk0, "Fk": Fk, "Fkc": Fkc, "Oref": Oref, "Oplan": Oplan, "Kcmd": Kcmd}  # fmt: skip
 
     def _wmres_cut(self, im: dict):
         """wmres: the truncation of the imagination BPTT (``research/glm_proposal.md`` §3 / §5, AHAC-style).

@@ -33,6 +33,16 @@
 
 ### 2026-12-17
 
+#### kl_probe 命令偏差统计 + eval_tracker_targets 的 noise / bias / hands_none 扰动（未提交）
+- 原因：用户 12-17 要求看“规划器的接触目标偏离参考多少时，S1 老师的回答开始不可靠”（老师锚 (b) 用带规划器命令的观测 o_plan 问老师）。`kl_probe.py` 之前只统计 o_ref 和 o_plan 是否不同，不记差多少；`eval_tracker_targets.py` 只有整组去掉目标和固定 0.15 m 的平移。
+- 改动：
+  - `rl/acp/runner.py` 的 `_imagine`：锚的每个采样步多存一份不带观测噪声的两套命令 `Kcmd` =（参考目标、有效位、规划器目标、有效位、该行是否观测规划器命令）。只多存引用，训练的计算不变。
+  - `scripts/acp/kl_probe.py`：多一段 command deviation 输出和 JSON 的 `command`。按“两套命令给的是同一组身体时的最大目标距离（分界 0.05 / 0.10 / 0.15 / 0.20 / 0.30 / 0.50 m）、规划器少给身体、多给身体”分桶，每桶给占比、T_cmd（老师的动作从无噪声参考命令换成规划器命令后的均方变化）、T_noise（老师在训练用的 ±0.1 m 观测噪声下的同一量）、S_cmd（学生的同一量）、D_ref / D_plan；另按脚 / 手 / 其它身体和按动作族给少给、多给的比例和目标距离。T_cmd 只说明老师的回答变了多少，不说明回答好不好。
+  - `scripts/acp/eval_tracker_targets.py`：新增 `noise:<a>`（每步重新抽的 ±a m 均匀噪声；训练时的观测噪声相当于 noise:0.1）、`bias:<r>`（每个 env 固定一个水平方向，所有有效目标整回合平移 r m）、`hands_none`、`shift_yn`。
+- 开关 / 默认：没有新开关。新输出和新扰动类型只在这两个诊断脚本里，训练的默认行为不变。
+- 验证：5090D-17 GPU1 冒烟（probe C 1 批 + 3 段动作 × 4 种扰动）通过，随后正式跑完 probe C / A 和 12 种扰动，全部 exit 0；probe 输出“参考目标落在有效位之外”为 0.00 %。提交前只把 `kl_probe.py` 两个常量挪到 `HAND_FAMILIES` 的 docstring 之后，这一步只做了 `py_compile`。**没做**：改 `_imagine` 之后没有跑短训练确认训练数值不变。
+- 实验效果：见「训练 / 评测记录」的「KLT-SCAN-G1：规划器命令偏多少时 S1 的回答开始不可靠」。
+
 #### eval_goal：落地 / 后退 / 一次过统计
 - 原因：S3 策略在 climb_over 上“爬上去、摔下来、调整再走”也算成功（`goal_fall` 只在梯子上有 `fall_floor`），成功率看不出这种差别。要比较 A·def / C·anc 的重试情况，并在收紧 goal 环境的锚、给 climb_over 加终止条件之前先有统一口径。
 - 改动（`scripts/acp/eval_goal.py`）：每回合多记 `low`（骨盆曾低于 tile 地面以上 `--low-floor`）、`retreats`（骨盆越过第一个障碍边沿 `--retreat-margin` 之后又退回到边沿前同样距离的次数）、`clean`（成功且两者都没有，即一次过）。每级 / 每类 / 总体多出 `clean`、`low`、`retreat`、`success_low`、`success_retreat`，打印表多 `clean`、`s+low`、`s+retr` 三列。原有字段和数值不变。
@@ -908,6 +918,54 @@
 ---
 
 ## 二、训练 / 评测记录
+
+#### KLT-SCAN-G1：规划器命令偏多少时 S1 的回答开始不可靠（2026-12-17 01:19–01:29，5090D-17 GPU1 / GPU2）
+- 代码：9b64955 + 当时未提交的诊断改动（提交为 未提交，主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v10（96 段）；checkpoint：S1 m36000（`S1_FINAL`），A·def / C·anc 的 S2 m10000；开关：脚本清掉全部 `ACP_*`，probe 带 `ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`。脚本 `/data/miku/scratch/20261217_s1_cmd_dev/run.sh`：`kl_probe.py <S2 m10000> --eta-obs 1 --num-envs 1024 --collect 400 --batches 8`；`eval_tracker_targets.py <扰动> <S1 m36000> --task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 1024 --contact-source reference --episodes 8`。
+- 验证什么：老师锚 (b) 用规划器命令问 S1。(1) S1 自己闭环执行时，接触目标偏多少开始掉成功率；(2) S2 m10000 的规划器命令实际离同一状态的参考命令多远。
+- 结果 (1)，S1 m36000 闭环，每种扰动 96 段 × 8 回合（括号里是段数；总体是按段平均，gaps + stepping_stones 占 78 %）。成功和存活几乎相等，掉的成功率都是摔倒，不是终点偏了：
+
+| 扰动 | 总体 | walking (2) | stairs (4) | gaps (39) | stones (36) | beam (3) | climbing (5) | ladder (4) | recovery (3) | 摔倒 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| noise:0（无扰动） | 0.87 | 1.00 | 0.97 | 0.97 | 0.75 | 0.67 | 0.82 | 1.00 | 1.00 | 0.11 |
+| noise:0.1（训练时的噪声） | 0.87 | 1.00 | 1.00 | 0.96 | 0.77 | 0.67 | 0.78 | 0.97 | 1.00 | 0.10 |
+| noise:0.2 | 0.88 | 1.00 | 1.00 | 0.95 | 0.78 | 0.67 | 0.88 | 0.94 | 1.00 | 0.10 |
+| noise:0.3 | 0.89 | 1.00 | 0.97 | 0.97 | 0.81 | 0.62 | 0.75 | 0.97 | 1.00 | 0.09 |
+| noise:0.5 | 0.85 | 1.00 | 0.94 | 0.93 | 0.80 | 0.62 | 0.50 | 0.97 | 1.00 | 0.11 |
+| bias:0.1 | 0.88 | 0.94 | 0.94 | 0.97 | 0.77 | 0.58 | 0.78 | 1.00 | 1.00 | 0.10 |
+| bias:0.2 | 0.81 | 0.75 | 1.00 | 0.91 | 0.68 | 0.38 | 0.80 | 0.97 | 1.00 | 0.16 |
+| bias:0.3 | 0.64 | 0.69 | 0.94 | 0.88 | 0.35 | 0.21 | 0.50 | 0.94 | 0.92 | 0.30 |
+| bias:0.5 | 0.45 | 0.56 | 0.88 | 0.76 | 0.12 | 0.04 | 0.15 | 0.62 | 0.38 | 0.46 |
+| hands_none | 0.83 | 1.00 | 0.97 | 0.96 | 0.76 | 0.67 | 0.30 | 0.59 | 1.00 | 0.12 |
+| feet_none | 0.51 | 1.00 | 0.19 | 0.72 | 0.35 | 0.00 | 0.07 | 1.00 | 0.29 | 0.40 |
+| none | 0.46 | 1.00 | 0.28 | 0.71 | 0.36 | 0.00 | 0.00 | 0.06 | 0.12 | 0.39 |
+
+- 结果 (2)，kl_probe，各 131072 行（观测规划器命令的参考行）。T_cmd / T_noise 是 C·anc 每桶中位数之比，A·def 的 T_cmd 基本相同：
+
+| 规划器命令相对参考命令 | C·anc 占比 | A·def 占比 | T_cmd / T_noise |
+|---|---|---|---|
+| 同一组身体，最大偏差 < 0.05 m | 1.0 % | 0.9 % | 0.14 |
+| 0.05–0.10 m | 10.6 % | 10.1 % | 0.55 |
+| 0.10–0.15 m | 12.1 % | 12.1 % | 1.3 |
+| 0.15–0.20 m | 8.3 % | 8.5 % | 2.5 |
+| 0.20–0.30 m | 18.4 % | 15.9 % | 4.6 |
+| 0.30–0.50 m | 14.7 % | 14.4 % | 9.6 |
+| > 0.50 m | 10.1 % | 12.1 % | 27 |
+| 规划器少给身体 | 3.7 % | 5.6 % | 16 |
+| 规划器多给身体 | 18.7 % | 17.3 % | 20 |
+| 又少给又多给 | 2.4 % | 2.8 % | 27 |
+| 两边都没有目标 | 0.2 % | 0.3 % | — |
+
+  - 两边都给的目标的距离（中位数 / p90）：脚 C·anc 0.13 / 0.42 m、A·def 0.14 / 0.48 m；手 0.18 / 0.36 m、0.20 / 0.46 m。
+  - 手目标被规划器丢掉的比例：梯子 1 %（A·def 2 %）、climbing 11 %（13 %）、ground_recovery 13 %（19 %）。梯子上参考没给手目标的条目里规划器给了的占 47 %（39 %）。
+  - 同一桶内 D_ref 和 D_plan 几乎相等（差 < 0.01，只有“又少给又多给”一桶 C·anc 是 0.26 / 0.31）。
+- 结论 / 后续：
+  - 每步独立的噪声到 ±0.3 m 都不影响 S1；要紧的是持续的偏差。持续偏 0.1 m 没有影响（0.88 对 0.87），0.2 m 开始掉（总体 −6 点，先掉的是 beam、stones、gaps），0.3 m 时精确落脚的技能已经不可靠（stones 0.35、beam 0.21、climbing 0.50），0.5 m 和不给目标一样（0.45 对 0.46）；stones 和 walking 在大偏差下比不给目标还差。楼梯、梯子到 0.3 m 基本不受影响。
+  - 开环的 T_cmd 给出同一个分界：0.10 m 以内老师动作的变化小于它训练时噪声造成的变化，0.10–0.15 m 起超过，0.20 m 以上是 4.6 倍以上。
+  - S2 m10000 的规划器命令只有约 12 % 的行落在 0.10 m 以内、约 32 % 在 0.20 m 以内；约 43 % 是同一组身体但偏 0.20 m 以上，约 25 % 给的身体不同（多数是多给）。按这个口径，(b) 问到的大多是 S1 训练范围以外的命令。
+  - 梯子上“规划器整段不给手目标”的说法不成立：手目标只丢 1–2 %，更多的是多给和位置偏 0.2 m 左右。丢手目标的后果在 climbing 上最重（hands_none 0.30）。
+  - 局限：probe 的距离是相对同一状态的参考目标，规划器选了另一个可行的落点（另一个桩、另一步）也算大偏差，所以 43 % + 25 % 是“不可靠”占比的上限；bias 是所有身体同方向、整回合不变，规划器偏差在时间上是否一致没有量；walking / beam / stairs / ladder / climbing / recovery 只有 2–5 段（16–40 回合），单项数字的分辨率是 0.03–0.06；单次运行，paper 模式。
+  - 没做：把 S2 规划器的命令直接喂给 S1 闭环执行（最直接的检验）；只开 (a) 的 C′ 组。
+- 产物：服务器 `/data/miku/runs/instinctmj/exp/KLT-SCAN-G1/eval/diag_cmd_dev/`（`probe_s2{C,A}_m10000.json`、`s1_sweep/*.json`、`s1_sweep_summary.json`）；日志 `exp/KLT-SCAN-G1/logs/cmd_dev_{smoke,noise,probe_bias}.log`；汇总脚本 `/data/miku/scratch/20261217_s1_cmd_dev/summarize.py`。本地没有拷贝。
 
 #### KLT-SCAN-G1 S3 锚重标定 + climb_over 落地 / 后退统计（2026-12-17，5090D-17 GPU1）
 - 代码：921cf4c（主仓库 `~/InstinctMJ`，climb_over 箱高 0.55 → 1.00 m）；数据：sets/g1_main/v10；checkpoint：A·def / C·anc S3 m8000（fed8e97 训练，旧箱高 0.40 → 0.95 m）；开关：`ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`，C·anc 另带它训练时的 `ACP_LABEL_KEEP=0`。脚本 `/data/miku/work/klt_anchor_s3/klt_s3_probe_retry.sh`：`kl_probe.py --task Instinct-ACP-Stage3-RP1-v1 --num-envs 1024 --collect 400 --batches 8 --eta-obs 1`（A·def 加 `--grad-updates 20`），`eval_goal.py --types '^climb_over$' --episodes 100 --num-envs 1024`（paper）。
