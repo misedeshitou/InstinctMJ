@@ -148,6 +148,28 @@ class GoalTile:
     params: dict = field(default_factory=dict)
 
 
+EDGE_SIDE = 0.3
+"""Lateral offset [m] from the centre line at which a drop (the pit beside a beam / stepping stones) counts as an obstacle edge."""
+
+
+def first_obstacle_x(tile: GoalTile) -> float | None:
+    """Tile-frame x of the first obstacle edge on the line from the tile's spawn point to its goal point (y of the spawn point): the first x
+    behind the spawn point where the surface under the line (top of the highest axis-aligned box covering it) differs from the spawn height by
+    more than 3 cm, or where the surface beside the line (+- ``EDGE_SIDE``) drops below the spawn height (a pit beside a flush beam / stones). Rotated
+    boxes (vault wall) are ignored. None: no edge up to the goal (flat tile, get-up)."""
+    sp, gl = np.array(tile.spawn[0].center), np.array(tile.goal[0].center)
+    aa = [b for b in tile.boxes if np.allclose(np.abs(b.quat), (1.0, 0.0, 0.0, 0.0))]
+
+    def height(x: float, dy: float = 0.0) -> float:
+        tops = [b.pos[2] + b.half[2] for b in aa if abs(x - b.pos[0]) <= b.half[0] and abs(sp[1] + dy - b.pos[1]) <= b.half[1]]
+        return max(tops) if tops else -np.inf
+
+    for x in np.arange(sp[0], gl[0], 0.01):
+        if abs(height(float(x)) - sp[2]) > 0.03 or any(height(float(x), dy) < sp[2] - 0.03 for dy in (-EDGE_SIDE, EDGE_SIDE)):
+            return float(x)
+    return None
+
+
 def yaw_quat(a: float) -> np.ndarray:
     return np.array([math.cos(a / 2), 0.0, 0.0, math.sin(a / 2)])
 

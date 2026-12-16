@@ -7,8 +7,9 @@ over (terrain type x difficulty level), at a FIXED difficulty per episode (the t
 Terrain types: the training arena (``goal_terrains.ARENA_TYPES``) by default; ``--types`` selects by regex among all builders except
 ``REMOVED_TYPES`` (box_ascent, box_descent, double_stones: removed from Stage 3 training and evaluation, 2026-12-12).
 
-Episodes: every env is a goal-reaching env (``goal_env_fraction`` = 1) with the spawn / goal / heading / reset noise of training (Table S2,
-``reset_goal_envs``); an episode ends at the goal time-out (``goal_episode_s``, 20 s; 15 s before 2026-12-12) or at a termination of the task. ``--episodes`` episodes per (type, level)
+Episodes: every env is a goal-reaching env (``goal_env_fraction`` = 1) with the goal, joint / height reset noise of training (Table S2,
+``reset_goal_envs``) and, by default (``--spawn-dist`` 0.5), a spawn 0.5 m before the first obstacle edge of the tile on its centre line with a fixed
+heading (``--spawn-dist 0``: the spawn patch and heading noise of training); an episode ends at the goal time-out (``goal_episode_s``, 20 s; 15 s before 2026-12-12) or at a termination of the task. ``--episodes`` episodes per (type, level)
 cell are queued and stream through the envs: an env that finishes starts the next queued episode, so every cell gets exactly ``--episodes``
 counted episodes, whatever the length of its episodes (no re-run of fast failures, no censoring of long successes). An episode ended by the
 reset guard ``illegal_reset_contact`` (a start inside the terrain) is not counted and queued again (at most ``--max-retries`` times, then it
@@ -52,7 +53,9 @@ import torch
 
 import instinct_mj.tasks  # noqa: F401  (registers the tasks)
 from instinct_mj.rl import InstinctRlVecEnvWrapper
-from instinct_mj.tasks.acp.goal_terrains import BUILDERS, NUM_LEVELS, GoalArena, arena_draw_order, select_eval_types
+from instinct_mj.tasks.acp.goal_terrains import (
+    BUILDERS, NUM_LEVELS, GoalArena, Patch, arena_draw_order, first_obstacle_x, select_eval_types,
+)
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls
 from instinct_mj.scripts.acp.exp_paths import eval_dir, find_exp  # noqa: E402
 
@@ -109,6 +112,10 @@ def main() -> None:
     parser.add_argument("--types", default=None, help="regex over the terrain types (default: the training arena, ARENA_TYPES; "
                         "box_ascent / box_descent / double_stones are never evaluated, REMOVED_TYPES)")
     parser.add_argument("--levels", default=None, help="comma-separated levels (default: all 10)")
+    parser.add_argument("--spawn-dist", type=float, default=0.5,
+                        help="spawn this far [m] before the first obstacle edge of the tile, on the centre line, heading fixed to the travel direction, no spawn "
+                        "position jitter (2026-12-16, user); <= 0: the tile's own spawn patch and heading noise of training. Tiles without an obstacle edge on the "
+                        "line (get-up) keep their own spawn")
     parser.add_argument("--xy-tol", type=float, default=0.5, help="reach: horizontal pelvis distance to the goal below this [m] (curriculum 0.5)")
     parser.add_argument("--z-tol", type=float, default=0.1, help="reach: |pelvis height - goal height| below this [m] (curriculum 0.1)")
     parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0 in paper mode, 0.1 in robust mode)")
@@ -135,6 +142,13 @@ def main() -> None:
     if any(not 0 <= level < NUM_LEVELS for level in levels):
         raise SystemExit(f"levels must be in 0 .. {NUM_LEVELS - 1}")
     difficulties = make_arena(cfg.scene, args.arena_seed, types, *args.difficulty_range)
+    if args.spawn_dist > 0:
+        for row in cfg.scene.arena.tiles:
+            for i, tile in enumerate(row):
+                edge = first_obstacle_x(tile)
+                if edge is not None and not tile.getup:
+                    sp = tile.spawn[0].center
+                    row[i] = dataclasses.replace(tile, spawn=[Patch((max(edge - args.spawn_dist, sp[0]), sp[1], sp[2]), (0.0, 0.0))])
     env = load_env_cls(args.task)(cfg=cfg, device=device)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
 
@@ -160,6 +174,14 @@ def main() -> None:
     torch.set_grad_enabled(False)
     env.cfg.auto_reset = False
     gt = env.command_manager.get_term(GOAL_COMMAND)
+    if args.spawn_dist > 0:  # fixed spawn heading = the tile's travel direction (the goal heading keeps its own range)
+        sample_reset = gt.sample_reset
+
+        def sample_reset_fixed(ids):
+            spawn, _, lying, face_up = sample_reset(ids)
+            return spawn, gt.tables.face[gt.tile_id[ids]], lying, face_up
+
+        gt.sample_reset = sample_reset_fixed
     tm = env.termination_manager
     robot = env.scene["robot"]
     dt = env.step_dt

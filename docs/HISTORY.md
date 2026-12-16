@@ -33,6 +33,16 @@
 
 ### 2026-12-16
 
+#### 评测从障碍前 0.5 m 起步：eval_goal `--spawn-dist`、evaluate_all 接近点 `--pre-tol`（用户 12-16 要求）
+- 原因：goal 评测默认从 tile 的出生区域（离障碍 2–5 m）起步，成功率里掺着一段平地行走；串联赛道上一段的目标只要求到 `--xy-tol` 内，下一段起步时机器人可能偏离中心线。要看的是障碍本身，每段都从同样的短距离起步。
+- 改动：
+  - `goal_terrains.first_obstacle_x(tile)`：出生点到目标点这条线上第一个障碍边缘的 tile 内 x（线下表面和出生点高度差 > 3 cm，或线两侧 ±0.3 m 比出生点低 3 cm 以上，即梅花桩 / 独木桥旁的坑）；旋转盒（vault 墙）不计，没有边缘（平地、起身）返回 None。
+  - `eval_goal.py --spawn-dist`（默认 0.5）：有边缘的 tile（起身除外）出生在边缘前 0.5 m、中心线上、朝向固定为前进方向、出生位置不抖动；`--spawn-dist 0` 回到训练的出生区域和朝向噪声。
+  - `evaluate_all.py --pre-dist 0.5 --pre-tol 0.3`：除第一段外每段先给接近点（边缘前 0.5 m 的中心线），到达后切到本段目标；接近算进本段用时和超时；摔倒 / 超时后复位到接近点；渲染里接近点是黄色球。`--pre-tol 0` 全部关掉。
+- 开关 / 默认：两个脚本都默认开（上面的默认值）。**默认值变了：之后的 goal / 串联赛道数字和 12-16 之前的不同口径**（KLT-SCAN-G1 的 S2 / S3 评测在固定 worktree 里跑，用旧口径）。
+- 验证：三个文件 `py_compile` 通过；5090D-17 上对 8 种训练地形（L0 / L5 / L9）调 `first_obstacle_x`：climb_over 恒为 x≈0.01（箱子起点）、梯子随高度从 1.18 到 −0.26、起身 None，数值合理。**没跑**：两个脚本的端到端评测（`eval_goal` 带新默认、`evaluate_all` 带接近点）、渲染。
+- 实验效果：待补（新口径下 A·def / C·anc 的 goal 和串联赛道，与旧口径的对照）。
+
 #### Stage 3 规划器锚 ACP_PLANNER_KL（KLT-SCAN-G1 C·anc），默认关（b94297f）
 - 改动：新增 `rl/acp/planner_anchor.py`。S3 每个规划器优化步（含 burst）多加一项：当前规划器对冻结老师的 KL，老师 = 这次 S3 起点的规划器（从 S2 m10000 起训时就是 S2 规划器），KL_aff = Σ_b p0_b·KL(α0_b‖α_b)、KL_occ = 伯努利 KL（BCE 减老师熵），在 replay 的 goal 状态上算（按地形均匀、再按 tile 均匀抽 1024 个），按地形加权，λ 从 `planner_update_start_iter` 起线性退火。`PlannerTrainer` 加 `aux` 钩子；老师存进 sidecar（`planner_kl_teacher`），续训恢复；burst 日志多打 kl aff / occ / λ，tensorboard `planner/kl_aff`、`kl_occ`、`kl_lambda`。
 - 原因：S3 里规划器继续在自己的 replay 上训，goal 回合用的是自己成功回合的 hindsight 标签，没有东西把它拉在 S2 学到的东西附近；S2EXP-G1-frozen6k 里梯子手部 recall 从 1.00 掉到 0.19。设计见 `docs/plans/kl_teacher_anchor_g1.md` 第 5 节。参考标签 BC（REFBC）不另外实现：12-15 起 S2 / S3 默认 command 标签，参考回合的标签就是参考接触目标，S2 还混 25 % S1 预训练 replay（同样是 command 标签），A / C 都有。

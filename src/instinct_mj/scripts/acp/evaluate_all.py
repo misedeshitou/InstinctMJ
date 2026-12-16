@@ -19,6 +19,13 @@ low on the foot terrains; or a non-finite state) fails the segment (``fall``): `
 the start of the next segment as after a timeout, ``stop`` ends the run. A run ends after the last segment (passed, timed out or fallen). While a segment runs, the goal command uses that segment's tile flags
 (fall height, foot terrain), as on its own tile. The terrain curriculum, the goal time-out and the episode cap are off.
 
+Approach goal (``--pre-tol``): the previous goal is only reached within ``--xy-tol``, so the robot may arrive off the centre line of the next terrain. Before
+every segment but the first (after a pass, or a ``next`` timeout) the goal command is therefore first an APPROACH POINT of that segment: ``--pre-dist`` (0.5 m)
+before the first obstacle edge on the segment's centre line (tolerance ``--pre-tol`` xy, ``--z-tol`` z), and only when the robot is there it switches to
+the segment's goal: every terrain is started from the same short distance in front of the obstacle, and the line through it is straight. The approach counts into the segment time and timeout (a stuck approach is a timeout of the
+segment); it is drawn as a yellow sphere. A reset after a fall / timeout (``--on-fall`` / ``--on-timeout reset``) puts the robot on that approach point (not on the far segment start), so there is no approach
+after it. ``--pre-tol 0`` switches all of this off (reset on the segment start, no approach goal).
+
 Modes as eval_goal: ``paper`` = the Play cfg (no randomization / observation noise / action delay, no action noise); ``robust`` = the training
 cfg plus Gaussian action noise ``--noise`` (default 0.1).
 
@@ -63,6 +70,9 @@ parser.add_argument("--render-best", action="store_true",
 parser.add_argument("--arena-seed", type=int, default=0)
 parser.add_argument("--xy-tol", type=float, default=0.5)
 parser.add_argument("--z-tol", type=float, default=0.1)
+parser.add_argument("--pre-dist", type=float, default=0.5, help="the approach goal lies this far [m] before the first obstacle edge of the segment")
+parser.add_argument("--pre-tol", type=float, default=0.3,
+                    help="xy tolerance [m] of the approach goal at the start of every segment but the first (<= 0: no approach goal)")
 parser.add_argument("--noise", type=float, default=None, help="std of the Gaussian action noise (default: 0 paper, 0.1 robust)")
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--width", type=int, default=960)
@@ -114,6 +124,7 @@ from instinct_mj.rl.acp.robot_profile import env_profile  # noqa: E402
 from instinct_mj.scripts.acp.eval_goal import GOAL_COMMAND, wilson  # noqa: E402
 from instinct_mj.tasks.acp.goal_terrains import (  # noqa: E402
     BASE_STAND_HEIGHT, BUILDERS, HX, HY, NUM_LEVELS, REMOVED_TYPES, TERRAIN_TYPES, TILE_SIZE, Box, GoalArena, GoalTile, Patch, arena_draw_order, block,
+    first_obstacle_x,
 )  # fmt: skip
 from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat  # noqa: E402
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls  # noqa: E402
@@ -171,7 +182,9 @@ def build_course(names: list[str], levels: list[int], seed: int) -> tuple[list[B
             if c is not None:
                 boxes.append(c)
         goal = gl + shift
-        segs.append(dict(name=name, level=level, start=cursor.tolist(), goal=goal.tolist(), tile=tile, z_shift=float(shift[2]),
+        edge = first_obstacle_x(tile)  # None: no obstacle edge on the line (flat tile): no approach point, the segment start is used
+        pre_pt = (np.array([max(edge - args.pre_dist, sp[0]), sp[1], sp[2]]) if edge is not None else sp.copy()) + shift  # ``--pre-dist`` before the edge
+        segs.append(dict(name=name, level=level, start=cursor.tolist(), pre=pre_pt.tolist(), obstacle_x=float((edge if edge is not None else sp[0]) + shift[0]), goal=goal.tolist(), tile=tile, z_shift=float(shift[2]),
                          x_range=[float(cursor[0] - RUN_UP if i == 0 else lo + shift[0]), float(hi + shift[0])], params={k: v for k, v in tile.params.items() if np.isscalar(v)}))
         cursor = goal
     x_max = -HX + NUM_LEVELS * TILE_SIZE[0]
@@ -193,7 +206,8 @@ def course_arena(scene, boxes: list[Box], segs: list[dict]) -> None:
         s = segs[min(k, len(segs) - 1)]
         t: GoalTile = s["tile"]
         off = np.array([k * TILE_SIZE[0], 0.0, 0.0])  # tile k's origin in the frame of tile 0 (``GoalArena.tile_center``)
-        start, goal = np.array(s["start"]) - off, np.array(s["goal"]) - off
+        # a reset after a fall / timeout puts the robot on the approach point of the segment (as the approach goal does after a pass), not on the far start
+        start, goal = np.array(s["pre"] if 0 < k < len(segs) and args.pre_tol > 0 else s["start"]) - off, np.array(s["goal"]) - off
         tiles.append(dataclasses.replace(
             t, boxes=boxes if k == 0 else [], spawn=[Patch(tuple(start), (0.05, 0.1))], goal=[Patch(tuple(goal), (0.01, 0.01))],
             z_low=t.z_low + s["z_shift"], face=0.0, heading_any=False, getup=t.getup, lying=t.lying, params=copy.copy(t.params),
@@ -261,6 +275,9 @@ def main() -> None:
     origin = gt.tables.origin[0].clone()  # world position of the course frame (arena tile (0, 0))
     goals_w = torch.tensor([s["goal"] for s in segs], device=device) + origin
     goals_w[:, 2] += BASE_STAND_HEIGHT  # target base height = surface + standing height
+    starts_w = torch.tensor([s["pre"] for s in segs], device=device) + origin  # approach goals: PRE_DIST before the first obstacle edge of every segment
+    starts_w[:, 2] += BASE_STAND_HEIGHT
+    use_pre = args.pre_tol > 0
     term_names = [n for n in tm.active_terms if n != "illegal_reset_contact"]
     timeout_steps = int(round(args.segment_timeout / dt))
     max_steps = S * timeout_steps + 10
@@ -270,9 +287,12 @@ def main() -> None:
     gt.level[ids] = 0
     env.reset(env_ids=ids)
 
-    def set_segment(e: torch.Tensor, k: torch.Tensor) -> None:
+    pre = torch.zeros(N, dtype=torch.bool, device=device)  # the approach goal (segment start) is the current goal
+
+    def set_segment(e: torch.Tensor, k: torch.Tensor, approach: bool = False) -> None:
         gt.level[e] = k
-        gt.target_pos_w[e] = goals_w[k]
+        pre[e] = approach
+        gt.target_pos_w[e] = starts_w[k] if approach else goals_w[k]
         gt.target_yaw[e] = 0.0  # travel direction (+x of the course)
 
     seg = torch.zeros(N, dtype=torch.long, device=device)
@@ -283,10 +303,10 @@ def main() -> None:
     alive = torch.ones(N, dtype=torch.bool, device=device)
     result = [[None] * S for _ in range(N)]  # per run, per segment: dict(outcome=passed|timeout|fall, time_s, ended_by) or None (not attempted)
     R = (N if args.render_best else min(args.render, N)) if args.render > 0 else 0  # runs recorded
-    rec = [dict(qpos=[], plan=[], seg=[], seg_t=[], dist=[], reset_at=[]) for _ in range(R)]
+    rec = [dict(qpos=[], plan=[], seg=[], seg_t=[], dist=[], pre=[], reset_at=[]) for _ in range(R)]
     q0 = env.sim.data.qpos.clone().cpu().numpy()
     for i in range(R):
-        rec[i]["qpos"].append(q0[i]), rec[i]["seg"].append(0), rec[i]["seg_t"].append(0.0), rec[i]["dist"].append(float("nan"))
+        rec[i]["qpos"].append(q0[i]), rec[i]["seg"].append(0), rec[i]["seg_t"].append(0.0), rec[i]["dist"].append(float("nan")), rec[i]["pre"].append(False)
     end_step = [0] * N
     steps, t0 = 0, time.time()
     while bool(alive.any()) and steps < max_steps:
@@ -306,24 +326,28 @@ def main() -> None:
         planner_obs = extras["observations"]["planner"]
         steps += 1
         dist, _, dz, _ = gt.goal_geometry()
-        ok = (dist <= args.xy_tol) & (dz.abs() <= args.z_tol) & alive
+        at_goal = (dist <= args.xy_tol) & (dz.abs() <= args.z_tol) & alive
+        ok = at_goal & ~pre
+        pre_ok = (dist <= args.pre_tol) & (dz.abs() <= args.z_tol) & alive & pre  # at the segment start: switch to its goal
         bad = ~(torch.isfinite(robot.data.root_link_pos_w).all(-1) & torch.isfinite(robot.data.joint_pos).all(-1))
         failed = (tm.dones | bad) & alive  # a failure termination, or (not expected: caps are off) any other term ending the episode
         t_seg = steps - seg_t0
-        timeout = alive & ~ok & ~failed & (t_seg >= timeout_steps)
+        timeout = alive & ~ok & ~pre_ok & ~failed & (t_seg >= timeout_steps)
         if R:
             q = env.sim.data.qpos[:R].cpu().numpy()
             d_np, s_np, ts_np = dist[:R].cpu().numpy(), seg[:R].cpu().numpy(), (t_seg[:R].float() * dt).cpu().numpy()
+            pre_np = pre[:R].cpu().numpy()
             for i in range(R):
                 if alive_np[i]:
                     rec[i]["qpos"].append(q[i].copy()), rec[i]["dist"].append(float(d_np[i]))
                     rec[i]["seg"].append(int(s_np[i])), rec[i]["seg_t"].append(float(ts_np[i]))
+                    rec[i]["pre"].append(bool(pre_np[i]))
         parked = tm.dones & ~alive  # finished runs keep stepping at the start: reset them when their episode ends again
         if bool(parked.any()):
             pk = parked.nonzero().squeeze(-1)
             env.reset(env_ids=pk)
             set_segment(pk, torch.zeros_like(pk))
-        event = failed | ok | timeout
+        event = failed | ok | pre_ok | timeout
         if not bool(event.any()):
             if bool(parked.any()):
                 obs, extras = vec.get_observations()
@@ -349,7 +373,9 @@ def main() -> None:
                     finished.append(e)
                 else:
                     seg[e], seg_t0[e] = k + 1, steps
-                    set_segment(torch.tensor([e], device=device), seg[e : e + 1])
+                    set_segment(torch.tensor([e], device=device), seg[e : e + 1], use_pre)
+            elif bool(pre_ok[e]):
+                set_segment(torch.tensor([e], device=device), seg[e : e + 1])  # at the segment start: go for its goal
             else:
                 result[e][k] = dict(outcome="timeout", time_s=ts)
                 if args.on_timeout == "reset" and k + 1 < S:
@@ -357,7 +383,7 @@ def main() -> None:
                     teleport.append((e, "TIMEOUT"))
                 elif args.on_timeout == "next" and k + 1 < S:
                     seg[e], seg_t0[e] = k + 1, steps
-                    set_segment(torch.tensor([e], device=device), seg[e : e + 1])
+                    set_segment(torch.tensor([e], device=device), seg[e : e + 1], use_pre)
                 else:
                     finished.append(e)
         if finished:
@@ -426,12 +452,12 @@ def main() -> None:
         if args.render_best:  # the best runs; ties: the lower run index
             pick = sorted(range(N), key=lambda e: (-n_passed[e], -cleared[e], e))[: min(args.render, N)]
             print("render-best runs: " + ", ".join(f"{e} ({n_passed[e]}/{S})" for e in pick))
-        render(env, segs, goals_w.cpu().numpy(), [rec[e] for e in pick], [runs[e] for e in pick], dt)
+        render(env, segs, goals_w.cpu().numpy(), starts_w.cpu().numpy(), [rec[e] for e in pick], [runs[e] for e in pick], dt)
     print(f"wrote {args.out}")
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------
-def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list[dict], dt: float) -> None:
+def render(env, segs: list[dict], goals: np.ndarray, starts: np.ndarray, rec: list[dict], runs: list[dict], dt: float) -> None:
     import imageio_ffmpeg
     import mediapy
     import mujoco
@@ -490,9 +516,14 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
             for kk in range(S):
                 g = goals[kk]
                 cur = kk == k
-                add_geom(scn, mujoco.mjtGeom.mjGEOM_SPHERE, [0.08 if cur else 0.05, 0, 0], g, [0.1, 0.9, 0.1, 0.9] if cur else [0.6, 0.6, 0.6, 0.5])
+                app = cur and r["pre"][j]  # approach goal: the segment start
+                if app:
+                    g = starts[kk]
+                col = [1.0, 0.9, 0.1, 0.9] if app else [0.1, 0.9, 0.1, 0.9]
+                add_geom(scn, mujoco.mjtGeom.mjGEOM_SPHERE, [0.08 if cur else 0.05, 0, 0], g, col if cur else [0.6, 0.6, 0.6, 0.5])
                 if cur:
-                    add_geom(scn, mujoco.mjtGeom.mjGEOM_CYLINDER, [args.xy_tol, 0.005, 0.0], [g[0], g[1], g[2] - BASE_STAND_HEIGHT + 0.01], [0.1, 0.9, 0.1, 0.25])
+                    add_geom(scn, mujoco.mjtGeom.mjGEOM_CYLINDER, [args.pre_tol if app else args.xy_tol, 0.005, 0.0],
+                             [g[0], g[1], g[2] - BASE_STAND_HEIGHT + 0.01], col[:3] + [0.25])
             if not args.no_contacts:
                 if r["plan"]:
                     pts, ok = r["plan"][min(j, len(r["plan"]) - 1)]
@@ -507,7 +538,7 @@ def render(env, segs: list[dict], goals: np.ndarray, rec: list[dict], runs: list
             s = segs[k]
             done = "  ".join(f"{segs[kk]['name']} {mark[run['segments'][kk]['outcome']]}" for kk in range(k) if run["segments"][kk]["outcome"] in mark)
             txt = (f"run {run['run']}  {args.mode}   segment {k + 1}/{S}: {s['name']}  L{s['level']}\n"
-                   f"segment t {r['seg_t'][j]:5.1f} / {args.segment_timeout:g} s   total t {j * dt:6.1f} s   goal dist {r['dist'][j]:4.2f} m\n{done}")
+                   f"segment t {r['seg_t'][j]:5.1f} / {args.segment_timeout:g} s   total t {j * dt:6.1f} s   {'approach' if r['pre'][j] else 'goal'} dist {r['dist'][j]:4.2f} m\n{done}")
             dr.rectangle([8, 8, PW - 8, 82], fill=(0, 0, 0))
             dr.multiline_text((16, 10), txt, fill=(255, 255, 255), font=font)
             if not args.no_contacts:
