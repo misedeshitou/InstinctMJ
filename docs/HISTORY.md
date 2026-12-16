@@ -33,6 +33,13 @@
 
 ### 2026-12-17
 
+#### eval_tracker_teacher：老师执行规划器命令的闭环评测（未提交）
+- 原因：命令偏差统计只给出“规划器命令离参考多远”的上限，分不清规划器是给错了还是选了另一个可行落点。要直接看 S1 老师拿到 S2 规划器的命令后闭环做得怎么样（老师锚 (b) 的前提）。
+- 改动：新增 `scripts/acp/eval_tracker_teacher.py <老师 checkpoint> <带规划器的 checkpoint> <eval_tracker 参数>`。评测流程就是 `eval_tracker`，只把 actor 和策略观测归一化换成老师的，规划器用被评测 checkpoint 的。
+- 开关 / 默认：没有开关，独立的诊断脚本。
+- 验证：5090D-17 GPU1。对照（Track 任务 + 参考命令）得到 success 0.870，和 S1 m36000 自己的评测（0.87）一致，说明换权重的路径是对的；Stage2 任务下日志显示规划器已加载，三组 96 段 × 16 回合全部 exit 0。
+- 实验效果：见「训练 / 评测记录」的「KLT-SCAN-G1：规划器命令偏多少时 S1 的回答开始不可靠」结果 (3)。
+
 #### kl_probe 命令偏差统计 + eval_tracker_targets 的 noise / bias / hands_none 扰动（488065e）
 - 原因：用户 12-17 要求看“规划器的接触目标偏离参考多少时，S1 老师的回答开始不可靠”（老师锚 (b) 用带规划器命令的观测 o_plan 问老师）。`kl_probe.py` 之前只统计 o_ref 和 o_plan 是否不同，不记差多少；`eval_tracker_targets.py` 只有整组去掉目标和固定 0.15 m 的平移。
 - 改动：
@@ -920,7 +927,7 @@
 ## 二、训练 / 评测记录
 
 #### KLT-SCAN-G1：规划器命令偏多少时 S1 的回答开始不可靠（2026-12-17 01:19–01:29，5090D-17 GPU1 / GPU2）
-- 代码：9b64955 + 当时未提交的诊断改动（提交为 488065e，主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v10（96 段）；checkpoint：S1 m36000（`S1_FINAL`），A·def / C·anc 的 S2 m10000；开关：脚本清掉全部 `ACP_*`，probe 带 `ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`。脚本 `/data/miku/scratch/20261217_s1_cmd_dev/run.sh`：`kl_probe.py <S2 m10000> --eta-obs 1 --num-envs 1024 --collect 400 --batches 8`；`eval_tracker_targets.py <扰动> <S1 m36000> --task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 1024 --contact-source reference --episodes 8`。
+- 代码：9b64955 + 当时未提交的诊断改动（提交为 488065e，主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v10（96 段）；checkpoint：S1 m36000（`S1_FINAL`），A·def / C·anc 的 S2 m10000；开关：脚本清掉全部 `ACP_*`，probe 带 `ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`。脚本 `/data/miku/scratch/20261217_s1_cmd_dev/run.sh`：`kl_probe.py <S2 m10000> --eta-obs 1 --num-envs 1024 --collect 400 --batches 8`；`eval_tracker_targets.py <扰动> <S1 m36000> --task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 1024 --contact-source reference --episodes 8`；结果 (3) 用 340f423 + `eval_tracker_teacher.py`，脚本 `run_teacher.sh`。
 - 验证什么：老师锚 (b) 用规划器命令问 S1。(1) S1 自己闭环执行时，接触目标偏多少开始掉成功率；(2) S2 m10000 的规划器命令实际离同一状态的参考命令多远。
 - 结果 (1)，S1 m36000 闭环，每种扰动 96 段 × 8 回合（括号里是段数；总体是按段平均，gaps + stepping_stones 占 78 %）。成功和存活几乎相等，掉的成功率都是摔倒，不是终点偏了：
 
@@ -958,13 +965,29 @@
   - 两边都给的目标的距离（中位数 / p90）：脚 C·anc 0.13 / 0.42 m、A·def 0.14 / 0.48 m；手 0.18 / 0.36 m、0.20 / 0.46 m。
   - 手目标被规划器丢掉的比例：梯子 1 %（A·def 2 %）、climbing 11 %（13 %）、ground_recovery 13 %（19 %）。梯子上参考没给手目标的条目里规划器给了的占 47 %（39 %）。
   - 同一桶内 D_ref 和 D_plan 几乎相等（差 < 0.01，只有“又少给又多给”一桶 C·anc 是 0.26 / 0.31）。
+- 结果 (3)，S1 m36000 直接执行 S2 m10000 规划器的命令（01:41–01:46，GPU1，`eval_tracker_teacher.py`，Stage2 任务，paper，96 段 × 16 回合；学生两行取自已有的 `eval/s2{C,A}_m10000/clips/tracker_planner.json`，按数据集重新分组；climbing 的 5 段里有 2 段是 forward_walk）：
+
+| | 总体 | walking (2) | stairs (4) | gaps (39) | stones (36) | beam (3) | climbing (5) | ladder (4) | recovery (3) |
+|---|---|---|---|---|---|---|---|---|---|
+| S1 + 参考命令（对照） | 0.87 | 1.00 | 0.98 | 0.97 | 0.74 | 0.65 | 0.84 | 0.98 | 1.00 |
+| S1 + C·anc 规划器的命令 | 0.72 | 0.19 | 0.97 | 0.84 | 0.72 | 0.52 | 0.17 | 0.97 | 0.00 |
+| S1 + A·def 规划器的命令 | 0.75 | 0.38 | 0.95 | 0.84 | 0.79 | 0.48 | 0.26 | 0.98 | 0.00 |
+| C·anc 学生 + 自己的规划器 | 0.77 | 0.97 | 0.98 | 0.98 | 0.52 | 0.75 | 0.40 | 0.92 | 0.94 |
+| A·def 学生 + 自己的规划器 | 0.62 | 0.31 | 0.94 | 0.82 | 0.45 | 0.54 | 0.26 | 0.97 | 0.00 |
+
+  - S1 用参考命令能做的 82 段（success ≥ 0.75）里，换成规划器命令后保住 59 段（C·anc）/ 61 段（A·def），掉到 ≤ 0.25 的 15 / 10 段。
+  - 掉的方式（S1 + C·anc 规划器，对照在括号里）：摔倒 0.13（0.11），离参考超过 1 m 被终止 0.09（0.01），终点偏 0.05（0.00）。多出来的失败主要是离开参考轨迹，不是摔倒。
+  - 逐段：lafan1 行走和两段 forward_walk 在进度 17–43 % 处离参考 1 m 被终止；3 段起身都在进度 88 % 处失败（两个规划器都是 0）；climb_76 从 0.94 掉到 0.12 / 0.44。梅花桩 36 段里好 0.25 以上的 7–8 段、差 0.25 以上的 6–7 段，总体持平；gap 39 段里差的 9–10 段。
 - 结论 / 后续：
+  - 结果 (3) 修正了按偏差距离得出的判断：S1 拿到规划器命令后总体 0.72 / 0.75，相当于持续偏 0.2–0.3 m 的水平，不是“2/3 的命令都答不好”。(b) 的前提按技能分成两类。楼梯、梯子、梅花桩、大部分 gap 上，S1 对规划器命令的回答和对参考命令一样好，梅花桩上还明显好过两个学生（0.72 / 0.79 对 0.52 / 0.45），这些地方 (b) 锚的方向是对的。平地行走、起身、箱子攀爬上，S1 对规划器命令的回答是失败的（0–0.38），而 C·anc 的学生在行走和起身上是 0.97 / 0.94，这些地方 (b) 把学生往失败的回答上拉。
+  - 所以 (b) 不该对所有 clip 一视同仁。`ACP_KL_CLIP_W` 现在按“老师用参考命令做不做得到”给权重；(b) 的权重应当按“老师用规划器命令做不做得到”给，这次的 JSON 可以直接算这张表。没有实现。
   - 每步独立的噪声到 ±0.3 m 都不影响 S1；要紧的是持续的偏差。持续偏 0.1 m 没有影响（0.88 对 0.87），0.2 m 开始掉（总体 −6 点，先掉的是 beam、stones、gaps），0.3 m 时精确落脚的技能已经不可靠（stones 0.35、beam 0.21、climbing 0.50），0.5 m 和不给目标一样（0.45 对 0.46）；stones 和 walking 在大偏差下比不给目标还差。楼梯、梯子到 0.3 m 基本不受影响。
   - 开环的 T_cmd 给出同一个分界：0.10 m 以内老师动作的变化小于它训练时噪声造成的变化，0.10–0.15 m 起超过，0.20 m 以上是 4.6 倍以上。
   - S2 m10000 的规划器命令只有约 12 % 的行落在 0.10 m 以内、约 32 % 在 0.20 m 以内；约 43 % 是同一组身体但偏 0.20 m 以上，约 25 % 给的身体不同（多数是多给）。按这个口径，(b) 问到的大多是 S1 训练范围以外的命令。
   - 梯子上“规划器整段不给手目标”的说法不成立：手目标只丢 1–2 %，更多的是多给和位置偏 0.2 m 左右。丢手目标的后果在 climbing 上最重（hands_none 0.30）。
   - 局限：probe 的距离是相对同一状态的参考目标，规划器选了另一个可行的落点（另一个桩、另一步）也算大偏差，所以 43 % + 25 % 是“不可靠”占比的上限；bias 是所有身体同方向、整回合不变，规划器偏差在时间上是否一致没有量；walking / beam / stairs / ladder / climbing / recovery 只有 2–5 段（16–40 回合），单项数字的分辨率是 0.03–0.06；单次运行，paper 模式。
-  - 没做：把 S2 规划器的命令直接喂给 S1 闭环执行（最直接的检验）；只开 (a) 的 C′ 组。
+  - 结果 (3) 的局限：闭环里 S1 走到的是它自己的状态，(b) 是在学生走到的状态上问老师，两者不完全是一回事；规划器是 m10000 的快照。
+  - 没做：只开 (a) 的 C′ 组；按规划器命令下的老师成功率给 (b) 定 clip 权重。
 - 产物：服务器 `/data/miku/runs/instinctmj/exp/KLT-SCAN-G1/eval/diag_cmd_dev/`（`probe_s2{C,A}_m10000.json`、`s1_sweep/*.json`、`s1_sweep_summary.json`）；日志 `exp/KLT-SCAN-G1/logs/cmd_dev_{smoke,noise,probe_bias}.log`；汇总脚本 `/data/miku/scratch/20261217_s1_cmd_dev/summarize.py`。本地没有拷贝。
 
 #### KLT-SCAN-G1 S3 锚重标定 + climb_over 落地 / 后退统计（2026-12-17，5090D-17 GPU1）
