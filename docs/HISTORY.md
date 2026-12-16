@@ -33,7 +33,7 @@
 
 ### 2026-12-17
 
-#### eval_tracker_teacher：老师执行规划器命令的闭环评测（未提交）
+#### eval_tracker_teacher：老师执行规划器命令的闭环评测（09e6f26）
 - 原因：命令偏差统计只给出“规划器命令离参考多远”的上限，分不清规划器是给错了还是选了另一个可行落点。要直接看 S1 老师拿到 S2 规划器的命令后闭环做得怎么样（老师锚 (b) 的前提）。
 - 改动：新增 `scripts/acp/eval_tracker_teacher.py <老师 checkpoint> <带规划器的 checkpoint> <eval_tracker 参数>`。评测流程就是 `eval_tracker`，只把 actor 和策略观测归一化换成老师的，规划器用被评测 checkpoint 的。
 - 开关 / 默认：没有开关，独立的诊断脚本。
