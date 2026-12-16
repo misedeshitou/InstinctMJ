@@ -263,12 +263,16 @@ def build_walkup_platform(d: float, rng: np.random.Generator) -> GoalTile:
                     params=dict(height=h, ramp_deg=15.0))  # fmt: skip
 
 
+GAP_WIDTH = (0.30, 0.65)
+"""Gap width of level 0 and level 9 [m] (2026-12-17, user: wider easy gaps; was 0.10 - 0.65, the easy ones were walked over with an ordinary stride)."""
+
+
 def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
     """Gaps over a pit, ground level on both sides and between them.
 
-    G1 data (``precision_stepping/gaps``, 39 clips): 1 - 3 gaps per clip, width 0.08 - 0.66 m (median 0.45), platforms 1.5 - 1.8 m between them.
-    Level 0 -> 9: width 0.10 -> 0.65 m, 1 gap (levels 0 - 2), 2 (3 - 6), 3 (7 - 9), platforms between the gaps U(1.0, 1.6) m."""
-    w, n = lerp(0.10, 0.65, d), 1 + int(round(2 * d))
+    G1 data (``precision_stepping/gaps``, 39 terrains of sets/g1_main/v10): 1 - 3 gaps each, width 0.08 - 0.66 m (median 0.32 over the 73 gaps).
+    Level 0 -> 9: width 0.30 -> 0.65 m (``GAP_WIDTH``), 1 gap (levels 0 - 2), 2 (3 - 6), 3 (7 - 9), platforms between the gaps U(1.0, 1.6) m."""
+    w, n = lerp(*GAP_WIDTH, d), 1 + int(round(2 * d))
     plats = [float(rng.uniform(1.0, 1.6)) for _ in range(n - 1)]
     x = -(n * w + sum(plats)) / 2
     boxes, x0 = [pit_floor()], -HX
@@ -383,22 +387,32 @@ STONE_STEP_LIMITS = (0.18, 0.56)
 """Range of one step between stepping stones along the travel direction [m] (G1 data ``precision_stepping/stepping_stones``, sets/g1_main/v9)."""
 
 
+STONE_IRREGULAR_MAX_LEVEL = 5
+"""Levels up to this one have a broken rhythm (2026-12-17, user: an ordinary periodic gait crossed the easy stone fields without aiming)."""
+STONE_IRREGULAR_STEP = 0.12
+"""Levels 0 - ``STONE_IRREGULAR_MAX_LEVEL``: every step is drawn on its own from U(a - this, a + this), cut to ``STONE_STEP_LIMITS`` [m]."""
+STONE_IRREGULAR_OUT = 0.05
+"""Levels 0 - ``STONE_IRREGULAR_MAX_LEVEL``: every stone is moved away from the path by its own U(0, this) [m] (outwards only: the rows never merge)."""
+
+
 def stone_steps(a: float, m: int, level: int, rng: np.random.Generator) -> tuple[str, list[float]]:
-    """``m`` steps between consecutive stones along the travel direction, mean ``a``, by the spacing patterns of the G1 stone clips
-    (2026-12-14, user): ``equal`` (posts_equal_28 / 32), ``closing`` (shorter towards the end: posts_closing, posts_close_32_24_16_8),
-    ``opening`` (longer towards the end: expanded_posts_62cm), ``alternate`` (short / long: posts_alternate_12_36, _14_48), ``stretch``
-    (longest in the middle: posts_stretch_14_26_44_26_14). Levels 0 - 2: equal; 3 - 5: equal / closing / opening, amplitude 0.08 m; 6 - 9: all
-    five, amplitude 0.08 -> 0.12 m. The amplitude is cut so that every step stays inside ``STONE_STEP_LIMITS``."""
-    if level <= 2 or m < 2:
-        return "equal", [a] * m
-    pattern = str(rng.choice(("equal", "closing", "opening") if level <= 5 else ("equal", "closing", "opening", "alternate", "stretch")))
+    """``m`` steps between consecutive stones along the travel direction. Levels 0 - 5: ``irregular``, every step on its own
+    U(a - 0.12, a + 0.12) cut to ``STONE_STEP_LIMITS`` (2026-12-17, user; where the cut applies the mean step is not ``a``: 0.25 m at level 0).
+    Levels 6 - 9: mean ``a``, by the spacing patterns of the G1 stone clips (2026-12-14, user): ``equal`` (posts_equal_28 / 32), ``closing``
+    (shorter towards the end: posts_closing, posts_close_32_24_16_8), ``opening`` (longer towards the end: expanded_posts_62cm), ``alternate``
+    (short / long: posts_alternate_12_36, _14_48), ``stretch`` (longest in the middle: posts_stretch_14_26_44_26_14), amplitude 0.08 -> 0.12 m,
+    cut so that every step stays inside ``STONE_STEP_LIMITS``."""
+    if level <= STONE_IRREGULAR_MAX_LEVEL:
+        lo, hi = max(STONE_STEP_LIMITS[0], a - STONE_IRREGULAR_STEP), min(STONE_STEP_LIMITS[1], a + STONE_IRREGULAR_STEP)
+        return "irregular", [float(v) for v in rng.uniform(lo, hi, size=m)]
+    pattern = str(rng.choice(("equal", "closing", "opening", "alternate", "stretch")))
     u = np.linspace(-1.0, 1.0, m)
     shape = {"equal": np.zeros(m), "closing": -u, "opening": u, "alternate": np.where(np.arange(m) % 2 == 0, -1.0, 1.0),
              "stretch": 1.0 - 2.0 * np.abs(u)}[pattern]  # fmt: skip
     shape = shape - shape.mean()
     if np.abs(shape).max() > 0:
         shape = shape / np.abs(shape).max()
-    amp = 0.08 if level <= 5 else lerp(0.08, 0.12, (level - 6) / 3)
+    amp = lerp(0.08, 0.12, (level - 6) / 3)
     amp = min(amp, STONE_STEP_LIMITS[1] - a, a - STONE_STEP_LIMITS[0])
     return pattern, [float(a + amp * v) for v in shape]
 
@@ -410,8 +424,9 @@ def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
     (row centre distance 0.24 - 0.33 m, ~0.28 m), round posts of 0.20 m (also 0.22 m squares, 0.24 - 0.28 m stakes), step along the travel
     direction 0.18 - 0.56 m with equal / closing / opening / alternating / stretched spacing, tops level with the ground in all 9 clips.
     2026-12-14 (user): was one row of stones (independent lateral jitter, not alternating), which looks like a broken beam in the heightmap and
-    called the beam skill. Level 0 -> 9: mean step a 0.20 -> 0.50 m (the spacing pattern: ``stone_steps``), square stones 0.26 -> 0.20 m, 5 (levels
-    0 - 3) / 6 (4 - 6) / 7 (7 - 9) stones, row centre distance U(0.26, 0.32) m per tile (at least 2 cm between the rows), lateral jitter per stone U(+-(0 -> 0.03)) m, tops level
+    called the beam skill. Level 0 -> 9: step parameter a 0.20 -> 0.50 m (the spacing: ``stone_steps``), square stones 0.26 -> 0.20 m, 5 (levels
+    0 - 3) / 6 (4 - 6) / 7 (7 - 9) stones, row centre distance U(0.26, 0.32) m per tile (at least 2 cm between the rows), lateral jitter per stone U(+-(0 -> 0.03)) m,
+    on levels 0 - 5 also an outward offset U(0, 0.05) m per stone (``STONE_IRREGULAR_OUT``, 2026-12-17, user), tops level
     with the ground up to level 6 and U(+-0.03) m on levels 7 - 9; the first stone is left or right at random. The platform edges are one mean
     step a before the first stone centre and after the last one."""
     level = int(round(d * (NUM_LEVELS - 1)))
@@ -426,7 +441,9 @@ def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
     x_end = float(xs[-1] + a)
     boxes, tops, centers = [pit_floor()], [], []
     for k, x in enumerate(xs):
-        y = side * (1 if k % 2 == 0 else -1) * w / 2 + float(rng.uniform(-jit, jit))
+        row = side * (1 if k % 2 == 0 else -1)
+        out = float(rng.uniform(0.0, STONE_IRREGULAR_OUT)) if level <= STONE_IRREGULAR_MAX_LEVEL else 0.0
+        y = row * (w / 2 + out) + float(rng.uniform(-jit, jit))
         z = float(rng.uniform(-dz, dz))
         boxes.append(block(x - s / 2, x + s / 2, y - s / 2, y + s / 2, z - 0.4, z))
         tops.append(z), centers.append((float(x), y))
