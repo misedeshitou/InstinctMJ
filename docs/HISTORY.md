@@ -33,7 +33,7 @@
 
 ### 2026-12-17
 
-#### kl_probe 命令偏差统计 + eval_tracker_targets 的 noise / bias / hands_none 扰动（未提交）
+#### kl_probe 命令偏差统计 + eval_tracker_targets 的 noise / bias / hands_none 扰动（488065e）
 - 原因：用户 12-17 要求看“规划器的接触目标偏离参考多少时，S1 老师的回答开始不可靠”（老师锚 (b) 用带规划器命令的观测 o_plan 问老师）。`kl_probe.py` 之前只统计 o_ref 和 o_plan 是否不同，不记差多少；`eval_tracker_targets.py` 只有整组去掉目标和固定 0.15 m 的平移。
 - 改动：
   - `rl/acp/runner.py` 的 `_imagine`：锚的每个采样步多存一份不带观测噪声的两套命令 `Kcmd` =（参考目标、有效位、规划器目标、有效位、该行是否观测规划器命令）。只多存引用，训练的计算不变。
@@ -920,7 +920,7 @@
 ## 二、训练 / 评测记录
 
 #### KLT-SCAN-G1：规划器命令偏多少时 S1 的回答开始不可靠（2026-12-17 01:19–01:29，5090D-17 GPU1 / GPU2）
-- 代码：9b64955 + 当时未提交的诊断改动（提交为 未提交，主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v10（96 段）；checkpoint：S1 m36000（`S1_FINAL`），A·def / C·anc 的 S2 m10000；开关：脚本清掉全部 `ACP_*`，probe 带 `ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`。脚本 `/data/miku/scratch/20261217_s1_cmd_dev/run.sh`：`kl_probe.py <S2 m10000> --eta-obs 1 --num-envs 1024 --collect 400 --batches 8`；`eval_tracker_targets.py <扰动> <S1 m36000> --task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 1024 --contact-source reference --episodes 8`。
+- 代码：9b64955 + 当时未提交的诊断改动（提交为 488065e，主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v10（96 段）；checkpoint：S1 m36000（`S1_FINAL`），A·def / C·anc 的 S2 m10000；开关：脚本清掉全部 `ACP_*`，probe 带 `ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`。脚本 `/data/miku/scratch/20261217_s1_cmd_dev/run.sh`：`kl_probe.py <S2 m10000> --eta-obs 1 --num-envs 1024 --collect 400 --batches 8`；`eval_tracker_targets.py <扰动> <S1 m36000> --task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 1024 --contact-source reference --episodes 8`。
 - 验证什么：老师锚 (b) 用规划器命令问 S1。(1) S1 自己闭环执行时，接触目标偏多少开始掉成功率；(2) S2 m10000 的规划器命令实际离同一状态的参考命令多远。
 - 结果 (1)，S1 m36000 闭环，每种扰动 96 段 × 8 回合（括号里是段数；总体是按段平均，gaps + stepping_stones 占 78 %）。成功和存活几乎相等，掉的成功率都是摔倒，不是终点偏了：
 
