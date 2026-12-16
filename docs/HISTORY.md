@@ -948,9 +948,9 @@
 
   - success_low（成功但落过地）A·def .130 / C·anc .013；success_retreat .004 / .002；fall（终止）.009 / .001。每级有过后退的回合最多 .12（A·def L0），其余 ≤ .05。
 - 结论 / 后续：
-  - 参考起点上锚有效（C·anc 的 D_ref 是 A·def 的约 1/5）。goal 起点上锚没有起作用：C·anc 的 λ 全在下限，而且 C·anc 在所有地形的 goal 起点上都比 A·def 离老师更远（中位数约 0.5 对 0.2–0.3）。原因没查；两组除老师锚外还差规划器锚和 `track_contact_label` 权重（0 / 5），不能只归到锚上。
+  - 参考起点上锚有效（C·anc 的 D_ref 是 A·def 的约 1/5）。goal 起点上锚没有起作用：C·anc 的 λ 全在下限。kl_probe 里 C·anc 在 goal 起点上比 A·def 离老师更远（中位数约 0.5 对 0.2–0.3），但训练日志第 7970–8000 次（旧箱高、训练时的课程等级分布）climb_over 的 D 是 A·def 0.74–0.80、C·anc 0.59–0.67，顺序相反，其它地形两组接近。两种量法为什么不一致没查，所以 probe 的这个顺序不能当作 C·anc 离老师更远的证据。两组除老师锚外还差规划器锚和 `track_contact_label` 权重（0 / 5）。
   - climb_over 的均值 D（0.50 / 0.88）都没超过现在 δ 0.97 的加力线 1.45。δ 改成 0.30（加力线 0.45）时两组都在线上，λ 会从一开始就往上调。
-  - A·def 爬得更高（成功率过半到 L4，C·anc 到 L1），但成功里约 1/3 落过地；C·anc 成功少、几乎都是一次过。后退很少，"摔下来再爬"在统计里主要表现为 low。
+  - 训练时 climb_over 的课程只到矮箱子：`terrain_level/climb_over` 第 8000 次 A·def 2.58 / C·anc 2.26，`terrain_max_level/climb_over` 全程最高 2.97 / 2.95，按旧箱高约 0.54–0.58 m。所以上表只有 L0（0.55 m）在训练见过的高度范围内，L1 以上都是外推。L0 上 C·anc 更好也更干净（success .79 / clean .72 / low .14，A·def .53 / .28 / .70）；A·def 在 L1–L5 成功率更高，说明它对没见过的箱高外推得更好，不代表训练到这些高度之后的能力。成功且落过地 A·def .130 / C·anc .013，后退两组都很少。
   - 没解释的地方：A·def 在最矮的 L0 反而比 L1 / L2 差（.53 对 .86 / .92，low .70）。
   - **没做**：对照视频核对 low / retreat 标记的回合（0.45 m 的阈值会不会把深蹲也算进去没有确认）；老师（S1 + 规划器）在新箱高各级的成功率；新箱高上的训练。两个 checkpoint 都是旧箱高训练的，这里的分级成功率不代表新课程的训练结果。
 - 产物：服务器 `runs/instinctmj/exp/KLT-SCAN-G1/eval/anchor_s3_newclimb/`（`probe_{Adef,Canc}_m8000.{json,log}`、`retry_{Adef,Canc}_m8000.{json,log}`），日志 `exp/KLT-SCAN-G1/logs/anchor_s3_probe_retry.log`
