@@ -39,7 +39,7 @@
 - 开关 / 默认：`--low-floor 0.45`（= `LADDER_FALL_FLOOR`）、`--retreat-margin 0.15`；没有开关，默认统计。
 - 注意：`low` 只在路线位于地面以上的地形有意义（climb_over、梯子、上楼梯）；带坑地形的地面是坑底，起身地形一开始就低于阈值。`retreats` 只看前后位置，站在箱前把骨盆探过边沿超过 0.15 m 再退回来也算一次。
 - 验证：5090D-17 GPU1，C·anc S3 m8000，`--types '^climb_over$' --levels 0,5 --episodes 32 --num-envs 256`（paper）跑通：L0 success .84、L5 .00；两级平均 clean .375 + success_low .047 = success .422，success_retreat 0。另用 numpy 按同样的表达式跑了合成轨迹（后退 1 次 / 2 次、在边沿余量内探身、无边沿、落地），结果符合预期。**没做**：对照视频核对被标记的回合；其它地形没跑。
-- 实验效果：待补（A·def / C·anc m8000 在 climb_over L0–L9 上的统计）。
+- 实验效果：A·def / C·anc S3 m8000（都是在旧箱高 0.40 → 0.95 m 上训练的），新箱高 climb_over L0–L9 各 100 回合（paper）：A·def success .394、clean .264、success_low .130、success_retreat .004；C·anc success .156、clean .143、success_low .013、success_retreat .002。A·def 的成功里约 1/3 有落地，C·anc 约 1/12；后退两组都很少。分级数字见「训练 / 评测记录」的「KLT-SCAN-G1 S3 锚重标定」一节。被标记的回合仍然没有对照视频核对。
 #### S3 goal 环境低难度地形：gap 加宽、梅花桩打乱节奏（用户要求）
 - 原因：用户观察到低难度的 gap 和梅花桩用平常步幅直接迈过就能走，不需要瞄准落脚点，课程难度升不上去。代码上：成功判定只看是否到达目标；`commanded_contact_miss` 的落脚失误以规划器目标点为基准，不看桩 / 坑沿。成因没有单独做实验验证。
 - 改动（`goal_terrains.py`）：
@@ -908,6 +908,52 @@
 ---
 
 ## 二、训练 / 评测记录
+
+#### KLT-SCAN-G1 S3 锚重标定 + climb_over 落地 / 后退统计（2026-12-17，5090D-17 GPU1）
+- 代码：921cf4c（主仓库 `~/InstinctMJ`，climb_over 箱高 0.55 → 1.00 m）；数据：sets/g1_main/v10；checkpoint：A·def / C·anc S3 m8000（fed8e97 训练，旧箱高 0.40 → 0.95 m）；开关：`ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`，C·anc 另带它训练时的 `ACP_LABEL_KEEP=0`。脚本 `/data/miku/work/klt_anchor_s3/klt_s3_probe_retry.sh`：`kl_probe.py --task Instinct-ACP-Stage3-RP1-v1 --num-envs 1024 --collect 400 --batches 8 --eta-obs 1`（A·def 加 `--grad-updates 20`），`eval_goal.py --types '^climb_over$' --episodes 100 --num-envs 1024`（paper）。
+- 验证什么：收紧 goal 环境 climb_over 的 δ_b 之前，用新老师、新箱高重新量 D（到 S1 老师的动作距离）和 λ₀；两组在 climb_over 上落地 / 后退的情况。
+- 结果（kl_probe）：
+  - goal 起点的 D（均值 / 中位数，锚的 δ 比的是均值）：
+
+| 地形 | A·def 均值 | A·def 中位数 | C·anc 均值 | C·anc 中位数 |
+|---|---|---|---|---|
+| climb_over | 0.50 | 0.29 | 0.88 | 0.53 |
+| stairs_up | 0.29 | 0.21 | 0.50 | 0.48 |
+| stairs_down | 0.24 | 0.22 | 0.51 | 0.50 |
+| gap | 0.23 | 0.19 | 0.51 | 0.49 |
+| beam | 0.39 | 0.25 | 0.57 | 0.51 |
+| stepping_stones | 0.23 | 0.19 | 0.51 | 0.49 |
+| ladder | 1.90 | 0.61 | 1.19 | 0.59 |
+| getup | 0.33 | 0.14 | 0.39 | 0.30 |
+
+  - climb_over 的 p90：A·def 1.17、C·anc 1.92（长尾，均值比中位数高得多）。
+  - 参考起点：D_ref 均值 A·def 1.03 / C·anc 0.22（中位数 0.31 / 0.15）；梯子 + 攀爬 + 起身三族 D_ref 中位数 1.33 / 0.20。
+  - C·anc m8000 存下来的 λ：ref 0.077、plan 0.023，goal 各地形（含 climb_over）都是 0.0023，即下限 λ₀ / 10。
+  - λ₀（A·def，20 次更新，锚梯度占 10 %）：|g_return| 1.67、|g D_ref| 5.09、|g D_plan| 3.73 → ref 0.033、plan 0.045（代码默认 0.077 / 0.023）。
+- 结果（eval_goal，climb_over，每级 100 回合，paper；low = 骨盆曾低于地面以上 0.45 m）：
+
+| 级别（箱高 m） | A success | A clean | A low | C success | C clean | C low |
+|---|---|---|---|---|---|---|
+| L0（0.55） | .53 | .28 | .70 | .79 | .72 | .14 |
+| L1（0.60） | .86 | .68 | .32 | .56 | .52 | .12 |
+| L2（0.65） | .92 | .66 | .34 | .16 | .16 | .06 |
+| L3（0.70） | .63 | .40 | .55 | .04 | .03 | .03 |
+| L4（0.75） | .65 | .38 | .61 | .00 | .00 | .09 |
+| L5（0.80） | .32 | .22 | .78 | .00 | .00 | .54 |
+| L6（0.85） | .03 | .02 | .98 | .01 | .00 | .12 |
+| L7（0.90） | .00 | .00 | 1.00 | .00 | .00 | .00 |
+| L8（0.95） | .00 | .00 | .97 | .00 | .00 | .00 |
+| L9（1.00） | .00 | .00 | .72 | .00 | .00 | .00 |
+| 平均 | .394 | .264 | — | .156 | .143 | — |
+
+  - success_low（成功但落过地）A·def .130 / C·anc .013；success_retreat .004 / .002；fall（终止）.009 / .001。每级有过后退的回合最多 .12（A·def L0），其余 ≤ .05。
+- 结论 / 后续：
+  - 参考起点上锚有效（C·anc 的 D_ref 是 A·def 的约 1/5）。goal 起点上锚没有起作用：C·anc 的 λ 全在下限，而且 C·anc 在所有地形的 goal 起点上都比 A·def 离老师更远（中位数约 0.5 对 0.2–0.3）。原因没查；两组除老师锚外还差规划器锚和 `track_contact_label` 权重（0 / 5），不能只归到锚上。
+  - climb_over 的均值 D（0.50 / 0.88）都没超过现在 δ 0.97 的加力线 1.45。δ 改成 0.30（加力线 0.45）时两组都在线上，λ 会从一开始就往上调。
+  - A·def 爬得更高（成功率过半到 L4，C·anc 到 L1），但成功里约 1/3 落过地；C·anc 成功少、几乎都是一次过。后退很少，"摔下来再爬"在统计里主要表现为 low。
+  - 没解释的地方：A·def 在最矮的 L0 反而比 L1 / L2 差（.53 对 .86 / .92，low .70）。
+  - **没做**：对照视频核对 low / retreat 标记的回合（0.45 m 的阈值会不会把深蹲也算进去没有确认）；老师（S1 + 规划器）在新箱高各级的成功率；新箱高上的训练。两个 checkpoint 都是旧箱高训练的，这里的分级成功率不代表新课程的训练结果。
+- 产物：服务器 `runs/instinctmj/exp/KLT-SCAN-G1/eval/anchor_s3_newclimb/`（`probe_{Adef,Canc}_m8000.{json,log}`、`retry_{Adef,Canc}_m8000.{json,log}`），日志 `exp/KLT-SCAN-G1/logs/anchor_s3_probe_retry.log`
 
 #### KLT-SCAN-G1：scan 模型 S1 从头训练 + 老师锚对照 A·def / C·anc（2026-12-16 01:08 起，5090D-17 GPU4）
 - 代码：S1 b21b823（worktree `/data/miku/work/InstinctMJ-KLT-SCAN-G1-S1`，脚本 `/data/miku/work/klt_scan_g1_s1.sh`、判定 `klt_scan_g1_s1_rule.py`）；数据：sets/g1_main/v10；开关：全部代码默认（scan 池化 / 噪声 / 遮挡、不对称标签 4,1 / 3,1、DC 电机），只显式写 `ACP_DATASET`；迭代：S1 40000（停止规则不过就续到 50000），S2 A / C 各 10000，S3 A·def / C·anc 各 8000。计划和时间表见 `docs/plans/klt_scan_g1.md`。
