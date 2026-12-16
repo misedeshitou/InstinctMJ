@@ -362,13 +362,18 @@ def build_box_ascent(d: float, rng: np.random.Generator, h_max: float = 0.85) ->
                     slip=True, params=dict(height=h))  # fmt: skip
 
 
+CLIMB_OVER_H = (0.55, 1.00)
+"""Box height [m] of ``climb_over`` at level 0 and level 9 (0.05 m per level)."""
+
+
 def build_climb_over(d: float, rng: np.random.Generator) -> GoalTile:
     """Box across the whole tile width (no way around) to climb onto with the hands and get down on the far side; the goal is on the ground
     behind it.
 
-    G1 data (``climbing``, 49 clips): box 0.59 - 0.94 m high (44 of 49 at 0.76 m), 0.7 - 1.3 m deep along the travel direction, every clip climbs
-    up with the hands and ends on the ground behind it. Level 0 -> 9: height 0.40 -> 0.95 m, depth U(0.7, 1.3) m."""
-    h, depth = lerp(0.40, 0.95, d), float(rng.uniform(0.7, 1.3))
+    G1 data (``climbing`` in sets/g1_main/v10, 5 clips): box 0.59 / 0.76 (3 clips) / 0.94 m high, 0.7 - 1.3 m deep along the travel direction, every
+    clip climbs up with the hands and ends on the ground behind it. Level 0 -> 9: height 0.55 -> 1.00 m (2026-12-16 user: just around the data's
+    0.59 - 0.94 m; was 0.40 -> 0.95 m, levels 0 - 3 below the lowest box), depth U(0.7, 1.3) m."""
+    h, depth = lerp(*CLIMB_OVER_H, d), float(rng.uniform(0.7, 1.3))
     boxes = [slab(-HX, HX), block(0.0, depth, -HY, HY, 0.0, h)]
     return GoalTile(boxes, [Patch((-3.5, 0.0, 0.0), (0.8, 1.0))], [Patch((depth + 2.5, 0.0, 0.0), (0.8, 1.0))], foot=False, stumble=False,
                     slip=True, heading_any=False, params=dict(height=h, depth=depth))  # fmt: skip

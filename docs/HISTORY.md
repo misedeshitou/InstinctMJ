@@ -31,6 +31,16 @@
 
 ## 一、改动记录
 
+### 2026-12-17
+
+#### S3 goal 环境 climb_over 箱高改为 0.55 → 1.00 m（用户要求）
+- 原因：旧的 0.40 → 0.95 m 里 L0–L3（0.40 / 0.46 / 0.52 / 0.58 m）都比数据集里最矮的箱子低。`sets/g1_main/v10` 的 `climbing` 只有 5 段：箱顶 0.59、0.76（3 段）、0.94 m；`ladder_climbing`（10 m 是梯子结构）、`stairs`（1.41 m 是台阶）、其它类别没有可手撑的整宽箱。RP1 那边的 climb_yzq（0.6–0.76 m）、vault（0.49 / 0.64 / 0.77 m）不在 G1 的 v10 里。KLT-SCAN-G1 的 S2 评测里 climb_over L0 是 0.00 / 0.03，L2、L3 却有 0.6–0.7；S1（m36000 + 自带规划器）L0 也只有 0.03，低箱不在 S1 的动作里是一个可能的原因（没验证）。
+- 改动：`goal_terrains.CLIMB_OVER_H = (0.55, 1.00)`，`build_climb_over` 的高度在 L0 → L9 之间线性插值（每级 0.05 m：0.55、0.60、…、1.00）；箱深 U(0.7, 1.3) m 不变；docstring 改成 v10 的实际口径。
+- 开关 / 默认：没有开关，默认生效。旧高度 0.40 → 0.95 m。
+- 注意：梯子最低子目标 `LADDER_GOAL_MIN_HEIGHT` = 0.986 m，现在比 climb_over 最高（1.00 m）低 1.4 cm，该常量注释里"climb_over 最高 0.95 m、不爬梯子够不到"的前提不再严格成立，没改，待定。`kl_anchor.GOAL_DELTA['climb_over']`（0.97）是旧高度下量的。已训练的 A·def / C·anc 是在旧高度上训练的，新地形上的数字与它们之前的不可比，要重训或至少从 S2 重跑 S3。
+- 验证：5090D-17 上单独加载改后的 `goal_terrains.py`，L0–L9 的 `build_climb_over` 高度和箱顶都是 0.55、0.60、…、1.00。**没跑**：`check_goal_terrains`、`check_stage3`、短训练。
+- 实验效果：待补（新箱高下 S3 的 climb_over 分级成功率、与旧高度的对照）。
+
 ### 2026-12-16
 
 #### 评测从障碍前 0.5 m 起步：eval_goal `--spawn-dist`、evaluate_all 接近点 `--pre-tol`（用户 12-16 要求）
