@@ -33,7 +33,7 @@
 
 ### 2026-12-17
 
-#### S3 goal 环境 gap / beam / ladder / stepping_stones 出生点改到障碍前 0.5 m（用户要求）
+#### S3 goal 环境 gap / beam / ladder / stepping_stones 出生点改到障碍前 0.5 m（用户要求，59cb1d6）
 - 原因：用户 12-17 要求。这四类地形原来的出生区域离第一个障碍 1.2–5.2 m（gap x = -4.5 ± 0.8 m，beam / 梅花桩 -4.7 ± 0.8 m；梯子在最低横档前 1.9–2.9 m），每回合先走一段平地。
 - 改动：
   - `goal_terrains.SPAWN_DIST = 0.5`：这四类的出生点 x = 第一个障碍边缘 − 0.5 m，前进方向不再抖动。边缘是 gap 的第一道坑沿、beam 的梁起点、梅花桩的起始平台边缘、梯子最低横档的前表面，和 `first_obstacle_x` / `eval_goal --spawn-dist` 是同一个定义。横向抖动（gap ±1.0 m，其余三类中线 ±0.05 m）、朝向噪声（±0.05 rad）和目标区域都不变。stairs_up / stairs_down / climb_over / getup 的出生区域不变。
