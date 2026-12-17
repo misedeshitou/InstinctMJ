@@ -44,6 +44,11 @@ line of the crossing, +- this laterally [m]. Before, both were drawn +-1.0 m aro
 direction of the goal command) stayed on a level-0 beam in 4 % and passed over all stones in 12 % of the episodes: the robot was sent into the pit."""
 LINE_YAW_RANGE = 0.05
 """Pit crossings (the tiles above and gaps; 2026-12-12 user): spawn heading and goal heading = travel heading +- this [rad] (``GoalTile.yaw_range``)."""
+SPAWN_DIST = 0.5
+"""Gap, beam, stepping stones, ladder (2026-12-17, user): the spawn is this far [m] before the first obstacle edge of the tile (the first gap, the
+start of the beam, the edge of the start platform, the front face of the lowest rung: ``first_obstacle_x``), not jittered along the travel
+direction; the lateral jitter and the heading range of the tile are kept. Before, the spawn patch was +- 0.8 m around x = -4.5 (gap) / -4.7 (beam,
+stones), 1.2 - 5.2 m before the edge, and 1.9 - 2.9 m before the lowest rung of the ladder. The other tiles keep their spawn patches."""
 
 TERRAIN_TYPES = (
     "platform", "stairs_up", "stairs_down", "walled_stairs_up", "walled_stairs_down", "walkup_platform", "gap", "beam", "pallets",
@@ -271,10 +276,11 @@ def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
     """Gaps over a pit, ground level on both sides and between them.
 
     G1 data (``precision_stepping/gaps``, 39 terrains of sets/g1_main/v10): 1 - 3 gaps each, width 0.08 - 0.66 m (median 0.32 over the 73 gaps).
-    Level 0 -> 9: width 0.30 -> 0.65 m (``GAP_WIDTH``), 1 gap (levels 0 - 2), 2 (3 - 6), 3 (7 - 9), platforms between the gaps U(1.0, 1.6) m."""
+    Level 0 -> 9: width 0.30 -> 0.65 m (``GAP_WIDTH``), 1 gap (levels 0 - 2), 2 (3 - 6), 3 (7 - 9), platforms between the gaps U(1.0, 1.6) m; the spawn is
+    ``SPAWN_DIST`` before the first gap."""
     w, n = lerp(*GAP_WIDTH, d), 1 + int(round(2 * d))
     plats = [float(rng.uniform(1.0, 1.6)) for _ in range(n - 1)]
-    x = -(n * w + sum(plats)) / 2
+    x = x_edge = -(n * w + sum(plats)) / 2  # the first gap edge
     boxes, x0 = [pit_floor()], -HX
     for k in range(n):
         boxes.append(slab(x0, x))
@@ -282,7 +288,7 @@ def build_gap(d: float, rng: np.random.Generator) -> GoalTile:
         if k < n - 1:
             x += plats[k]
     boxes.append(slab(x0, HX))
-    return GoalTile(boxes, [Patch((-4.5, 0.0, 0.0), (0.8, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False, foot_miss=True,
+    return GoalTile(boxes, [Patch((x_edge - SPAWN_DIST, 0.0, 0.0), (0.0, 1.0))], [Patch((4.5, 0.0, 0.0), (0.8, 1.0))], heading_any=False, foot_miss=True,
                     yaw_range=LINE_YAW_RANGE, params=dict(gap=w, num_gaps=n))  # fmt: skip
 
 
@@ -297,13 +303,13 @@ def build_beam(d: float, rng: np.random.Generator) -> GoalTile:
 
     G1 data (``balance_beams``): sets/g1_main/v7 keeps four 2.475 m beams, all widened to 0.17 m (2026-12-08, user). Level 0 -> 9: width
     0.215 -> 0.17 m (the hardest level is BEAM_WIDTH_HARDEST, each easier level BEAM_WIDTH_STEP wider; 2026-12-08, user; was 0.30 -> 0.12 m),
-    length 2.5 -> 4.0 m, lateral offset U(+-0.3) m."""
+    length 2.5 -> 4.0 m, lateral offset U(+-0.3) m; the spawn is ``SPAWN_DIST`` before the start of the beam."""
     level = int(round(d * (NUM_LEVELS - 1)))
     b, length = BEAM_WIDTH_HARDEST + BEAM_WIDTH_STEP * (NUM_LEVELS - 1 - level), lerp(2.5, 4.0, d)
     cy = rng.uniform(-0.3, 0.3)
     x = length / 2
     boxes = [slab(-HX, -x), slab(x, HX), pit_floor(), block(-x, x, cy - b / 2, cy + b / 2, -0.15, 0.0)]
-    return GoalTile(boxes, [Patch((-4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], heading_any=False,
+    return GoalTile(boxes, [Patch((-x - SPAWN_DIST, cy, 0.0), (0.0, LINE_Y_JITTER))], [Patch((4.7, cy, 0.0), (0.8, LINE_Y_JITTER))], heading_any=False,
                     v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE, params=dict(width=b, length=length, center_y=cy))  # fmt: skip
 
 
@@ -428,7 +434,7 @@ def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
     0 - 3) / 6 (4 - 6) / 7 (7 - 9) stones, row centre distance U(0.26, 0.32) m per tile (at least 2 cm between the rows), lateral jitter per stone U(+-(0 -> 0.03)) m,
     on levels 0 - 5 also an outward offset U(0, 0.05) m per stone (``STONE_IRREGULAR_OUT``, 2026-12-17, user), tops level
     with the ground up to level 6 and U(+-0.03) m on levels 7 - 9; the first stone is left or right at random. The platform edges are one mean
-    step a before the first stone centre and after the last one."""
+    step a before the first stone centre and after the last one; the spawn is ``SPAWN_DIST`` before the edge of the start platform."""
     level = int(round(d * (NUM_LEVELS - 1)))
     a, s = lerp(0.20, 0.50, d), lerp(0.26, 0.20, d)
     n = 5 if level <= 3 else 6 if level <= 6 else 7
@@ -448,7 +454,7 @@ def build_stepping_stones(d: float, rng: np.random.Generator) -> GoalTile:
         boxes.append(block(x - s / 2, x + s / 2, y - s / 2, y + s / 2, z - 0.4, z))
         tops.append(z), centers.append((float(x), y))
     boxes += [slab(-HX, x_start), slab(x_end, HX)]
-    return GoalTile(boxes, [Patch((-4.7, 0.0, 0.0), (0.8, LINE_Y_JITTER))], [Patch((4.7, 0.0, 0.0), (0.8, LINE_Y_JITTER))], z_low=min(0.0, min(tops)),
+    return GoalTile(boxes, [Patch((x_start - SPAWN_DIST, 0.0, 0.0), (0.0, LINE_Y_JITTER))], [Patch((4.7, 0.0, 0.0), (0.8, LINE_Y_JITTER))], z_low=min(0.0, min(tops)),
                     heading_any=False, v_max=0.8, foot_miss=True, yaw_range=LINE_YAW_RANGE,
                     params=dict(size=s, pitch=a, num_stones=n, pattern=pattern, steps=steps, row_distance=w, lateral=jit, height_jitter=dz,
                                 first_side=side, tops=tops, centers=centers, start_edge=float(x_start), end_edge=x_end))  # fmt: skip
@@ -502,7 +508,7 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     ``LADDER_RUNGS_LEVEL0 + l`` rungs (6 ... 15), everything else is the same at every level (2026-12-02, user: the difficulty is the climb only):
     ``LADDER_INCLINATION_DEG`` 50 deg, ``LADDER_PITCH`` 0.25 m, ``LADDER_FIRST_RUNG`` 0.22 m, the platform face ``LADDER_EDGE`` behind the top rung,
     rungs ``LADDER_RUNG_LENGTH`` 3.00 m and the platform ``LADDER_PLATFORM_WIDTH`` 5.00 m wide (2026-12-12, user; were 1.50 / 2.40 m); spawn and goal
-    on the centre line, facing the ladder (``LINE_Y_JITTER``, ``LINE_YAW_RANGE``).
+    on the centre line, facing the ladder (``LINE_Y_JITTER``, ``LINE_YAW_RANGE``), the spawn ``SPAWN_DIST`` before the front face of the lowest rung.
     Platform height 0.22 + (n - 1) x 0.192 m: 1.18 m (6 rungs) ... 2.90 m (15 rungs). The rungs are 4 cm square boxes (the data: 2 cm radius
     cylinders; the arena has boxes only). ``rng`` is not used."""
     del rng
@@ -518,10 +524,11 @@ def build_ladder(d: float, rng: np.random.Generator) -> GoalTile:
     for k in range(n):  # rungs 4 cm square, downwards from the top rung at the platform height
         c = np.array([x_b, 0.0]) + u * (top_len - k * pitch)
         boxes.append(Box(np.array([c[0], 0.0, c[1]]), np.array([0.02, length / 2, 0.02])))
+    x_rung = float(x_b + u[0] * (top_len - (n - 1) * pitch) - 0.02)  # front face of the lowest rung
     # spawn and goal on the ladder's centre line (+- LINE_Y_JITTER), headings = straight at the ladder (+- LINE_YAW_RANGE); 2026-12-12 (user, bug
     # fix as 9aa5571 for the pit crossings): before, both y were drawn +-0.8 m independently and the heading +-0.4 rad, so the robot often
     # reached the ladder at an angle (spawn -> goal line up to ~18 deg off the ladder normal at level 0)
-    return GoalTile(boxes, [Patch((x_b - 2.2, 0.0, 0.0), (0.5, LINE_Y_JITTER))], [Patch((x_t + 1.8, 0.0, height), (0.9, LINE_Y_JITTER))], foot=False,
+    return GoalTile(boxes, [Patch((x_rung - SPAWN_DIST, 0.0, 0.0), (0.0, LINE_Y_JITTER))], [Patch((x_t + 1.8, 0.0, height), (0.9, LINE_Y_JITTER))], foot=False,
                     stumble=False, slip=False, heading_any=False, yaw_range=LINE_YAW_RANGE, fall_floor=ladder_fall_floor(),
                     params=dict(height=height, inclination_deg=LADDER_INCLINATION_DEG, rung_distance=pitch, rung_length=length, rungs=n,
                                 first_rung=height - (n - 1) * pitch * math.sin(theta), edge=LADDER_EDGE))  # fmt: skip

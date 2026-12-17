@@ -17,7 +17,8 @@ import numpy as np
 import torch
 
 from instinct_mj.tasks.acp.goal_terrains import (
-    HX, HY, LADDER_FIRST_RUNG, NUM_LEVELS, TERRAIN_TYPES, GoalArena, GoalArenaCfg, GoalTile, ladder_height, quat_to_mat, surface_height,
+    HX, HY, LADDER_FIRST_RUNG, NUM_LEVELS, SPAWN_DIST, TERRAIN_TYPES, GoalArena, GoalArenaCfg, GoalTile, first_obstacle_x, ladder_height,
+    quat_to_mat, surface_height,
 )  # fmt: skip
 
 STEP_UP, STEP_DOWN, STEP_REACH, GRID = 0.31, 1.0, 0.85, 0.1
@@ -100,6 +101,10 @@ def main() -> None:
                 pass
             elif math.hypot(gg[0] - gs[0], gg[1] - gs[1]) < 1.0 and not tile.getup:
                 failures.append(f"{tag}: goal closer than 1 m to the spawn")
+            if name in ("gap", "beam", "stepping_stones", "ladder"):  # ``SPAWN_DIST`` before the first obstacle edge (found on a 1 cm grid)
+                sp, edge = tile.spawn[0], first_obstacle_x(tile)
+                if sp.half[0] != 0.0 or edge is None or not -1e-6 <= edge - sp.center[0] - SPAWN_DIST <= 0.01 + 1e-6:
+                    failures.append(f"{tag}: spawn (x {sp.center[0]:.3f} +- {sp.half[0]}) not {SPAWN_DIST} m before the first obstacle edge ({edge})")
             values.append(tile.params[MONOTONE[name][0]])
             print(f"{name:<20}{level:>6}{len(tile.boxes):>7}  " + " ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in tile.params.items() if not isinstance(v, list)))
         sign = MONOTONE[name][1]

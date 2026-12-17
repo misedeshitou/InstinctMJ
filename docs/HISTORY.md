@@ -33,6 +33,26 @@
 
 ### 2026-12-17
 
+#### S3 goal 环境 gap / beam / ladder / stepping_stones 出生点改到障碍前 0.5 m（用户要求）
+- 原因：用户 12-17 要求。这四类地形原来的出生区域离第一个障碍 1.2–5.2 m（gap x = -4.5 ± 0.8 m，beam / 梅花桩 -4.7 ± 0.8 m；梯子在最低横档前 1.9–2.9 m），每回合先走一段平地。
+- 改动：
+  - `goal_terrains.SPAWN_DIST = 0.5`：这四类的出生点 x = 第一个障碍边缘 − 0.5 m，前进方向不再抖动。边缘是 gap 的第一道坑沿、beam 的梁起点、梅花桩的起始平台边缘、梯子最低横档的前表面，和 `first_obstacle_x` / `eval_goal --spawn-dist` 是同一个定义。横向抖动（gap ±1.0 m，其余三类中线 ±0.05 m）、朝向噪声（±0.05 rad）和目标区域都不变。stairs_up / stairs_down / climb_over / getup 的出生区域不变。
+  - `check_goal_terrains.py`：多一项检查，这四类每一级的出生点到 `first_obstacle_x` 的距离是 0.5 m（边缘按 1 cm 网格找，所以允许 0.50–0.51 m），且 x 不抖动。
+  - `gait_diag.py`：gap / beam / stepping_stones 的平地统计窗口在新出生点的后面，脚本里把这三类的出生区域放回原来的 -4.5 / -4.7 ± 0.8 m（`FAR_SPAWN_X`），统计口径不变。
+- 开关 / 默认：没有开关，默认生效；距离是常量 `SPAWN_DIST`。
+- 注意：
+  - `goal_progress` 用的出生→目标距离 `progress_ref` 跟着变短：gap 9.0 → 5.2–7.5 m，beam 9.4 → 6.5–7.2 m，梅花桩 9.4 → 5.9–7.2 m，梯子 5.1–7.1 → 3.3–5.4 m。
+  - `eval_goal` 默认的 `--spawn-dist 0.5` 在这四类上和训练的出生位置一样（评测没有横向抖动和朝向噪声）；`--spawn-dist 0` 用的是训练的出生区域，现在也是 0.5 m。
+  - `evaluate_all` 的赛道按 tile 的出生点 → 目标点切段，这四类的段起点变成障碍前 0.5 m，赛道变短，数字和旧赛道不可比。脚本没改，也没重跑。
+  - 从旧 checkpoint 续训时这四类的起步距离变了；已经在跑的 run 用固定提交的 worktree，不受影响。
+- 验证（5090D-17，全部在 CPU 上；8 张卡都有别人的任务，`pick.sh debug` 没有可用的卡）：
+  - `check_goal_terrains.py` 通过（190 个 tile，含新加的检查）。
+  - 用训练默认的 arena（种子 0）逐级打印：四类 L0–L9 采样的出生点到边缘都是 0.500 / 0.510 m，出生点在表面上；其它四类和改动前一样。
+  - 在 `Instinct-ACP-Stage3-G1-v1`（Play 配置，CPU，160 个 goal 环境 = 4 类 × 10 级 × 4）上实际 reset 3 轮：骨盆到边缘 0.500–0.510 m，横向和朝向在各自范围内，骨盆高 0.78–0.83 m；零动作走 10 步没有任何终止，脚以外的身体对地形的接触力是 0 N（脚 913–2186 N）。CPU 上去掉了只能在 CUDA 上算的 `contact_violation`（它本来只作用于参考环境）。
+  - `gait_diag`：import 通过，在 Play 配置上单独执行那几行覆盖，三类的出生 x 回到 -5.3…-3.7 / -5.5…-3.9 m。
+  - **没跑**：`check_stage3`、`gait_diag` / `eval_goal` / `evaluate_all` 整个脚本、短训练、策略评测（都要 GPU）。
+- 实验效果：待补（新出生点下 S3 这四类的课程等级和分级成功率）。
+
 #### eval_tracker_teacher：老师执行规划器命令的闭环评测（09e6f26）
 - 原因：命令偏差统计只给出“规划器命令离参考多远”的上限，分不清规划器是给错了还是选了另一个可行落点。要直接看 S1 老师拿到 S2 规划器的命令后闭环做得怎么样（老师锚 (b) 的前提）。
 - 改动：新增 `scripts/acp/eval_tracker_teacher.py <老师 checkpoint> <带规划器的 checkpoint> <eval_tracker 参数>`。评测流程就是 `eval_tracker`，只把 actor 和策略观测归一化换成老师的，规划器用被评测 checkpoint 的。

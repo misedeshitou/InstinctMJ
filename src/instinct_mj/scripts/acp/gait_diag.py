@@ -30,11 +30,14 @@ from instinct_mj.rl import InstinctRlVecEnvWrapper
 from instinct_mj.rl.acp.mdp import targets_to_world
 from instinct_mj.rl.acp.robot_profile import FEET
 from instinct_mj.scripts.acp.eval_goal import GOAL_COMMAND, make_arena
+from instinct_mj.tasks.acp.goal_terrains import Patch
 from instinct_mj.tasks.acp.mdp.commands import yaw_of_quat
 from instinct_mj.tasks.acp.mdp.rewards import measured_contact_flags
 from instinct_mj.tasks.registry import load_env_cfg, load_env_cls, load_instinct_rl_cfg, load_runner_cls
 
 WINDOWS = {"gap": (-4.0, -0.8), "climb_over": (-3.0, -0.9), "stairs_up": (-4.6, -2.3), "beam": (-4.2, -2.3), "stepping_stones": (-4.2, -2.3)}
+FAR_SPAWN_X = {"gap": -4.5, "beam": -4.7, "stepping_stones": -4.7}
+"""Spawn x [m] (+- 0.8) of these types here, before their window: in training they spawn ``goal_terrains.SPAWN_DIST`` before the obstacle, past it."""
 
 
 def main() -> None:
@@ -59,6 +62,11 @@ def main() -> None:
     cfg.scene.terrain.terrain_generator.num_rows = 1
     cfg.curriculum.pop("goal_terrain", None)
     make_arena(cfg.scene, 0, types, 0.0, 1.0)
+    for name, row in zip(cfg.scene.arena.types, cfg.scene.arena.tiles):
+        if name in FAR_SPAWN_X:
+            for tile in row:
+                p = tile.spawn[0]
+                tile.spawn = [Patch((FAR_SPAWN_X[name], p.center[1], p.center[2]), (0.8, p.half[1]), p.yaw, p.weight)]
     env = load_env_cls(args.task)(cfg=cfg, device=device)
     vec = InstinctRlVecEnvWrapper(env, policy_group="policy", critic_group="critic")
     agent = load_instinct_rl_cfg(args.task).to_dict()
