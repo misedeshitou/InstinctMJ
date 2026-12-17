@@ -965,7 +965,49 @@
   - ctrl：新箱高上的对照。旧 C·anc 是旧箱高训练的，不能直接和 tight 比。
 - 冒烟（02:00 前，debug 模式，30 次 + 小规模评测，`debug/20261217_klt_s3tight_smoke/`）：tight、tightEO 训练和 6 项评测全部跑通，0 个失败；ctrl 没有单独冒烟（和 tight 只差 δ 字符串）。
 - 评测（训练结束后同一张卡上自动跑，m3000 和 m6000）：`eval_goal.py` L0–L3 × 64 回合（`terrain/paper_seed0.json`）；climb_over + ladder 全 10 级 × 100 回合（`terrain/climb_ladder.json`，含 clean / low / retreat）；`evaluate_all.py` 64 回合；`eval_tracker.py` 参考目标 16 回合；gait_diag；foot_precision。产物 `exp/KLT-S3TIGHT-G1/eval/s3<组>_m<迭代>/`，日志 `exp/KLT-S3TIGHT-G1/logs/s3tight_<组>.log` 和 `logs/pipeline/<组>.log`。
-- 结果：待补。
+- 结果（训练 12-17 02:04 – 04:25 左右，约 0.73 it/s；流水线评测随后在同一张卡上自动跑；全等级评测 12-17 12:56–13:11 在 GPU0 / GPU3 补跑；tight m6000 的追加赛道评测 12-17 11:10–12:42）。完整报告：`docs/plans/klt_s3tight_g1.md`。
+  - 训练中的锚：tight 的 climb_over goal λ 约第 1000 次起升到 0.074，D 0.34–0.40（加力线 0.45）；ladder goal λ 约第 3500 次起 0.074，D 0.49–0.69（加力线 0.75）；其余 goal 地形的 λ 在下限 0.0023；没有 λ 顶到上限 2.3，锚梯度占比 (a) 0.06–0.08、(b) 0.03–0.04。ctrl 的 goal λ 全程在下限，第 6000 次 D 是 climb_over 1.04、ladder 1.27。tightEO 的 climb_over λ 没离开下限（D 0.32–0.43），ladder λ 升到 0.15。
+  - 课程等级（第 6000 次，goal 环境平均）：tight stairs_up 1.46、stairs_down 1.42、gap 2.62、beam 0.0、ladder 0.30、stepping_stones 0.20、climb_over 2.07、getup 2.74，平均 1.10（ctrl 1.12，tightEO 1.18）。beam 三组都停在 0。
+  - 全部 8 类 × 10 级 × 100 回合（`eval_goal.py <m6000> --episodes 100 --num-envs 1024`，paper 模式，arena seed 0，出生点障碍前 0.5 m，bdf4dea；`eval/s3<组>_m6000/terrain/all_levels.json`）。tight m6000 的 success %：
+
+| 地形 | L0 | L1 | L2 | L3 | L4 | L5 | L6 | L7 | L8 | L9 | 平均 | L50 | L80 | fall 平均 | clean 平均 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| stairs_up | 100 | 99 | 97 | 86 | 98 | 96 | 86 | 2 | 0 | 0 | 66.4 | 6 | 6 | 33.5 | 66.4 |
+| stairs_down | 100 | 100 | 100 | 99 | 100 | 87 | 87 | 65 | 33 | 23 | 79.4 | 7 | 6 | 20.6 | 79.4 |
+| gap | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 95 | 34 | 92.9 | 8 | 8 | 7.1 | 92.6 |
+| beam | 75 | 71 | 72 | 57 | 56 | 56 | 53 | 45 | 42 | 31 | 55.8 | 6 | -1 | 44.2 | 55.8 |
+| ladder | 61 | 60 | 51 | 55 | 44 | 48 | 38 | 33 | 33 | 42 | 46.5 | 3 | -1 | 14.9 | 46.5 |
+| stepping_stones | 83 | 75 | 22 | 55 | 18 | 20 | 6 | 0 | 0 | 0 | 27.9 | 1 | 0 | 72.1 | 27.9 |
+| climb_over | 99 | 99 | 95 | 95 | 54 | 14 | 0 | 0 | 0 | 0 | 45.6 | 4 | 3 | 0.0 | 44.2 |
+| getup | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 100 | 100.0 | 9 | 9 | 0.0 | 0.0 |
+| **80 格平均** | 89.8 | 88.0 | 79.6 | 80.9 | 71.2 | 65.1 | 58.7 | 43.1 | 37.9 | 28.7 | **64.3** | | | 24.1 | 51.6 |
+
+  - 三组 m6000 各地形 10 级平均 success %：
+
+| 地形 | tight | ctrl | tightEO | tight − ctrl | tight fall | ctrl fall | tightEO fall |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| stairs_up | 66.4 | 64.8 | 65.2 | +1.6 | 33.5 | 34.9 | 34.7 |
+| stairs_down | 79.4 | 88.9 | 72.0 | -9.5 | 20.6 | 11.1 | 28.0 |
+| gap | 92.9 | 99.0 | 90.4 | -6.1 | 7.1 | 1.0 | 9.5 |
+| beam | 55.8 | 27.5 | 10.0 | +28.3 | 44.2 | 72.5 | 89.8 |
+| ladder | 46.5 | 44.6 | 31.2 | +1.9 | 14.9 | 23.7 | 33.1 |
+| stepping_stones | 27.9 | 11.1 | 22.7 | +16.8 | 72.1 | 88.9 | 77.3 |
+| climb_over | 45.6 | 47.8 | 44.0 | -2.2 | 0.0 | 0.1 | 0.0 |
+| getup | 100.0 | 100.0 | 100.0 | +0.0 | 0.0 | 0.0 | 0.0 |
+| **80 格平均** | **64.3** | 60.5 | 54.4 | +3.8 | 24.1 | 29.0 | 34.1 |
+| clean（80 格平均） | 51.6 | 47.2 | 41.3 | +4.4 | | | |
+| L0–L3 平均 | 84.6 | 76.5 | 74.1 | +8.1 | | | |
+| L4–L6 平均 | 65.0 | 61.7 | 54.4 | +3.4 | | | |
+| L7–L9 平均 | 36.6 | 37.9 | 28.3 | -1.3 | | | |
+
+  - 流水线评测（m6000）：L0–L3 × 64 回合总体 success tight 0.869（fall 0.097）、ctrl 0.765（0.186）、tightEO 0.749（0.217）；tight m3000 0.749。climb_over + ladder 全等级：tight ladder 52.7 % / climb_over 46.3 %，ctrl 41.1 % / 45.2 %，tightEO 30.2 % / 45.2 %。串联赛道（全 L0，64 回合）完成率 tight 0.406、ctrl 0.328、tightEO 0.0。参考目标跟踪 success / strict：tight 0.826 / 0.740，ctrl 0.795 / 0.684，tightEO 0.715 / 0.644（S1 老师 0.87）。
+  - tight m6000 追加赛道评测（各 200 回合）：各段取训练到过的最高级（`course_maxlv200`）完成率 0.51，ladder L1 段 0.66；`ladder_L9` 单段 0.44；`climb_over_L0` 单段 1.00（L0 赛道里接在 gap 后面是 0.625）。
+- 结论：
+  - tight m6000 是三组里总体最好的 checkpoint，也是当前最好的 S3 checkpoint：`rp1AcpStage3V1_KLT-S3TIGHT-G1-tight/2026-12-17_02-04-38_rp1AcpStage3V1_stage3_GPU2/model_6000.pt`。
+  - 收紧 δ 后锚按设计起作用（λ 离开下限、D 降到加力线以下、没顶到上限）。climb_over 的低箱更稳更干净（L0–L3 success 97.0 % 对 ctrl 85.5 %，clean 94.5 % 对 75.8 %），ladder 摔倒少（14.9 % 对 23.7 %）。代价：0.75 / 0.80 m 的箱子比 ctrl 差（54 / 14 % 对 79 / 54 %）。
+  - tight 不是每个地形都最好：stairs_down（−9.5）、gap（−6.1，差在 L9）低于 ctrl；beam（+28.3）、stepping_stones（+16.8）高于 ctrl，但这些地形的 δ 没改、λ 两组都在下限，单 seed 分不清是间接作用还是训练波动。L7–L9 平均 tight 36.6 % 对 ctrl 37.9 %，没有优势。
+  - tightEO 更差（beam 10.0 %，ladder 31.2 %，赛道 0）：收紧的 δ 不需要再叠加 EO75。
+  - 课程只到 L0–L3，高等级的结果是外推。没验证：只有 seed 1；δ 0.30 / 0.50 没标定；ladder 在两次评测里平均差 6.2 个点（52.7 % 对 46.5 %）、赛道内 climb_over L0 0.625 对单独 1.00，原因都没查；low / retreat 没对照视频；这次训练的出生点（离障碍 1.2–5.2 m）和评测的 0.5 m 不同（59cb1d6 之后才改）。
 
 #### KLT-SCAN-G1：规划器命令偏多少时 S1 的回答开始不可靠（2026-12-17 01:19–01:29，5090D-17 GPU1 / GPU2）
 - 代码：9b64955 + 当时未提交的诊断改动（提交为 488065e，主仓库 `~/InstinctMJ`）；数据：sets/g1_main/v10（96 段）；checkpoint：S1 m36000（`S1_FINAL`），A·def / C·anc 的 S2 m10000；开关：脚本清掉全部 `ACP_*`，probe 带 `ACP_KL_TEACHER` = S1 m36000、`ACP_KL_CLIP_W=exp/KLT-SCAN-G1/teacher_clip_w.tsv`。脚本 `/data/miku/scratch/20261217_s1_cmd_dev/run.sh`：`kl_probe.py <S2 m10000> --eta-obs 1 --num-envs 1024 --collect 400 --batches 8`；`eval_tracker_targets.py <扰动> <S1 m36000> --task Instinct-ACP-Track-RP1-v1 --mode paper --num-envs 1024 --contact-source reference --episodes 8`；结果 (3) 用 340f423 + `eval_tracker_teacher.py`，脚本 `run_teacher.sh`。
