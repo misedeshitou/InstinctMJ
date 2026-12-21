@@ -31,6 +31,15 @@
 
 ## 一、改动记录
 
+### 2026-12-21
+
+#### 默认分支改名 g1_scan_reconstract → g1_scan_reconstruct（未提交）
+- 改动：默认分支改名为 `g1_scan_reconstruct`，push 新分支，删掉远端 `origin/g1_scan_reconstract`；`CLAUDE.md`、`AGENTS.md` 里的默认分支跟着改。本文件和 `docs/plans/` 里的旧名是历史记录，不改。
+- 原因：旧名把 reconstruct 拼错了。用户确认旧分支没人在用，可以删。
+- 开关 / 默认：无。
+- 验证：新分支和旧分支指向同一个提交（551b0b7），push 后 `git status -sb` 显示跟踪 `origin/g1_scan_reconstruct`。服务器上的 worktree 需要各自 `git fetch --prune` 后切到新分支。
+- 实验效果：不涉及。
+
 ### 2026-12-17
 
 #### S3 goal 环境 gap / beam / ladder / stepping_stones 出生点改到障碍前 0.5 m（用户要求，59cb1d6）
