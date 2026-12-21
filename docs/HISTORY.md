@@ -33,7 +33,7 @@
 
 ### 2026-12-21
 
-#### 默认分支改名 g1_scan_reconstract → g1_scan_reconstruct（未提交）
+#### 默认分支改名 g1_scan_reconstract → g1_scan_reconstruct（226eaca）
 - 改动：默认分支改名为 `g1_scan_reconstruct`，push 新分支，删掉远端 `origin/g1_scan_reconstract`；`CLAUDE.md`、`AGENTS.md` 里的默认分支跟着改。本文件和 `docs/plans/` 里的旧名是历史记录，不改。
 - 原因：旧名把 reconstruct 拼错了。用户确认旧分支没人在用，可以删。
 - 开关 / 默认：无。
